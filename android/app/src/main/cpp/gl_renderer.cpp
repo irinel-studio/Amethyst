@@ -83,9 +83,6 @@ void GlRenderer::resize(int width, int height) {
 
 void GlRenderer::render(const uint32_t* fb, bool linearFilter, int fxMask) {
     if (!prog_ || !tex_) return;
-    glUseProgram(prog_);
-    glBindVertexArray(vao_);
-    glBindTexture(GL_TEXTURE_2D, tex_);
     if (linear_ != linearFilter) {
         linear_ = linearFilter;
         GLint f = linearFilter ? GL_LINEAR : GL_NEAREST;

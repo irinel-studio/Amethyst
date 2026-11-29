@@ -165,21 +165,50 @@ fun ControlsAndEditorOverlay(
                     onPressChange = { onBtnChange(0, it) }
                 )
 
-                // Select / Start
+                // Select / Start (borda #555555 faz parte do botão)
+                var ssPressed by remember { mutableIntStateOf(0) } // 0=none, 1=select, 2=start
                 Row(
                     modifier = edMod(
                         "ss",
                         Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 16.dp)
+                            .clip(RoundedCornerShape(999.dp))
                             .background(Color(0xFF2B2437), RoundedCornerShape(999.dp))
-                            .border(2.dp, Color(0xFF4B3A78), RoundedCornerShape(999.dp))
+                            .border(2.dp, Color(0xFF555555), RoundedCornerShape(999.dp))
+                            .then(
+                                if (!editMode) {
+                                    Modifier.pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            val d = awaitFirstDown(requireUnconsumed = false)
+                                            fun pick(x: Float): Int = if (x < size.width / 2f) 1 else 2
+                                            fun applyState(next: Int) {
+                                                if (next == ssPressed) return
+                                                if (ssPressed == 1) onBtnChange(2, false)
+                                                if (ssPressed == 2) onBtnChange(3, false)
+                                                ssPressed = next
+                                                if (next == 1) onBtnChange(2, true)
+                                                if (next == 2) onBtnChange(3, true)
+                                            }
+                                            applyState(pick(d.position.x))
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                val ch = ev.changes.firstOrNull { it.id == d.id }
+                                                if (ch == null || !ch.pressed) break
+                                                ch.consume()
+                                                applyState(pick(ch.position.x))
+                                            }
+                                            applyState(0)
+                                        }
+                                    }
+                                } else Modifier
+                            )
                             .padding(horizontal = 8.dp, vertical = 6.dp)
                     ),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    PillButton3D("SELECT", editMode) { onBtnChange(2, it) }
-                    PillButton3D("START", editMode) { onBtnChange(3, it) }
+                    PillButton3D("SELECT", ssPressed == 1)
+                    PillButton3D("START", ssPressed == 2)
                 }
 
                 // Fast Forward (#ffb) & Menu (#mb)
@@ -474,10 +503,8 @@ private fun ActionButton3D(
 @Composable
 private fun PillButton3D(
     label: String,
-    editMode: Boolean,
-    onPressChange: (Boolean) -> Unit
+    pressed: Boolean
 ) {
-    var pressed by remember { mutableStateOf(false) }
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
@@ -487,27 +514,8 @@ private fun PillButton3D(
                     else listOf(Color(0xFF8663C8), Color(0xFF6542A5))
                 )
             )
-            .border(1.5.dp, Color(0xFF3B2A63), RoundedCornerShape(999.dp))
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .then(
-                if (!editMode) {
-                    Modifier.pointerInput(Unit) {
-                        awaitEachGesture {
-                            val d = awaitFirstDown(requireUnconsumed = false)
-                            pressed = true
-                            onPressChange(true)
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                val ch = ev.changes.firstOrNull { it.id == d.id }
-                                if (ch == null || !ch.pressed) break
-                                ch.consume()
-                            }
-                            pressed = false
-                            onPressChange(false)
-                        }
-                    }
-                } else Modifier
-            ),
+            .border(1.5.dp, Color(0xFF555555), RoundedCornerShape(999.dp))
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(label, color = Color(0xFF1F1638), fontWeight = FontWeight.ExtraBold, fontSize = 10.sp)

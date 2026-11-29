@@ -24,7 +24,10 @@ inline uint32_t cc15(uint16_t c) {
     uint32_t r = c & 31;
     uint32_t g = (c >> 5) & 31;
     uint32_t b = (c >> 10) & 31;
-    return 0xFF000000u | (((b << 3) | (b >> 2)) << 16) | (((g << 3) | (g >> 2)) << 8) | ((r << 3) | (r >> 2));
+    uint32_t rr = std::min<uint32_t>(255u, ((r * 26u + g * 4u + b * 2u) * 264u) >> 10);
+    uint32_t gg = std::min<uint32_t>(255u, ((g * 24u + b * 6u + r * 2u) * 264u) >> 10);
+    uint32_t bb = std::min<uint32_t>(255u, ((b * 25u + g * 4u + r * 3u) * 264u) >> 10);
+    return 0xFF000000u | (bb << 16) | (gg << 8) | rr;
 }
 } // namespace
 
@@ -123,23 +126,26 @@ void GbCore::reset() {
     syncPal();
 
     sp_ = 0xFFFE; pc_ = 0x0100; ime_ = 0; eiP_ = 0; halted_ = false;
-    ie_ = 0; if_ = 0xE1; div_ = 0xABCC; tacc_ = 0; dot_ = 0; ly_ = 0;
+    ie_ = 0; if_ = 0xE1; div_ = 0xABCC; tacc_ = 0; dot_ = 0; ly_ = 0; wly_ = 0;
     setBank(1);
     rab_ = 0; rabOff_ = 0; ren_ = false; b1_ = 1; b2_ = 0; mode_ = 0; eramDirty_ = false;
 
     io_[0x24] = 0x77; io_[0x25] = 0xF3; io_[0x26] = 0xF1;
     apu_ = ApuState{};
     io_[0x40] = 0x91; io_[0x47] = 0xFC; io_[0x48] = 0xFF; io_[0x49] = 0xFF;
-    dirs_ = 15; btns_ = 15; ak_ = 0.0; hp0_ = 0.0f; hp1_ = 0.0f;
+    dirs_.store(15, std::memory_order_relaxed);
+    btns_.store(15, std::memory_order_relaxed);
+    ak_ = 0.0f; hp0_ = 0.0f; hp1_ = 0.0f;
     frameDirty_ = true;
     updatePages();
 }
 
 void GbCore::setInput(uint8_t dirsMask, uint8_t btnsMask) {
-    uint8_t prevD = dirs_, prevB = btns_;
-    dirs_ = dirsMask & 15;
-    btns_ = btnsMask & 15;
-    if (((~dirs_ & prevD) != 0) || ((~btns_ & prevB) != 0)) {
+    uint8_t nd = dirsMask & 15;
+    uint8_t nb = btnsMask & 15;
+    uint8_t prevD = dirs_.exchange(nd, std::memory_order_relaxed);
+    uint8_t prevB = btns_.exchange(nb, std::memory_order_relaxed);
+    if (((~nd & prevD) != 0) || ((~nb & prevB) != 0)) {
         if_ |= 16;
     }
 }
@@ -168,8 +174,8 @@ uint8_t GbCore::rb(uint16_t a) const {
             case 0xFF00: {
                 uint8_t s = io_[0];
                 uint8_t r = 0xCF | s;
-                if (!(s & 16)) r &= (0xF0 | dirs_);
-                if (!(s & 32)) r &= (0xF0 | btns_);
+                if (!(s & 16)) r &= (0xF0 | dirs_.load(std::memory_order_relaxed));
+                if (!(s & 32)) r &= (0xF0 | btns_.load(std::memory_order_relaxed));
                 return r;
             }
             case 0xFF04: return static_cast<uint8_t>(div_ >> 8);
@@ -280,7 +286,7 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 sbOff_ = static_cast<size_t>(sb_) << 12;
                 readPage_[0xD] = wram_ + sbOff_;
                 return;
-            case 0xFF40: if (!(v & 128)) { ly_ = 0; dot_ = 0; } break;
+            case 0xFF40: if (!(v & 128)) { ly_ = 0; wly_ = 0; dot_ = 0; } break;
         }
         io_[a - 0xFF00] = v;
         if (a >= 0xFF10 && a < 0xFF30) apuW(a, v);
@@ -517,48 +523,42 @@ void GbCore::lineDMG(int y) {
         int mW = (L & 64) ? 0x1C00 : 0x1800, mB = (L & 8) ? 0x1C00 : 0x1800;
         bool t16 = (L & 16) != 0;
 
+        auto renderDmgSpan = [&](int xStart, int xEnd, int mapRow, int rowOff, int xOffset, bool wrap256) {
+            int x = xStart;
+            while (x < xEnd) {
+                int px = wrap256 ? ((x + xOffset) & 255) : (x - xOffset);
+                uint8_t t = vram_[mapRow + (px >> 3)];
+                int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + rowOff;
+                uint8_t b0 = vram_[ta], b1 = vram_[ta + 1];
+                int startBit = px & 7;
+                int chunk = std::min(8 - startBit, xEnd - x);
+                if (chunk == 8) {
+                    for (int k = 0; k < 8; ++k) {
+                        int b = 7 - k;
+                        uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
+                        bgi_[x + k] = ci;
+                        fb_[o + x + k] = bgPal4[ci];
+                    }
+                    x += 8;
+                } else {
+                    for (int i = 0; i < chunk; ++i) {
+                        int b = 7 - (startBit + i);
+                        uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
+                        bgi_[x] = ci;
+                        fb_[o + x] = bgPal4[ci];
+                        ++x;
+                    }
+                }
+            }
+        };
+
         if (bgEnd > 0) {
             int py = (y + scy) & 255;
-            int rowOff = (py & 7) * 2;
-            int mapRow = mB + (py >> 3) * 32;
-            int x = 0;
-            while (x < bgEnd) {
-                int px = (x + scx) & 255;
-                uint8_t t = vram_[mapRow + (px >> 3)];
-                int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + rowOff;
-                uint8_t b0 = vram_[ta], b1 = vram_[ta + 1];
-                int startBit = px & 7;
-                int chunk = std::min(8 - startBit, bgEnd - x);
-                for (int i = 0; i < chunk; ++i) {
-                    int b = 7 - (startBit + i);
-                    uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
-                    bgi_[x] = ci;
-                    fb_[o + x] = bgPal4[ci];
-                    ++x;
-                }
-            }
+            renderDmgSpan(0, bgEnd, mB + (py >> 3) * 32, (py & 7) * 2, scx, true);
         }
-
         if (bgEnd < 160) {
-            int py = y - wy;
-            int rowOff = (py & 7) * 2;
-            int mapRow = mW + (py >> 3) * 32;
-            int x = bgEnd;
-            while (x < 160) {
-                int px = x - wx;
-                uint8_t t = vram_[mapRow + (px >> 3)];
-                int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + rowOff;
-                uint8_t b0 = vram_[ta], b1 = vram_[ta + 1];
-                int startBit = px & 7;
-                int chunk = std::min(8 - startBit, 160 - x);
-                for (int i = 0; i < chunk; ++i) {
-                    int b = 7 - (startBit + i);
-                    uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
-                    bgi_[x] = ci;
-                    fb_[o + x] = bgPal4[ci];
-                    ++x;
-                }
-            }
+            int py = wly_;
+            renderDmgSpan(bgEnd, 160, mW + (py >> 3) * 32, (py & 7) * 2, wx, false);
         }
     } else {
         std::memset(bgi_, 0, 160);
@@ -618,62 +618,59 @@ void GbCore::lineCGB(int y) {
     int mW = (L & 64) ? 0x1C00 : 0x1800, mB = (L & 8) ? 0x1C00 : 0x1800;
     bool t16 = (L & 16) != 0, bgOn = (L & 1) != 0;
 
+    auto renderCgbSpan = [&](int xStart, int xEnd, int mapRow, int pyTile, int xOffset, bool wrap256) {
+        int x = xStart;
+        while (x < xEnd) {
+            int px = wrap256 ? ((x + xOffset) & 255) : (x - xOffset);
+            int mi = mapRow + (px >> 3);
+            uint8_t t = vram_[mi];
+            uint8_t at = vram_[0x2000 | mi];
+            int palO = (at & 7) * 4;
+            bool flX = (at & 32) != 0;
+            uint8_t pri = at & 128;
+            int row = (at & 64) ? (7 - pyTile) : pyTile;
+            int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + row * 2 + ((at & 8) ? 0x2000 : 0);
+            uint8_t b0 = vram_[ta], b1 = vram_[ta + 1];
+            int startBit = px & 7;
+            int chunk = std::min(8 - startBit, xEnd - x);
+            if (chunk == 8) {
+                if (flX) {
+                    for (int k = 0; k < 8; ++k) {
+                        uint8_t ci = ((b0 >> k) & 1) | (((b1 >> k) & 1) << 1);
+                        bgi_[x + k] = ci;
+                        bga_[x + k] = pri;
+                        fb_[o + x + k] = bgc_[palO + ci];
+                    }
+                } else {
+                    for (int k = 0; k < 8; ++k) {
+                        int b = 7 - k;
+                        uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
+                        bgi_[x + k] = ci;
+                        bga_[x + k] = pri;
+                        fb_[o + x + k] = bgc_[palO + ci];
+                    }
+                }
+                x += 8;
+            } else {
+                for (int i = 0; i < chunk; ++i) {
+                    int b = flX ? (startBit + i) : (7 - (startBit + i));
+                    uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
+                    bgi_[x] = ci;
+                    bga_[x] = pri;
+                    fb_[o + x] = bgc_[palO + ci];
+                    ++x;
+                }
+            }
+        }
+    };
+
     if (bgEnd > 0) {
         int py = (y + scy) & 255;
-        int mapRow = mB + (py >> 3) * 32;
-        int pyTile = py & 7;
-        int x = 0;
-        while (x < bgEnd) {
-            int px = (x + scx) & 255;
-            int mi = mapRow + (px >> 3);
-            uint8_t t = vram_[mi];
-            uint8_t at = vram_[0x2000 | mi];
-            int palO = (at & 7) * 4;
-            bool flX = (at & 32) != 0;
-            uint8_t pri = at & 128;
-            int row = (at & 64) ? (7 - pyTile) : pyTile;
-            int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + row * 2 + ((at & 8) ? 0x2000 : 0);
-            uint8_t b0 = vram_[ta], b1 = vram_[ta + 1];
-            int startBit = px & 7;
-            int chunk = std::min(8 - startBit, bgEnd - x);
-            for (int i = 0; i < chunk; ++i) {
-                int b = flX ? (startBit + i) : (7 - (startBit + i));
-                uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
-                bgi_[x] = ci;
-                bga_[x] = pri;
-                fb_[o + x] = bgc_[palO + ci];
-                ++x;
-            }
-        }
+        renderCgbSpan(0, bgEnd, mB + (py >> 3) * 32, py & 7, scx, true);
     }
-
     if (bgEnd < 160) {
-        int py = y - wy;
-        int mapRow = mW + (py >> 3) * 32;
-        int pyTile = py & 7;
-        int x = bgEnd;
-        while (x < 160) {
-            int px = x - wx;
-            int mi = mapRow + (px >> 3);
-            uint8_t t = vram_[mi];
-            uint8_t at = vram_[0x2000 | mi];
-            int palO = (at & 7) * 4;
-            bool flX = (at & 32) != 0;
-            uint8_t pri = at & 128;
-            int row = (at & 64) ? (7 - pyTile) : pyTile;
-            int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + row * 2 + ((at & 8) ? 0x2000 : 0);
-            uint8_t b0 = vram_[ta], b1 = vram_[ta + 1];
-            int startBit = px & 7;
-            int chunk = std::min(8 - startBit, 160 - x);
-            for (int i = 0; i < chunk; ++i) {
-                int b = flX ? (startBit + i) : (7 - (startBit + i));
-                uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
-                bgi_[x] = ci;
-                bga_[x] = pri;
-                fb_[o + x] = bgc_[palO + ci];
-                ++x;
-            }
-        }
+        int py = wly_;
+        renderCgbSpan(bgEnd, 160, mW + (py >> 3) * 32, py & 7, wx, false);
     }
     if (L & 2) {
         int h = (L & 4) ? 16 : 8, n = 0;
@@ -731,7 +728,7 @@ void GbCore::trig(int c) {
         if (s & 7) swCalc();
     }
     if (c == 3) apu_.lf = 0x7FFF;
-    apu_.ph[c] = 0.0;
+    apu_.ph[c] = 0.0f;
 }
 
 void GbCore::apuW(uint16_t a, uint8_t v) {
@@ -793,32 +790,32 @@ void GbCore::gen(AudioEngine* audio, const AudioFrameParams& ap) {
     if (apu_.pw) {
         if (apu_.on[0]) {
             int x = ((io_[0x14] & 7) << 8) | io_[0x13];
-            double inc = ap.invS1 / (2048 - x);
-            if (inc < 0.5) {
-                double ph = apu_.ph[0] + inc;
-                if (ph >= 1.0) ph -= static_cast<int>(ph);
+            float inc = ap.invS1 / static_cast<float>(2048 - x);
+            if (inc < 0.5f) {
+                float ph = apu_.ph[0] + inc;
+                if (ph >= 1.0f) ph -= 1.0f;
                 apu_.ph[0] = ph;
-                o0 = kDuty[io_[0x11] >> 6][static_cast<int>(ph * 8.0) & 7] * (apu_.vol[0] / 15.0f);
+                o0 = kDuty[io_[0x11] >> 6][static_cast<int>(ph * 8.0f) & 7] * (apu_.vol[0] / 15.0f);
             }
         }
         if (apu_.on[1]) {
             int x = ((io_[0x19] & 7) << 8) | io_[0x18];
-            double inc = ap.invS1 / (2048 - x);
-            if (inc < 0.5) {
-                double ph = apu_.ph[1] + inc;
-                if (ph >= 1.0) ph -= static_cast<int>(ph);
+            float inc = ap.invS1 / static_cast<float>(2048 - x);
+            if (inc < 0.5f) {
+                float ph = apu_.ph[1] + inc;
+                if (ph >= 1.0f) ph -= 1.0f;
                 apu_.ph[1] = ph;
-                o1 = kDuty[io_[0x16] >> 6][static_cast<int>(ph * 8.0) & 7] * (apu_.vol[1] / 15.0f);
+                o1 = kDuty[io_[0x16] >> 6][static_cast<int>(ph * 8.0f) & 7] * (apu_.vol[1] / 15.0f);
             }
         }
         if (apu_.on[2]) {
             int x = ((io_[0x1E] & 7) << 8) | io_[0x1D];
-            double inc = ap.invS2 / (2048 - x);
-            if (inc < 0.5) {
-                double ph = apu_.ph[2] + inc;
-                if (ph >= 1.0) ph -= static_cast<int>(ph);
+            float inc = ap.invS2 / static_cast<float>(2048 - x);
+            if (inc < 0.5f) {
+                float ph = apu_.ph[2] + inc;
+                if (ph >= 1.0f) ph -= 1.0f;
                 apu_.ph[2] = ph;
-                int i = static_cast<int>(ph * 32.0) & 31;
+                int i = static_cast<int>(ph * 32.0f) & 31;
                 uint8_t b = io_[0x30 + (i >> 1)];
                 int s = (i & 1) ? (b & 15) : (b >> 4);
                 int sh = (io_[0x1C] >> 5) & 3;
@@ -827,11 +824,11 @@ void GbCore::gen(AudioEngine* audio, const AudioFrameParams& ap) {
         }
         if (apu_.on[3]) {
             uint8_t w = io_[0x22];
-            double div = (w & 7) ? static_cast<double>(w & 7) : 0.5;
-            double ph = apu_.ph[3] + ap.invS3 / div / static_cast<double>(1 << ((w >> 4) + 1));
-            if (ph >= 4.0) ph = ph - static_cast<int>(ph);
-            while (ph >= 1.0) {
-                ph -= 1.0;
+            float div = (w & 7) ? static_cast<float>(w & 7) : 0.5f;
+            float ph = apu_.ph[3] + ap.invS3 / div / static_cast<float>(1 << ((w >> 4) + 1));
+            if (ph >= 4.0f) ph -= static_cast<int>(ph);
+            while (ph >= 1.0f) {
+                ph -= 1.0f;
                 uint16_t x = (apu_.lf ^ (apu_.lf >> 1)) & 1;
                 apu_.lf = (apu_.lf >> 1) | (x << 14);
                 if (w & 8) apu_.lf = (apu_.lf & ~64) | (x << 6);
@@ -884,6 +881,10 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
                 if (cgb_) lineCGB(ly_);
                 else lineDMG(ly_);
             }
+            uint8_t L = io_[0x40];
+            if ((L & 32) && (cgb_ || (L & 1)) && ly_ >= io_[0x4A] && (static_cast<int>(io_[0x4B]) - 7) < 160) {
+                ++wly_;
+            }
             if (hon_) {
                 hcopy(16);
                 if (--hrem_ <= 0) hon_ = false;
@@ -896,7 +897,9 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
             if (io_[0x41] & 16) if_ |= 2;
         } else if (ly_ > 153) {
             ly_ = 0;
+            wly_ = 0;
         }
+        if (ly_ < 144 && (io_[0x41] & 32)) if_ |= 2;
         if ((io_[0x41] & 64) && ly_ == io_[0x45]) if_ |= 2;
     }
 }
@@ -907,19 +910,40 @@ void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol,
         ap.active = true;
         ap.lowQ = lowAudioQuality;
         ap.vol = vol;
-        double sr = static_cast<double>(audio->sampleRate()) * (lowAudioQuality ? 0.5 : 1.0);
-        if (sr <= 0.0) sr = 44100.0;
-        double cps = (4194304.0 / sr) * static_cast<double>(ffMul > 1 ? ffMul : 1);
+        float sr = static_cast<float>(audio->sampleRate()) * (lowAudioQuality ? 0.5f : 1.0f);
+        if (sr <= 0.0f) sr = 44100.0f;
+        float cps = (4194304.0f / sr) * static_cast<float>(ffMul > 1 ? ffMul : 1);
         int buf = audio->available();
-        if (buf < 1024) cps *= 0.996;
-        else if (buf > 4096) cps *= 1.004;
+        if (buf < 1024) cps *= 0.996f;
+        else if (buf > 4096) cps *= 1.004f;
         ap.cps = cps;
-        ap.invS1 = 131072.0 / sr;
-        ap.invS2 = 65536.0 / sr;
-        ap.invS3 = 524288.0 / sr;
+        ap.invS1 = 131072.0f / sr;
+        ap.invS2 = 65536.0f / sr;
+        ap.invS3 = 524288.0f / sr;
     }
     int n = 0;
     while (n < 70224) {
+        if (halted_ && !(ie_ & if_ & 31)) {
+            int remFrame = (70224 - n) << dbl_;
+            int toScanline = 456 - dot_;
+            if (toScanline <= 0) toScanline = 4;
+            int toEvent = toScanline << dbl_;
+            if (toEvent > remFrame) toEvent = remFrame;
+            if (io_[7] & 4) {
+                int toTimer = static_cast<int>(kTimerPeriods[io_[7] & 3]) - tacc_;
+                if (toTimer <= 0) toTimer = 4;
+                if (toTimer < toEvent) toEvent = toTimer;
+            }
+            if (ap.active) {
+                int toAudio = static_cast<int>(ap.cps - ak_) << dbl_;
+                if (toAudio >= 4 && toAudio < toEvent) toEvent = toAudio;
+            }
+            int c = toEvent & ~3;
+            if (c < 4) c = 4;
+            adv(c, skipRender, audio, ap);
+            n += (c >> dbl_);
+            continue;
+        }
         int c = step();
         adv(c, skipRender, audio, ap);
         n += (c >> dbl_);

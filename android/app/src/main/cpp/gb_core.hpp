@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <vector>
 #include "audio_engine.hpp"
@@ -33,10 +34,10 @@ private:
         bool active = false;
         bool lowQ = false;
         float vol = 1.0f;
-        double cps = 95.1;
-        double invS1 = 0.0;
-        double invS2 = 0.0;
-        double invS3 = 0.0;
+        float cps = 95.1f;
+        float invS1 = 0.0f;
+        float invS2 = 0.0f;
+        float invS3 = 0.0f;
     };
 
     const uint8_t* readPage_[16]{};
@@ -100,8 +101,9 @@ private:
     int tacc_ = 0;
     int dot_ = 0;
     int ly_ = 0;
-    uint8_t dirs_ = 15;
-    uint8_t btns_ = 15;
+    int wly_ = 0;
+    std::atomic<uint8_t> dirs_{15};
+    std::atomic<uint8_t> btns_{15};
 
     // APU
     struct ApuState {
@@ -109,7 +111,7 @@ private:
         int len[4]{0, 0, 0, 0};
         int vol[4]{0, 0, 0, 0};
         int envT[4]{0, 0, 0, 0};
-        double ph[4]{0, 0, 0, 0};
+        float ph[4]{0, 0, 0, 0};
         int sf = 0;
         int swT = 0;
         int swOn = 0;
@@ -118,7 +120,7 @@ private:
         int fc = 0;
         uint8_t pw = 1;
     } apu_;
-    double ak_ = 0.0;
+    float ak_ = 0.0f;
     float hp0_ = 0.0f;
     float hp1_ = 0.0f;
 

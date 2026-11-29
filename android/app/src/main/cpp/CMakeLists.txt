@@ -16,8 +16,14 @@ target_compile_options(amethyst PRIVATE
     -DNDEBUG
     -fno-exceptions
     -fno-rtti
+    -fomit-frame-pointer
+    -flto
     -Wall
     -Wextra
+)
+
+target_link_options(amethyst PRIVATE
+    -flto
 )
 
 target_link_libraries(amethyst

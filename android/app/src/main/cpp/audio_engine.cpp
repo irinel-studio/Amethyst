@@ -80,9 +80,22 @@ void AudioEngine::pushSample(float l, float r) {
 
 aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numFrames) {
     if (paused_.load(std::memory_order_relaxed)) {
-        std::fill(out, out + numFrames * 2, 0.0f);
-        lastL_ = 0.0f;
-        lastR_ = 0.0f;
+        if (gain_ < 0.0005f) {
+            std::fill(out, out + numFrames * 2, 0.0f);
+            lastL_ = 0.0f;
+            lastR_ = 0.0f;
+            lpL_ = 0.0f;
+            lpR_ = 0.0f;
+            gain_ = 0.0f;
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
+        for (int32_t i = 0; i < numFrames; ++i) {
+            gain_ *= 0.985f;
+            lpL_ *= 0.96f;
+            lpR_ *= 0.96f;
+            out[i * 2] = lpL_ * gain_;
+            out[i * 2 + 1] = lpR_ * gain_;
+        }
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }
     uint32_t w = writeIdx_.load(std::memory_order_acquire);
@@ -102,8 +115,11 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
             lastL_ *= 0.96f;
             lastR_ *= 0.96f;
         }
-        out[i * 2] = lastL_;
-        out[i * 2 + 1] = lastR_;
+        lpL_ += (lastL_ - lpL_) * 0.68f;
+        lpR_ += (lastR_ - lpR_) * 0.68f;
+        gain_ += (1.0f - gain_) * 0.015f;
+        out[i * 2] = lpL_ * gain_;
+        out[i * 2 + 1] = lpR_ * gain_;
     }
     readIdx_.store(r, std::memory_order_release);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;

@@ -31,4 +31,7 @@ private:
     std::atomic<bool> paused_{false};
     float lastL_ = 0.0f;
     float lastR_ = 0.0f;
+    float lpL_ = 0.0f;
+    float lpR_ = 0.0f;
+    float gain_ = 0.0f;
 };

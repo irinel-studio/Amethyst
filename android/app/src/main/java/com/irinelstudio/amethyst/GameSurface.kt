@@ -18,6 +18,7 @@ class AmethystRenderer(
 
     private var accMs = 0.0
     private var lastNs = 0L
+    private var smoothDtMs = 16.7427
     private var frameCount = 0
     private var fpsCount = 0
     private var fpsLastNs = 0L
@@ -39,14 +40,20 @@ class AmethystRenderer(
         val running = getRunning()
         val ff = getFastForward()
         val now = System.nanoTime()
-        val dtMs = if (lastNs == 0L) 16.74 else ((now - lastNs) / 1_000_000.0).coerceIn(0.0, 50.0)
+        val rawDtMs = if (lastNs == 0L) 16.7427 else ((now - lastNs) / 1_000_000.0).coerceIn(0.0, 50.0)
         lastNs = now
+        val dtMs = if (!ff && rawDtMs in 13.0..20.5) {
+            smoothDtMs = smoothDtMs * 0.85 + rawDtMs * 0.15
+            smoothDtMs
+        } else {
+            rawDtMs
+        }
 
         if (running) {
             val mul = if (ff) (listOf(2, 3, 4).getOrElse(s.spd) { 4 }) else 1
             accMs += dtMs * mul
             val ft = 1000.0 / 59.7275
-            if (!ff && accMs > ft - 1.8 && accMs < ft + 1.8) accMs = ft
+            if (!ff && accMs > ft - 2.2 && accMs < ft + 2.2) accMs = ft
             val maxN = if (ff) mul else if (s.fs == 1) 2 else 1
             val fskip = if (s.fs == 2) 1 else if (s.fs == 3) 2 else 0
             val t0 = System.nanoTime()
