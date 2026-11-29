@@ -1,0 +1,25 @@
+package com.irinelstudio.amethyst
+
+object NativeCore {
+    init {
+        System.loadLibrary("amethyst")
+    }
+
+    external fun loadRom(rom: ByteArray, forceModel: Int)
+    external fun reset()
+    external fun setInput(dirsMask: Int, btnsMask: Int)
+    external fun setDmgPalette(idx: Int)
+    external fun runFrame(skipRender: Boolean, mute: Boolean, vol: Float, ffMul: Int, lowAudioQ: Boolean)
+    external fun startAudio(bufferMode: Int): Boolean
+    external fun stopAudio()
+    external fun setAudioPaused(paused: Boolean)
+    external fun getSramIfDirty(force: Boolean): ByteArray?
+    external fun setSram(sram: ByteArray)
+    external fun saveState(): ByteArray?
+    external fun loadState(state: ByteArray): Boolean
+    external fun captureRgba(): ByteArray?
+    external fun glInit()
+    external fun glResize(width: Int, height: Int)
+    external fun glRender(linearFilter: Boolean, fxMask: Int)
+    external fun glDestroy()
+}

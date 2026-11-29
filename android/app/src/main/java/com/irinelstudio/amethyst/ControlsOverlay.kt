@@ -1,0 +1,544 @@
+package com.irinelstudio.amethyst
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+@Composable
+fun ControlsAndEditorOverlay(
+    settings: AppSettings,
+    editMode: Boolean,
+    fastForward: Boolean,
+    onDirChange: (Int) -> Unit, // bits 0..3: R,L,U,D (1=pressed here)
+    onBtnChange: (Int, Boolean) -> Unit, // bit 0=A, 1=B, 2=Sel, 3=Start
+    onToggleFastForward: () -> Unit,
+    onOpenMenu: () -> Unit,
+    onSaveLayout: (Map<String, LayoutItem>) -> Unit,
+    onCancelEdit: () -> Unit,
+    editDraft: MutableMap<String, LayoutItem>,
+    selectedEd: String,
+    onSelectEd: (String) -> Unit
+) {
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val wPx = with(density) { maxWidth.toPx() }
+        val hPx = with(density) { maxHeight.toPx() }
+        val baseC = min(hPx * 0.124f, min(wPx * 0.074f, with(density) { 96.dp.toPx() })) * settings.sc
+        val baseB = min(hPx * 0.21f, min(wPx * 0.125f, with(density) { 164.dp.toPx() })) * settings.sc
+        val alphaVal = if (editMode) 1f else if (settings.pad) settings.op else 0f
+
+        fun layOf(key: String): LayoutItem =
+            if (editMode) editDraft[key] ?: LayoutItem() else settings.lay[key] ?: LayoutItem()
+
+        fun edMod(key: String, baseMod: Modifier): Modifier {
+            val l = layOf(key)
+            val tx = l.x / 100f * wPx
+            val ty = l.y / 100f * hPx
+            return baseMod
+                .offset { IntOffset(tx.roundToInt(), ty.roundToInt()) }
+                .graphicsLayer { scaleX = l.s; scaleY = l.s }
+                .then(
+                    if (editMode) {
+                        val isSel = selectedEd == key
+                        Modifier
+                            .drawBehind {
+                                drawRect(
+                                    color = if (isSel) Color(0xFFFFD23F) else Color(0x88FFFFFF),
+                                    style = Stroke(
+                                        width = if (isSel) 5f else 3f,
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                                    )
+                                )
+                            }
+                            .pointerInput(key, editMode) {
+                                detectDragGestures(
+                                    onDragStart = { onSelectEd(key) },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val cur = editDraft[key] ?: LayoutItem()
+                                        editDraft[key] = cur.copy(
+                                            x = cur.x + dragAmount.x / wPx * 100f,
+                                            y = cur.y + dragAmount.y / hPx * 100f
+                                        )
+                                    }
+                                )
+                            }
+                    } else Modifier
+                )
+        }
+
+        if (alphaVal > 0f) {
+            Box(modifier = Modifier.fillMaxSize().alpha(alphaVal)) {
+                // 3D D-Pad
+                val dpSizeDp = with(density) { (baseC * 3f).toDp() }
+                Dpad3D(
+                    modifier = edMod(
+                        "dp",
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 18.dp, bottom = 22.dp)
+                            .size(dpSizeDp)
+                    ),
+                    deadzonePct = settings.dz,
+                    editMode = editMode,
+                    onDirMask = onDirChange
+                )
+
+                // B and A 3D Buttons
+                val btnSizeDp = with(density) { baseB.toDp() }
+                val bRight = with(density) { (baseB * 0.94f).toDp() } + 16.dp
+                val bBottom = with(density) { (baseB * 0.19f).toDp() }
+                val aBottom = with(density) { (baseB * 1.14f).toDp() }
+
+                ActionButton3D(
+                    label = "B",
+                    modifier = edMod(
+                        "b",
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = bRight, bottom = bBottom)
+                            .size(btnSizeDp)
+                    ),
+                    editMode = editMode,
+                    onPressChange = { onBtnChange(1, it) }
+                )
+
+                ActionButton3D(
+                    label = "A",
+                    modifier = edMod(
+                        "a",
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = aBottom)
+                            .size(btnSizeDp)
+                    ),
+                    editMode = editMode,
+                    onPressChange = { onBtnChange(0, it) }
+                )
+
+                // Select / Start
+                Row(
+                    modifier = edMod(
+                        "ss",
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 16.dp)
+                            .background(Color(0xFF2B2437), RoundedCornerShape(999.dp))
+                            .border(2.dp, Color(0xFF4B3A78), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PillButton3D("SELECT", editMode) { onBtnChange(2, it) }
+                    PillButton3D("START", editMode) { onBtnChange(3, it) }
+                }
+
+                // Fast Forward (#ffb) & Menu (#mb)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 14.dp, end = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TopIconButton3D(
+                        modifier = edMod("ffb", Modifier.size(46.dp)),
+                        active = fastForward,
+                        editMode = editMode,
+                        onClick = { if (!editMode) onToggleFastForward() else onSelectEd("ffb") }
+                    ) {
+                        Canvas(modifier = Modifier.size(22.dp)) {
+                            val p = Path().apply {
+                                moveTo(size.width * 0.56f, size.height * 0.06f)
+                                lineTo(size.width * 0.16f, size.height * 0.56f)
+                                lineTo(size.width * 0.44f, size.height * 0.56f)
+                                lineTo(size.width * 0.36f, size.height * 0.94f)
+                                lineTo(size.width * 0.84f, size.height * 0.40f)
+                                lineTo(size.width * 0.55f, size.height * 0.40f)
+                                close()
+                            }
+                            drawPath(p, if (fastForward) Color(0xFFFFD23F) else Color(0xFF9A78E6))
+                        }
+                    }
+
+                    TopIconButton3D(
+                        modifier = edMod("mb", Modifier.size(46.dp)),
+                        active = false,
+                        editMode = editMode,
+                        onClick = { if (!editMode) onOpenMenu() else onSelectEd("mb") }
+                    ) {
+                        Canvas(modifier = Modifier.size(20.dp)) {
+                            val bh = size.height * 0.16f
+                            for (i in 0..2) {
+                                val y = size.height * (0.16f + i * 0.27f)
+                                drawRoundRect(Color(0xFF9A78E6), Offset(0f, y), Size(size.width, bh), CornerRadius(99f, 99f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Layout Editor Floating Toolbar
+        if (editMode) {
+            val names = mapOf(
+                "c" to "Tela do jogo",
+                "dp" to "D-Pad",
+                "a" to "Botão A",
+                "b" to "Botão B",
+                "ss" to "Select / Start",
+                "ffb" to "Turbo",
+                "mb" to "Menu"
+            )
+            val curScale = (editDraft[selectedEd]?.s ?: 1f)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .widthIn(max = 580.dp)
+                    .background(Color(0xF218112C), RoundedCornerShape(18.dp))
+                    .border(2.dp, Color(0xFF5D4894), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    names[selectedEd] ?: selectedEd,
+                    color = Color(0xFFFFD23F),
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = curScale,
+                    onValueChange = { nv ->
+                        val cur = editDraft[selectedEd] ?: LayoutItem()
+                        editDraft[selectedEd] = cur.copy(s = nv)
+                    },
+                    valueRange = 0.5f..1.8f,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(thumbColor = Color(0xFFFFD23F), activeTrackColor = Color(0xFFFFD23F))
+                )
+                TextButton(onClick = {
+                    editDraft.clear()
+                }) { Text("↺ Padrão", color = Color.White, fontSize = 12.sp) }
+                TextButton(onClick = onCancelEdit) { Text("✕", color = Color(0xFFFF5A76), fontSize = 14.sp) }
+                TextButton(onClick = { onSaveLayout(editDraft.toMap()) }) {
+                    Text("✓ Salvar", color = Color(0xFF4FF08A), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Dpad3D(
+    modifier: Modifier,
+    deadzonePct: Int,
+    editMode: Boolean,
+    onDirMask: (Int) -> Unit
+) {
+    var mask by remember { mutableIntStateOf(0) }
+    val rxTarget = (if ((mask and 4) != 0) 1f else 0f) - (if ((mask and 8) != 0) 1f else 0f)
+    val ryTarget = (if ((mask and 1) != 0) 1f else 0f) - (if ((mask and 2) != 0) 1f else 0f)
+    val pressedTarget = if (mask != 0) 1f else 0f
+
+    val rx by animateFloatAsState(rxTarget, tween(70), label = "rx")
+    val ry by animateFloatAsState(ryTarget, tween(70), label = "ry")
+    val pr by animateFloatAsState(pressedTarget, tween(70), label = "pr")
+
+    Box(
+        modifier = modifier.then(
+            if (!editMode) {
+                Modifier.pointerInput(deadzonePct) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        fun update(pos: Offset) {
+                            val w = size.width.toFloat()
+                            val h = size.height.toFloat()
+                            val dx = pos.x - w / 2f
+                            val dy = pos.y - h / 2f
+                            val z = w * (deadzonePct / 100f)
+                            var m = 0
+                            if (dx > z) m = m or 1
+                            if (dx < -z) m = m or 2
+                            if (dy < -z) m = m or 4
+                            if (dy > z) m = m or 8
+                            if (m != mask) {
+                                mask = m
+                                onDirMask(m)
+                            }
+                        }
+                        update(down.position)
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id }
+                            if (ch == null || !ch.pressed) break
+                            ch.consume()
+                            update(ch.position)
+                        }
+                        mask = 0
+                        onDirMask(0)
+                    }
+                }
+            } else Modifier
+        )
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val arm = w / 3f
+            val rBezel = arm * 0.48f
+            val rCap = arm * 0.36f
+            val ext = arm * 0.13f
+
+            // Socket outer bezel
+            drawRoundRect(Color(0xFF3B2D63), Offset(w * 0.28f, -h * 0.04f), Size(w * 0.44f, h * 1.08f), CornerRadius(rBezel))
+            drawRoundRect(Color(0xFF3B2D63), Offset(-w * 0.04f, h * 0.28f), Size(w * 1.08f, h * 0.44f), CornerRadius(rBezel))
+
+            // Dark recessed well
+            drawRoundRect(Color(0xFF130E1F), Offset(w * 0.305f, -h * 0.02f), Size(w * 0.39f, h * 1.04f), CornerRadius(rCap))
+            drawRoundRect(Color(0xFF130E1F), Offset(-w * 0.02f, h * 0.305f), Size(w * 1.04f, h * 0.39f), CornerRadius(rCap))
+
+            // 3D extrusion skirt
+            val skirtY = ext * (0.28f + pr * 0.06f)
+            drawRoundRect(Color(0xFF1A1426), Offset(w * 0.333f, skirtY), Size(w * 0.334f, h), CornerRadius(rCap))
+            drawRoundRect(Color(0xFF1A1426), Offset(0f, h * 0.333f + skirtY), Size(w, h * 0.334f), CornerRadius(rCap))
+        }
+
+        // Raised 3D cross cap (GPU transform animated)
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val e = size.width / 3f * 0.14f
+                    translationX = ry * e * 0.2f
+                    translationY = e * (-0.9f + pr * 0.6f) - rx * e * 0.2f
+                    rotationX = rx * 14f
+                    rotationY = ry * 14f
+                    cameraDistance = 12f * density
+                }
+        ) {
+            val w = size.width
+            val h = size.height
+            val arm = w / 3f
+            val rCap = arm * 0.36f
+            val capBrush = Brush.verticalGradient(listOf(Color(0xFF49405E), Color(0xFF322A44), Color(0xFF272136)))
+            drawRoundRect(capBrush, Offset(w * 0.333f, 0f), Size(w * 0.334f, h), CornerRadius(rCap))
+            drawRoundRect(capBrush, Offset(0f, h * 0.333f), Size(w, h * 0.334f), CornerRadius(rCap))
+
+            // Center dish
+            drawCircle(
+                Brush.radialGradient(listOf(Color(0xFF1E182B), Color(0xFF342B47)), Offset(w * 0.46f, h * 0.44f), arm * 0.37f),
+                radius = arm * 0.37f,
+                center = Offset(w * 0.5f, h * 0.5f)
+            )
+
+            // Directional triangles (U, D, L, R)
+            fun tri(cx: Float, cy: Float, active: Boolean, dir: Int) {
+                val s = arm * 0.22f
+                val p = Path()
+                when (dir) {
+                    0 -> { p.moveTo(cx, cy - s); p.lineTo(cx + s, cy + s); p.lineTo(cx - s, cy + s) } // U
+                    1 -> { p.moveTo(cx, cy + s); p.lineTo(cx + s, cy - s); p.lineTo(cx - s, cy - s) } // D
+                    2 -> { p.moveTo(cx - s, cy); p.lineTo(cx + s, cy - s); p.lineTo(cx + s, cy + s) } // L
+                    else -> { p.moveTo(cx + s, cy); p.lineTo(cx - s, cy - s); p.lineTo(cx - s, cy + s) } // R
+                }
+                p.close()
+                drawPath(p, if (active) Color(0xFFA98CF2) else Color(0xFF5F5282))
+            }
+            tri(w * 0.5f, arm * 0.5f, (mask and 4) != 0, 0)
+            tri(w * 0.5f, arm * 2.5f, (mask and 8) != 0, 1)
+            tri(arm * 0.5f, h * 0.5f, (mask and 2) != 0, 2)
+            tri(arm * 2.5f, h * 0.5f, (mask and 1) != 0, 3)
+        }
+    }
+}
+
+@Composable
+private fun ActionButton3D(
+    label: String,
+    modifier: Modifier,
+    editMode: Boolean,
+    onPressChange: (Boolean) -> Unit
+) {
+    var pressed by remember { mutableStateOf(false) }
+    val ty by animateFloatAsState(if (pressed) 0.05f else -0.08f, tween(60), label = "btn")
+
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))))
+            .border(3.dp, Color(0xFF3B2D63), CircleShape)
+            .then(
+                if (!editMode) {
+                    Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            val d = awaitFirstDown(requireUnconsumed = false)
+                            pressed = true
+                            onPressChange(true)
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == d.id }
+                                if (ch == null || !ch.pressed) break
+                                ch.consume()
+                            }
+                            pressed = false
+                            onPressChange(false)
+                        }
+                    }
+                } else Modifier
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        // 3D base shadow rim
+        Box(
+            modifier = Modifier
+                .fillMaxSize(0.84f)
+                .graphicsLayer { translationY = size.height * 0.06f }
+                .clip(CircleShape)
+                .background(Color(0xFF2B1D4D))
+        )
+        // Raised 3D cap
+        Box(
+            modifier = Modifier
+                .fillMaxSize(0.84f)
+                .graphicsLayer { translationY = size.height * ty }
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        if (pressed) listOf(Color(0xFF7D5EC0), Color(0xFF51358A))
+                        else listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                label,
+                color = Color(0xFF23183A),
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 24.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun PillButton3D(
+    label: String,
+    editMode: Boolean,
+    onPressChange: (Boolean) -> Unit
+) {
+    var pressed by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                Brush.verticalGradient(
+                    if (pressed) listOf(Color(0xFF6542A5), Color(0xFF4B327E))
+                    else listOf(Color(0xFF8663C8), Color(0xFF6542A5))
+                )
+            )
+            .border(1.5.dp, Color(0xFF3B2A63), RoundedCornerShape(999.dp))
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .then(
+                if (!editMode) {
+                    Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            val d = awaitFirstDown(requireUnconsumed = false)
+                            pressed = true
+                            onPressChange(true)
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == d.id }
+                                if (ch == null || !ch.pressed) break
+                                ch.consume()
+                            }
+                            pressed = false
+                            onPressChange(false)
+                        }
+                    }
+                } else Modifier
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = Color(0xFF1F1638), fontWeight = FontWeight.ExtraBold, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun TopIconButton3D(
+    modifier: Modifier,
+    active: Boolean,
+    editMode: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) Color(0xFF4A3380) else Color(0xFF2B2437))
+            .border(2.dp, if (active) Color(0xFFFFD23F) else Color(0xFF4B3A78), RoundedCornerShape(12.dp))
+            .pointerInput(editMode, active) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.changes.all { !it.pressed }) break
+                    }
+                    onClick()
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
+}

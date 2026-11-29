@@ -1,0 +1,872 @@
+#include "gb_core.hpp"
+#include <algorithm>
+#include <cstring>
+
+namespace {
+constexpr size_t kRamSizes[6] = {0, 0, 0x2000, 0x8000, 0x20000, 0x10000};
+constexpr uint16_t kTimerPeriods[4] = {1024, 16, 64, 256};
+constexpr uint8_t kNrx2[4] = {0x12, 0x17, 0x00, 0x21};
+constexpr uint8_t kNrx4[4] = {0x14, 0x19, 0x1E, 0x23};
+constexpr uint8_t kDuty[4][8] = {
+    {0, 0, 0, 0, 0, 0, 0, 1},
+    {1, 0, 0, 0, 0, 0, 0, 1},
+    {1, 0, 0, 0, 0, 1, 1, 1},
+    {0, 1, 1, 1, 1, 1, 1, 0}
+};
+constexpr uint32_t kPalettes[4][4] = {
+    {0xFF0FBC9B, 0xFF0FAC8B, 0xFF306230, 0xFF0F380F},
+    {0xFF9FDCCA, 0xFF0FBC9B, 0xFF306230, 0xFF0F380F},
+    {0xFFB8E8F8, 0xFF40A0D8, 0xFF205080, 0xFF101828},
+    {0xFFFFFFFF, 0xFFAAAAAA, 0xFF555555, 0xFF000000}
+};
+
+inline uint32_t cc15(uint16_t c) {
+    uint32_t r = c & 31;
+    uint32_t g = (c >> 5) & 31;
+    uint32_t b = (c >> 10) & 31;
+    return 0xFF000000u | (((b << 3) | (b >> 2)) << 16) | (((g << 3) | (g >> 2)) << 8) | ((r << 3) | (r >> 2));
+}
+} // namespace
+
+GbCore::GbCore() {
+    rom_.assign(0x8000, 0);
+    setDmgPalette(0);
+    reset();
+}
+
+void GbCore::setDmgPalette(int idx) {
+    if (idx < 0 || idx > 3) idx = 0;
+    std::memcpy(dmgPal_, kPalettes[idx], sizeof(dmgPal_));
+}
+
+void GbCore::loadRom(const uint8_t* data, size_t size, int forceModel) {
+    if (!data || size < 0x150) return;
+    rom_.assign(data, data + size);
+    romMask_ = (size & (size - 1)) == 0 ? (size - 1) : 0;
+    uint8_t ty = rom_[0x147];
+    mbc_ = (ty >= 1 && ty <= 3) ? 1 : (ty >= 15 && ty <= 19) ? 3 : (ty >= 25 && ty <= 30) ? 5 : 0;
+    cgb_ = (forceModel == 1) ? false : (forceModel == 2) ? true : ((rom_[0x143] & 0x80) != 0);
+    reset();
+}
+
+void GbCore::setBank(int b) {
+    bank_ = b;
+    size_t o = static_cast<size_t>(b) * 0x4000;
+    bankOff_ = romMask_ ? (o & romMask_) : (o % rom_.size());
+}
+
+void GbCore::syncPal() {
+    for (int i = 0; i < 32; ++i) {
+        bgc_[i] = cc15(static_cast<uint16_t>(bcp_[i * 2] | (bcp_[i * 2 + 1] << 8)));
+        obc_[i] = cc15(static_cast<uint16_t>(ocp_[i * 2] | (ocp_[i * 2 + 1] << 8)));
+    }
+}
+
+void GbCore::reset() {
+    std::memset(vram_, 0, sizeof(vram_));
+    std::memset(wram_, 0, sizeof(wram_));
+    std::memset(oam_, 0, sizeof(oam_));
+    std::memset(hram_, 0, sizeof(hram_));
+    std::memset(eram_, 0, sizeof(eram_));
+    std::memset(io_, 0, sizeof(io_));
+    std::fill(std::begin(fb_), std::end(fb_), dmgPal_[0]);
+
+    const uint8_t dmgR[8] = {0, 0x13, 0, 0xD8, 1, 0x4D, 0, 1};
+    const uint8_t cgbR[8] = {0, 0, 0xFF, 0x56, 0, 0x0D, 0, 0x11};
+    std::memcpy(r_, cgb_ ? cgbR : dmgR, 8);
+    setF(0xB0);
+
+    vbk_ = 0; vbkOff_ = 0;
+    sb_ = 1; sbOff_ = 0x1000;
+    dbl_ = 0; spd_ = 0; hon_ = false; hrem_ = 0; hs_ = 0; hd_ = 0;
+    bcps_ = 0; ocps_ = 0;
+    std::memset(bcp_, 255, sizeof(bcp_));
+    std::memset(ocp_, 255, sizeof(ocp_));
+    syncPal();
+
+    sp_ = 0xFFFE; pc_ = 0x0100; ime_ = 0; eiP_ = 0; halted_ = false;
+    ie_ = 0; if_ = 0xE1; div_ = 0xABCC; tacc_ = 0; dot_ = 0; ly_ = 0;
+    setBank(1);
+    rab_ = 0; rabOff_ = 0; ren_ = false; b1_ = 1; b2_ = 0; mode_ = 0; eramDirty_ = false;
+
+    io_[0x24] = 0x77; io_[0x25] = 0xF3; io_[0x26] = 0xF1;
+    apu_ = ApuState{};
+    io_[0x40] = 0x91; io_[0x47] = 0xFC; io_[0x48] = 0xFF; io_[0x49] = 0xFF;
+    dirs_ = 15; btns_ = 15; ak_ = 0.0; hp0_ = 0.0f; hp1_ = 0.0f;
+}
+
+void GbCore::setInput(uint8_t dirsMask, uint8_t btnsMask) {
+    uint8_t prevD = dirs_, prevB = btns_;
+    dirs_ = dirsMask & 15;
+    btns_ = btnsMask & 15;
+    if (((~dirs_ & prevD) != 0) || ((~btns_ & prevB) != 0)) {
+        if_ |= 16;
+    }
+}
+
+size_t GbCore::getSramSize() const {
+    if (rom_.size() <= 0x149) return 0;
+    uint8_t code = rom_[0x149];
+    return code < 6 ? kRamSizes[code] : 0;
+}
+
+void GbCore::setSramData(const uint8_t* data, size_t size) {
+    if (!data || !size) return;
+    size_t n = std::min(size, sizeof(eram_));
+    std::memcpy(eram_, data, n);
+    eramDirty_ = false;
+}
+
+uint8_t GbCore::rb(uint16_t a) const {
+    if (a < 0x4000) return rom_[a];
+    if (a < 0x8000) return rom_[bankOff_ | (a & 0x3FFF)];
+    if (a < 0xA000) return vram_[vbkOff_ | (a & 0x1FFF)];
+    if (a < 0xC000) return (ren_ && (mbc_ != 3 || rab_ < 4)) ? eram_[rabOff_ | (a & 0x1FFF)] : 255;
+    if (a < 0xFE00) return wram_[(a & 0x1000) ? (sbOff_ | (a & 0xFFF)) : (a & 0xFFF)];
+    if (a < 0xFEA0) return oam_[a - 0xFE00];
+    if (a < 0xFF00) return 255;
+    if (a < 0xFF80) {
+        switch (a) {
+            case 0xFF00: {
+                uint8_t s = io_[0];
+                uint8_t r = 0xCF | s;
+                if (!(s & 16)) r &= (0xF0 | dirs_);
+                if (!(s & 32)) r &= (0xF0 | btns_);
+                return r;
+            }
+            case 0xFF04: return static_cast<uint8_t>(div_ >> 8);
+            case 0xFF0F: return if_ | 0xE0;
+            case 0xFF4D: return static_cast<uint8_t>(0x7E | (dbl_ << 7) | spd_);
+            case 0xFF4F: return static_cast<uint8_t>(0xFE | vbk_);
+            case 0xFF55: return hon_ ? static_cast<uint8_t>(hrem_ - 1) : 255;
+            case 0xFF69: return bcp_[bcps_ & 63];
+            case 0xFF6B: return ocp_[ocps_ & 63];
+            case 0xFF70: return static_cast<uint8_t>(0xF8 | (sb_ & 7));
+            case 0xFF26: return static_cast<uint8_t>((apu_.pw << 7) | 0x70 | apu_.on[0] | (apu_.on[1] << 1) | (apu_.on[2] << 2) | (apu_.on[3] << 3));
+            case 0xFF41: {
+                uint8_t mode = !(io_[0x40] & 128) ? 0 : (ly_ >= 144 ? 1 : (dot_ < 80 ? 2 : (dot_ < 252 ? 3 : 0)));
+                return static_cast<uint8_t>(0x80 | (io_[0x41] & 0x78) | (ly_ == io_[0x45] ? 4 : 0) | mode);
+            }
+            case 0xFF44: return static_cast<uint8_t>(ly_);
+            default: return io_[a - 0xFF00];
+        }
+    }
+    if (a < 0xFFFF) return hram_[a - 0xFF80];
+    return ie_;
+}
+
+void GbCore::wb(uint16_t a, uint8_t v) {
+    if (a < 0x8000) {
+        if (!mbc_) return;
+        if (a < 0x2000) { ren_ = (v & 15) == 10; return; }
+        if (mbc_ == 1) {
+            if (a < 0x4000) b1_ = (v & 31) ? (v & 31) : 1;
+            else if (a < 0x6000) b2_ = v & 3;
+            else mode_ = v & 1;
+            setBank(b1_ | (b2_ << 5));
+            rab_ = mode_ ? b2_ : 0;
+            rabOff_ = static_cast<size_t>(rab_) << 13;
+            return;
+        }
+        if (mbc_ == 3) {
+            if (a < 0x4000) setBank((v & 127) ? (v & 127) : 1);
+            else if (a < 0x6000) { rab_ = v; rabOff_ = static_cast<size_t>(rab_) << 13; }
+            return;
+        }
+        if (a < 0x3000) setBank((bank_ & 256) | v);
+        else if (a < 0x4000) setBank((bank_ & 255) | ((v & 1) << 8));
+        else if (a < 0x6000) { rab_ = v & 15; rabOff_ = static_cast<size_t>(rab_) << 13; }
+        return;
+    }
+    if (a < 0xA000) { vram_[vbkOff_ | (a & 0x1FFF)] = v; return; }
+    if (a < 0xC000) {
+        if (ren_ && (mbc_ != 3 || rab_ < 4)) {
+            eram_[rabOff_ | (a & 0x1FFF)] = v;
+            eramDirty_ = true;
+        }
+        return;
+    }
+    if (a < 0xFE00) { wram_[(a & 0x1000) ? (sbOff_ | (a & 0xFFF)) : (a & 0xFFF)] = v; return; }
+    if (a < 0xFEA0) { oam_[a - 0xFE00] = v; return; }
+    if (a < 0xFF00) return;
+    if (a < 0xFF80) {
+        switch (a) {
+            case 0xFF00: io_[0] = v & 0x30; return;
+            case 0xFF04: div_ = 0; return;
+            case 0xFF0F: if_ = v & 31; return;
+            case 0xFF02: if (v == 0x81) if_ |= 8; io_[2] = v; return;
+            case 0xFF44: return;
+            case 0xFF46: {
+                uint16_t base = static_cast<uint16_t>(v) << 8;
+                for (int i = 0; i < 160; ++i) oam_[i] = rb(base + i);
+                return;
+            }
+            case 0xFF4D: spd_ = v & 1; return;
+            case 0xFF4F: vbk_ = v & 1; vbkOff_ = static_cast<size_t>(vbk_) << 13; return;
+            case 0xFF51: hs_ = (hs_ & 255) | (static_cast<uint16_t>(v) << 8); return;
+            case 0xFF52: hs_ = (hs_ & 0xFF00) | (v & 0xF0); return;
+            case 0xFF53: hd_ = (hd_ & 255) | (static_cast<uint16_t>(v & 0x1F) << 8); return;
+            case 0xFF54: hd_ = (hd_ & 0xFF00) | (v & 0xF0); return;
+            case 0xFF55:
+                if (hon_ && !(v & 128)) { hon_ = false; return; }
+                hrem_ = (v & 127) + 1;
+                if (v & 128) hon_ = true;
+                else { hcopy(hrem_ * 16); hrem_ = 0; }
+                return;
+            case 0xFF68: bcps_ = v; return;
+            case 0xFF69: {
+                int p = bcps_ & 63;
+                bcp_[p] = v;
+                int pi = p >> 1;
+                bgc_[pi] = cc15(static_cast<uint16_t>(bcp_[pi * 2] | (bcp_[pi * 2 + 1] << 8)));
+                if (bcps_ & 128) bcps_ = static_cast<uint8_t>(0x80 | ((p + 1) & 63));
+                return;
+            }
+            case 0xFF6A: ocps_ = v; return;
+            case 0xFF6B: {
+                int p = ocps_ & 63;
+                ocp_[p] = v;
+                int pi = p >> 1;
+                obc_[pi] = cc15(static_cast<uint16_t>(ocp_[pi * 2] | (ocp_[pi * 2 + 1] << 8)));
+                if (ocps_ & 128) ocps_ = static_cast<uint8_t>(0x80 | ((p + 1) & 63));
+                return;
+            }
+            case 0xFF70: sb_ = (v & 7) ? (v & 7) : 1; sbOff_ = static_cast<size_t>(sb_) << 12; return;
+            case 0xFF40: if (!(v & 128)) { ly_ = 0; dot_ = 0; } break;
+        }
+        io_[a - 0xFF00] = v;
+        if (a >= 0xFF10 && a < 0xFF30) apuW(a, v);
+        return;
+    }
+    if (a < 0xFFFF) { hram_[a - 0xFF80] = v; return; }
+    ie_ = v;
+}
+
+uint16_t GbCore::g16(int p) const {
+    if (p == 0) return (static_cast<uint16_t>(r_[0]) << 8) | r_[1];
+    if (p == 1) return (static_cast<uint16_t>(r_[2]) << 8) | r_[3];
+    if (p == 2) return hl();
+    return sp_;
+}
+
+void GbCore::s16(int p, uint16_t v) {
+    if (p == 3) sp_ = v;
+    else { r_[p * 2] = static_cast<uint8_t>(v >> 8); r_[p * 2 + 1] = static_cast<uint8_t>(v & 255); }
+}
+
+uint8_t GbCore::f8() {
+    cyc_ += 4;
+    uint8_t v = (pc_ < 0x4000) ? rom_[pc_] : (pc_ < 0x8000) ? rom_[bankOff_ | (pc_ & 0x3FFF)] : rb(pc_);
+    pc_ = static_cast<uint16_t>(pc_ + 1);
+    return v;
+}
+
+void GbCore::push(uint16_t v) {
+    cyc_ += 4;
+    sp_ = static_cast<uint16_t>(sp_ - 1);
+    wr(sp_, static_cast<uint8_t>(v >> 8));
+    sp_ = static_cast<uint16_t>(sp_ - 1);
+    wr(sp_, static_cast<uint8_t>(v & 255));
+}
+
+uint16_t GbCore::pop() {
+    uint8_t l = rd(sp_);
+    sp_ = static_cast<uint16_t>(sp_ + 1);
+    uint8_t h = rd(sp_);
+    sp_ = static_cast<uint16_t>(sp_ + 1);
+    return static_cast<uint16_t>(l) | (static_cast<uint16_t>(h) << 8);
+}
+
+bool GbCore::cc(int i) const {
+    if (i == 0) return !z_;
+    if (i == 1) return z_ != 0;
+    if (i == 2) return !c_;
+    return c_ != 0;
+}
+
+void GbCore::alu(int o, uint8_t v) {
+    uint8_t a = r_[7];
+    int r = 0;
+    n_ = 0;
+    switch (o) {
+        case 0: r = a + v; h_ = ((a & 15) + (v & 15) > 15) ? 1 : 0; c_ = (r > 255) ? 1 : 0; break;
+        case 1: { uint8_t k = c_; r = a + v + k; h_ = ((a & 15) + (v & 15) + k > 15) ? 1 : 0; c_ = (r > 255) ? 1 : 0; break; }
+        case 2: case 7: r = a - v; n_ = 1; h_ = ((a & 15) < (v & 15)) ? 1 : 0; c_ = (r < 0) ? 1 : 0; break;
+        case 3: { uint8_t k = c_; r = a - v - k; n_ = 1; h_ = ((a & 15) < (v & 15) + k) ? 1 : 0; c_ = (r < 0) ? 1 : 0; break; }
+        case 4: r = a & v; h_ = 1; c_ = 0; break;
+        case 5: r = a ^ v; h_ = 0; c_ = 0; break;
+        case 6: r = a | v; h_ = 0; c_ = 0; break;
+    }
+    z_ = ((r & 255) == 0) ? 1 : 0;
+    if (o != 7) r_[7] = static_cast<uint8_t>(r & 255);
+}
+
+void GbCore::cb() {
+    uint8_t op = f8();
+    int r = op & 7, y = (op >> 3) & 7, x = op >> 6;
+    uint8_t v = g(r);
+    if (x == 0) {
+        uint8_t k;
+        switch (y) {
+            case 0: c_ = v >> 7; v = static_cast<uint8_t>((v << 1) | c_); break;
+            case 1: c_ = v & 1; v = static_cast<uint8_t>((v >> 1) | (c_ << 7)); break;
+            case 2: k = c_; c_ = v >> 7; v = static_cast<uint8_t>((v << 1) | k); break;
+            case 3: k = c_; c_ = v & 1; v = static_cast<uint8_t>((v >> 1) | (k << 7)); break;
+            case 4: c_ = v >> 7; v = static_cast<uint8_t>(v << 1); break;
+            case 5: c_ = v & 1; v = static_cast<uint8_t>((v >> 1) | (v & 128)); break;
+            case 6: v = static_cast<uint8_t>((v << 4) | (v >> 4)); c_ = 0; break;
+            case 7: c_ = v & 1; v >>= 1; break;
+        }
+        z_ = (v == 0) ? 1 : 0; n_ = 0; h_ = 0;
+        s(r, v);
+    } else if (x == 1) {
+        z_ = !((v >> y) & 1) ? 1 : 0; n_ = 0; h_ = 1;
+    } else if (x == 2) {
+        s(r, static_cast<uint8_t>(v & ~(1 << y)));
+    } else {
+        s(r, static_cast<uint8_t>(v | (1 << y)));
+    }
+}
+
+int GbCore::step() {
+    cyc_ = 0;
+    uint8_t en = eiP_;
+    eiP_ = 0;
+    if (halted_) {
+        if (ie_ & if_ & 31) halted_ = false;
+        else return 4;
+    }
+    if (ime_ && (ie_ & if_ & 31)) {
+        for (int i = 0; i < 5; ++i) {
+            if (ie_ & if_ & (1 << i)) {
+                ime_ = 0;
+                if_ &= ~(1 << i);
+                push(pc_);
+                pc_ = static_cast<uint16_t>(0x40 + i * 8);
+                return 20;
+            }
+        }
+    }
+    uint8_t op = f8();
+    int x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
+    if (x == 1) {
+        if (op == 0x76) halted_ = true;
+        else s(y, g(z));
+    } else if (x == 2) {
+        alu(y, g(z));
+    } else if (x == 0) {
+        switch (z) {
+            case 0:
+                if (y == 1) { uint16_t n = f16(); wr(n, sp_ & 255); wr(n + 1, sp_ >> 8); }
+                else if (y == 2) { f8(); if (cgb_ && spd_) { dbl_ ^= 1; spd_ = 0; } }
+                else if (y >= 3) { int8_t e = static_cast<int8_t>(f8()); if (y == 3 || cc(y - 4)) { pc_ = static_cast<uint16_t>(pc_ + e); cyc_ += 4; } }
+                break;
+            case 1:
+                if (q == 0) s16(p, f16());
+                else { uint16_t h = hl(), v = g16(p); uint32_t r = h + v; n_ = 0; h_ = ((h & 0xFFF) + (v & 0xFFF) > 0xFFF) ? 1 : 0; c_ = (r > 0xFFFF) ? 1 : 0; s16(2, static_cast<uint16_t>(r)); cyc_ += 4; }
+                break;
+            case 2: {
+                uint16_t a = (p == 0) ? ((static_cast<uint16_t>(r_[0]) << 8) | r_[1]) : (p == 1) ? ((static_cast<uint16_t>(r_[2]) << 8) | r_[3]) : hl();
+                if (q == 0) wr(a, r_[7]);
+                else r_[7] = rd(a);
+                if (p >= 2) s16(2, static_cast<uint16_t>(hl() + (p == 2 ? 1 : -1)));
+                break;
+            }
+            case 3: s16(p, static_cast<uint16_t>(g16(p) + (q ? -1 : 1))); cyc_ += 4; break;
+            case 4: { uint8_t v = g(y), r = static_cast<uint8_t>(v + 1); z_ = (r == 0) ? 1 : 0; n_ = 0; h_ = ((v & 15) == 15) ? 1 : 0; s(y, r); break; }
+            case 5: { uint8_t v = g(y), r = static_cast<uint8_t>(v - 1); z_ = (r == 0) ? 1 : 0; n_ = 1; h_ = ((v & 15) == 0) ? 1 : 0; s(y, r); break; }
+            case 6: s(y, f8()); break;
+            case 7: {
+                uint16_t a = r_[7];
+                uint8_t k;
+                switch (y) {
+                    case 0: c_ = static_cast<uint8_t>(a >> 7); a = ((a << 1) | c_) & 255; z_ = n_ = h_ = 0; break;
+                    case 1: c_ = static_cast<uint8_t>(a & 1); a = (a >> 1) | (c_ << 7); z_ = n_ = h_ = 0; break;
+                    case 2: k = c_; c_ = static_cast<uint8_t>(a >> 7); a = ((a << 1) | k) & 255; z_ = n_ = h_ = 0; break;
+                    case 3: k = c_; c_ = static_cast<uint8_t>(a & 1); a = (a >> 1) | (k << 7); z_ = n_ = h_ = 0; break;
+                    case 4:
+                        if (!n_) { if (c_ || a > 0x99) { a += 0x60; c_ = 1; } if (h_ || (a & 15) > 9) a += 6; }
+                        else { if (c_) a -= 0x60; if (h_) a -= 6; }
+                        a &= 255; z_ = (a == 0) ? 1 : 0; h_ = 0; break;
+                    case 5: a ^= 255; n_ = 1; h_ = 1; break;
+                    case 6: n_ = 0; h_ = 0; c_ = 1; break;
+                    case 7: n_ = 0; h_ = 0; c_ ^= 1; break;
+                }
+                r_[7] = static_cast<uint8_t>(a & 255);
+            }
+        }
+    } else {
+        switch (z) {
+            case 0:
+                if (y < 4) { cyc_ += 4; if (cc(y)) { pc_ = pop(); cyc_ += 4; } }
+                else if (y == 4) wr(0xFF00 + f8(), r_[7]);
+                else if (y == 6) r_[7] = rd(0xFF00 + f8());
+                else {
+                    int8_t e = static_cast<int8_t>(f8());
+                    int r = sp_ + e;
+                    h_ = (((sp_ & 15) + (e & 15)) > 15) ? 1 : 0;
+                    c_ = (((sp_ & 255) + (e & 255)) > 255) ? 1 : 0;
+                    z_ = 0; n_ = 0;
+                    if (y == 5) { sp_ = static_cast<uint16_t>(r); cyc_ += 8; }
+                    else { s16(2, static_cast<uint16_t>(r)); cyc_ += 4; }
+                }
+                break;
+            case 1:
+                if (q == 0) {
+                    uint16_t v = pop();
+                    if (p == 3) { r_[7] = static_cast<uint8_t>(v >> 8); setF(static_cast<uint8_t>(v & 0xF0)); }
+                    else s16(p, v);
+                } else if (p == 0) { pc_ = pop(); cyc_ += 4; }
+                else if (p == 1) { pc_ = pop(); ime_ = 1; cyc_ += 4; }
+                else if (p == 2) pc_ = hl();
+                else { sp_ = hl(); cyc_ += 4; }
+                break;
+            case 2:
+                if (y < 4) { uint16_t n = f16(); if (cc(y)) { pc_ = n; cyc_ += 4; } }
+                else if (y == 4) wr(0xFF00 + r_[1], r_[7]);
+                else if (y == 5) wr(f16(), r_[7]);
+                else if (y == 6) r_[7] = rd(0xFF00 + r_[1]);
+                else r_[7] = rd(f16());
+                break;
+            case 3:
+                if (y == 0) { pc_ = f16(); cyc_ += 4; }
+                else if (y == 1) cb();
+                else if (y == 6) ime_ = 0;
+                else if (y == 7) eiP_ = 1;
+                break;
+            case 4: if (y < 4) { uint16_t n = f16(); if (cc(y)) { push(pc_); pc_ = n; } } break;
+            case 5: if (q == 0) push(p == 3 ? ((static_cast<uint16_t>(r_[7]) << 8) | getF()) : g16(p)); else if (p == 0) { uint16_t n = f16(); push(pc_); pc_ = n; } break;
+            case 6: alu(y, f8()); break;
+            case 7: push(pc_); pc_ = static_cast<uint16_t>(y * 8); break;
+        }
+    }
+    if (en) ime_ = 1;
+    return cyc_;
+}
+
+void GbCore::hcopy(int n) {
+    for (int i = 0; i < n; ++i) {
+        vram_[vbkOff_ | (hd_ & 0x1FFF)] = rb(hs_);
+        hs_ = static_cast<uint16_t>(hs_ + 1);
+        hd_ = static_cast<uint16_t>((hd_ + 1) & 0x1FFF);
+    }
+}
+
+void GbCore::lineDMG(int y) {
+    uint8_t L = io_[0x40], pal = io_[0x47];
+    int o = y * 160;
+    if (L & 1) {
+        int wy = io_[0x4A], wx = io_[0x4B] - 7, scy = io_[0x42], scx = io_[0x43];
+        bool uw = (L & 32) && y >= wy && wx < 160;
+        int mW = (L & 64) ? 0x1C00 : 0x1800, mB = (L & 8) ? 0x1C00 : 0x1800;
+        bool t16 = (L & 16) != 0;
+        int lastK = -1;
+        uint8_t b0 = 0, b1 = 0;
+        for (int x = 0; x < 160; ++x) {
+            bool inW = uw && x >= wx;
+            int px = inW ? (x - wx) : ((x + scx) & 255);
+            int py = inW ? (y - wy) : ((y + scy) & 255);
+            int mi = (inW ? mW : mB) + (py >> 3) * 32 + (px >> 3);
+            int k = mi | (inW ? 0x10000 : 0);
+            if (k != lastK) {
+                lastK = k;
+                uint8_t t = vram_[mi];
+                int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + (py & 7) * 2;
+                b0 = vram_[ta];
+                b1 = vram_[ta + 1];
+            }
+            int b = 7 - (px & 7);
+            uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
+            bgi_[x] = ci;
+            fb_[o + x] = dmgPal_[(pal >> (ci * 2)) & 3];
+        }
+    } else {
+        std::memset(bgi_, 0, 160);
+        std::fill(fb_ + o, fb_ + o + 160, dmgPal_[0]);
+    }
+    if (L & 2) {
+        int h = (L & 4) ? 16 : 8, n = 0;
+        for (int i = 0; i < 160 && n < 10; i += 4) {
+            int sy = static_cast<int>(oam_[i]) - 16;
+            if (y >= sy && y < sy + h) oamL_[n++] = static_cast<uint8_t>(i);
+        }
+        if (n > 1) {
+            for (int j = 1; j < n; ++j) {
+                uint8_t key = oamL_[j], kx = oam_[key + 1];
+                int m = j - 1;
+                while (m >= 0 && (oam_[oamL_[m] + 1] < kx || (oam_[oamL_[m] + 1] == kx && oamL_[m] < key))) {
+                    oamL_[m + 1] = oamL_[m];
+                    --m;
+                }
+                oamL_[m + 1] = key;
+            }
+        }
+        for (int j = n - 1; j >= 0; --j) {
+            int i = oamL_[j], sy = static_cast<int>(oam_[i]) - 16, sx = static_cast<int>(oam_[i + 1]) - 8;
+            uint8_t fl = oam_[i + 3];
+            int row = y - sy;
+            if (fl & 64) row = h - 1 - row;
+            uint8_t t = (h == 16) ? (oam_[i + 2] & 0xFE) : oam_[i + 2];
+            int ta = t * 16 + row * 2;
+            uint8_t s0 = vram_[ta], s1 = vram_[ta + 1];
+            uint8_t spPal = (fl & 16) ? io_[0x49] : io_[0x48];
+            bool bgP = (fl & 128) != 0;
+            for (int k = 0; k < 8; ++k) {
+                int xx = sx + k;
+                if (xx < 0 || xx >= 160) continue;
+                int b = (fl & 32) ? k : (7 - k);
+                uint8_t ci = ((s0 >> b) & 1) | (((s1 >> b) & 1) << 1);
+                if (!ci || (bgP && bgi_[xx])) continue;
+                fb_[o + xx] = dmgPal_[(spPal >> (ci * 2)) & 3];
+            }
+        }
+    }
+}
+
+void GbCore::lineCGB(int y) {
+    uint8_t L = io_[0x40];
+    int o = y * 160;
+    int wy = io_[0x4A], wx = io_[0x4B] - 7, scy = io_[0x42], scx = io_[0x43];
+    bool uw = (L & 32) && y >= wy && wx < 160;
+    int mW = (L & 64) ? 0x1C00 : 0x1800, mB = (L & 8) ? 0x1C00 : 0x1800;
+    bool t16 = (L & 16) != 0, bgOn = (L & 1) != 0;
+    int lastK = -1;
+    uint8_t b0 = 0, b1 = 0, at = 0, pri = 0;
+    int palO = 0;
+    bool flX = false;
+    for (int x = 0; x < 160; ++x) {
+        bool inW = uw && x >= wx;
+        int px = inW ? (x - wx) : ((x + scx) & 255);
+        int py = inW ? (y - wy) : ((y + scy) & 255);
+        int mi = (inW ? mW : mB) + (py >> 3) * 32 + (px >> 3);
+        int k = mi | (inW ? 0x10000 : 0);
+        if (k != lastK) {
+            lastK = k;
+            uint8_t t = vram_[mi];
+            at = vram_[0x2000 | mi];
+            palO = (at & 7) * 4;
+            flX = (at & 32) != 0;
+            pri = at & 128;
+            int row = py & 7;
+            if (at & 64) row = 7 - row;
+            int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + row * 2 + ((at & 8) ? 0x2000 : 0);
+            b0 = vram_[ta];
+            b1 = vram_[ta + 1];
+        }
+        int b = flX ? (px & 7) : (7 - (px & 7));
+        uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
+        bgi_[x] = ci;
+        bga_[x] = pri;
+        fb_[o + x] = bgc_[palO + ci];
+    }
+    if (L & 2) {
+        int h = (L & 4) ? 16 : 8, n = 0;
+        for (int i = 0; i < 160 && n < 10; i += 4) {
+            int sy = static_cast<int>(oam_[i]) - 16;
+            if (y >= sy && y < sy + h) oamL_[n++] = static_cast<uint8_t>(i);
+        }
+        for (int j = n - 1; j >= 0; --j) {
+            int i = oamL_[j], sy = static_cast<int>(oam_[i]) - 16, sx = static_cast<int>(oam_[i + 1]) - 8;
+            uint8_t fl = oam_[i + 3];
+            int row = y - sy;
+            if (fl & 64) row = h - 1 - row;
+            uint8_t t = (h == 16) ? (oam_[i + 2] & 0xFE) : oam_[i + 2];
+            int ta = t * 16 + row * 2 + ((fl & 8) ? 0x2000 : 0);
+            uint8_t s0 = vram_[ta], s1 = vram_[ta + 1];
+            int palSO = (fl & 7) * 4;
+            bool flP = (fl & 128) != 0, flSX = (fl & 32) != 0;
+            for (int k = 0; k < 8; ++k) {
+                int xx = sx + k;
+                if (xx < 0 || xx >= 160) continue;
+                int b = flSX ? k : (7 - k);
+                uint8_t ci = ((s0 >> b) & 1) | (((s1 >> b) & 1) << 1);
+                if (!ci) continue;
+                if (bgOn && bgi_[xx] && (bga_[xx] || flP)) continue;
+                fb_[o + xx] = obc_[palSO + ci];
+            }
+        }
+    }
+}
+
+int GbCore::swCalc() {
+    uint8_t s = io_[0x10];
+    int d = apu_.sf >> (s & 7);
+    int n = (s & 8) ? (apu_.sf - d) : (apu_.sf + d);
+    if (n > 2047) apu_.on[0] = 0;
+    return n;
+}
+
+void GbCore::trig(int c) {
+    apu_.on[c] = 1;
+    if (!apu_.len[c]) apu_.len[c] = (c == 2) ? 256 : 64;
+    if (c == 2) {
+        if (!(io_[0x1A] & 128)) apu_.on[2] = 0;
+    } else {
+        uint8_t r = io_[kNrx2[c]];
+        apu_.vol[c] = r >> 4;
+        apu_.envT[c] = (r & 7) ? (r & 7) : 8;
+        if (!(r & 0xF8)) apu_.on[c] = 0;
+    }
+    if (c == 0) {
+        uint8_t s = io_[0x10];
+        apu_.sf = ((io_[0x14] & 7) << 8) | io_[0x13];
+        apu_.swT = ((s >> 4) & 7) ? ((s >> 4) & 7) : 8;
+        apu_.swOn = ((s >> 4) & 7) || (s & 7);
+        if (s & 7) swCalc();
+    }
+    if (c == 3) apu_.lf = 0x7FFF;
+    apu_.ph[c] = 0.0;
+}
+
+void GbCore::apuW(uint16_t a, uint8_t v) {
+    if (a == 0xFF26) {
+        apu_.pw = (v >> 7) & 1;
+        if (!apu_.pw) std::memset(apu_.on, 0, 4);
+        return;
+    }
+    if (a == 0xFF11) apu_.len[0] = 64 - (v & 63);
+    else if (a == 0xFF16) apu_.len[1] = 64 - (v & 63);
+    else if (a == 0xFF1B) apu_.len[2] = 256 - v;
+    else if (a == 0xFF20) apu_.len[3] = 64 - (v & 63);
+    else if (a == 0xFF12 || a == 0xFF17 || a == 0xFF21) { if (!(v & 0xF8)) apu_.on[a == 0xFF12 ? 0 : (a == 0xFF17 ? 1 : 3)] = 0; }
+    else if (a == 0xFF1A) { if (!(v & 128)) apu_.on[2] = 0; }
+    else if ((a == 0xFF14 || a == 0xFF19 || a == 0xFF1E || a == 0xFF23) && (v & 128)) {
+        trig(a == 0xFF14 ? 0 : (a == 0xFF19 ? 1 : (a == 0xFF1E ? 2 : 3)));
+    }
+}
+
+void GbCore::seq() {
+    int k = apu_.fs;
+    apu_.fs = (k + 1) & 7;
+    if (!(k & 1)) {
+        for (int c = 0; c < 4; ++c) {
+            if (apu_.len[c] > 0 && (io_[kNrx4[c]] & 64) && --apu_.len[c] == 0) apu_.on[c] = 0;
+        }
+    }
+    if (k == 2 || k == 6) {
+        if (--apu_.swT <= 0) {
+            uint8_t s = io_[0x10];
+            apu_.swT = ((s >> 4) & 7) ? ((s >> 4) & 7) : 8;
+            if (apu_.swOn && ((s >> 4) & 7)) {
+                int n = swCalc();
+                if (n <= 2047 && (s & 7)) {
+                    apu_.sf = n;
+                    io_[0x13] = static_cast<uint8_t>(n & 255);
+                    io_[0x14] = static_cast<uint8_t>((io_[0x14] & 0xF8) | (n >> 8));
+                    swCalc();
+                }
+            }
+        }
+    }
+    if (k == 7) {
+        constexpr int envC[3] = {0, 1, 3};
+        for (int c : envC) {
+            uint8_t r = io_[kNrx2[c]];
+            int p = r & 7;
+            if (p && apu_.on[c] && --apu_.envT[c] <= 0) {
+                apu_.envT[c] = p;
+                if (r & 8) { if (apu_.vol[c] < 15) apu_.vol[c]++; }
+                else if (apu_.vol[c] > 0) apu_.vol[c]--;
+            }
+        }
+    }
+}
+
+void GbCore::gen(AudioEngine* audio, bool mute, float vol, bool lowQ) {
+    if (!audio || mute || vol <= 0.0f) return;
+    double sr = static_cast<double>(audio->sampleRate()) * (lowQ ? 0.5 : 1.0);
+    if (sr <= 0.0) sr = 44100.0;
+    double invS1 = 131072.0 / sr, invS2 = 65536.0 / sr, invS3 = 524288.0 / sr;
+    float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f;
+    if (apu_.pw) {
+        if (apu_.on[0]) {
+            int x = ((io_[0x14] & 7) << 8) | io_[0x13];
+            double inc = invS1 / (2048 - x);
+            if (inc < 0.5) {
+                double ph = apu_.ph[0] + inc;
+                if (ph >= 1.0) ph -= static_cast<int>(ph);
+                apu_.ph[0] = ph;
+                o0 = kDuty[io_[0x11] >> 6][static_cast<int>(ph * 8.0) & 7] * (apu_.vol[0] / 15.0f);
+            }
+        }
+        if (apu_.on[1]) {
+            int x = ((io_[0x19] & 7) << 8) | io_[0x18];
+            double inc = invS1 / (2048 - x);
+            if (inc < 0.5) {
+                double ph = apu_.ph[1] + inc;
+                if (ph >= 1.0) ph -= static_cast<int>(ph);
+                apu_.ph[1] = ph;
+                o1 = kDuty[io_[0x16] >> 6][static_cast<int>(ph * 8.0) & 7] * (apu_.vol[1] / 15.0f);
+            }
+        }
+        if (apu_.on[2]) {
+            int x = ((io_[0x1E] & 7) << 8) | io_[0x1D];
+            double inc = invS2 / (2048 - x);
+            if (inc < 0.5) {
+                double ph = apu_.ph[2] + inc;
+                if (ph >= 1.0) ph -= static_cast<int>(ph);
+                apu_.ph[2] = ph;
+                int i = static_cast<int>(ph * 32.0) & 31;
+                uint8_t b = io_[0x30 + (i >> 1)];
+                int s = (i & 1) ? (b & 15) : (b >> 4);
+                int sh = (io_[0x1C] >> 5) & 3;
+                o2 = sh ? ((s >> (sh - 1)) / 15.0f) : 0.0f;
+            }
+        }
+        if (apu_.on[3]) {
+            uint8_t w = io_[0x22];
+            double div = (w & 7) ? static_cast<double>(w & 7) : 0.5;
+            double ph = apu_.ph[3] + invS3 / div / static_cast<double>(1 << ((w >> 4) + 1));
+            if (ph >= 4.0) ph = ph - static_cast<int>(ph);
+            while (ph >= 1.0) {
+                ph -= 1.0;
+                uint16_t x = (apu_.lf ^ (apu_.lf >> 1)) & 1;
+                apu_.lf = (apu_.lf >> 1) | (x << 14);
+                if (w & 8) apu_.lf = (apu_.lf & ~64) | (x << 6);
+            }
+            apu_.ph[3] = ph;
+            o3 = (~apu_.lf & 1) * (apu_.vol[3] / 15.0f);
+        }
+    }
+    uint8_t p = io_[0x25], n = io_[0x24];
+    float l = 0.0f, r = 0.0f;
+    if (p & 1) r += o0; if (p & 2) r += o1; if (p & 4) r += o2; if (p & 8) r += o3;
+    if (p & 16) l += o0; if (p & 32) l += o1; if (p & 64) l += o2; if (p & 128) l += o3;
+    l *= (((n >> 4) & 7) + 1) * 0.01875f * vol;
+    r *= ((n & 7) + 1) * 0.01875f * vol;
+    hp0_ += (l - hp0_) * 0.002f;
+    hp1_ += (r - hp1_) * 0.002f;
+    float sl = l - hp0_, sr = r - hp1_;
+    audio->pushSample(sl, sr);
+    if (lowQ) audio->pushSample(sl, sr);
+}
+
+void GbCore::adv(int c, bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowQ) {
+    int cp = c >> dbl_;
+    apu_.fc += cp;
+    if (apu_.fc >= 8192) { apu_.fc -= 8192; seq(); }
+    if (audio && !mute && vol > 0.0f) {
+        double sr = static_cast<double>(audio->sampleRate()) * (lowQ ? 0.5 : 1.0);
+        if (sr <= 0.0) sr = 44100.0;
+        double cps = (4194304.0 / sr) * static_cast<double>(ffMul > 1 ? ffMul : 1);
+        ak_ += cp;
+        while (ak_ >= cps) {
+            ak_ -= cps;
+            gen(audio, mute, vol, lowQ);
+        }
+    }
+    div_ = static_cast<uint16_t>(div_ + c);
+    uint8_t t = io_[7];
+    if (t & 4) {
+        tacc_ += c;
+        uint16_t p = kTimerPeriods[t & 3];
+        while (tacc_ >= p) {
+            tacc_ -= p;
+            if (io_[5] == 255) { io_[5] = io_[6]; if_ |= 4; }
+            else io_[5]++;
+        }
+    }
+    if (!(io_[0x40] & 128)) return;
+    dot_ += cp;
+    if (dot_ >= 456) {
+        dot_ -= 456;
+        if (ly_ < 144) {
+            if (!skipRender) {
+                if (cgb_) lineCGB(ly_);
+                else lineDMG(ly_);
+            }
+            if (hon_) {
+                hcopy(16);
+                if (--hrem_ <= 0) hon_ = false;
+            }
+            if (io_[0x41] & 8) if_ |= 2;
+        }
+        ly_++;
+        if (ly_ == 144) {
+            if_ |= 1;
+            if (io_[0x41] & 16) if_ |= 2;
+        } else if (ly_ > 153) {
+            ly_ = 0;
+        }
+        if ((io_[0x41] & 64) && ly_ == io_[0x45]) if_ |= 2;
+    }
+}
+
+void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
+    int n = 0;
+    while (n < 70224) {
+        int c = step();
+        adv(c, skipRender, audio, mute, vol, ffMul, lowAudioQuality);
+        n += (c >> dbl_);
+    }
+}
+
+std::vector<uint8_t> GbCore::saveState() const {
+    std::vector<uint8_t> out;
+    auto pushVal = [&](const void* p, size_t sz) {
+        const auto* b = static_cast<const uint8_t*>(p);
+        out.insert(out.end(), b, b + sz);
+    };
+    const uint32_t magic = 0x414D5331; // AMS1
+    pushVal(&magic, sizeof(magic));
+    pushVal(r_, sizeof(r_));
+    pushVal(&z_, 1); pushVal(&n_, 1); pushVal(&h_, 1); pushVal(&c_, 1);
+    pushVal(&sp_, 2); pushVal(&pc_, 2); pushVal(&ime_, 1); pushVal(&eiP_, 1);
+    uint8_t hl = halted_ ? 1 : 0, cg = cgb_ ? 1 : 0, hn = hon_ ? 1 : 0, rn = ren_ ? 1 : 0;
+    pushVal(&hl, 1); pushVal(&ie_, 1); pushVal(&if_, 1); pushVal(&div_, 2);
+    pushVal(&tacc_, 4); pushVal(&dot_, 4); pushVal(&ly_, 4);
+    pushVal(&bank_, 4); pushVal(&rab_, 4); pushVal(&rn, 1);
+    pushVal(&b1_, 4); pushVal(&b2_, 4); pushVal(&mode_, 4);
+    pushVal(&cg, 1); pushVal(&vbk_, 4); pushVal(&sb_, 4);
+    pushVal(&dbl_, 4); pushVal(&spd_, 4); pushVal(&hn, 1);
+    pushVal(&hrem_, 4); pushVal(&hs_, 2); pushVal(&hd_, 2);
+    pushVal(&bcps_, 1); pushVal(&ocps_, 1);
+    pushVal(&apu_, sizeof(apu_));
+    pushVal(vram_, sizeof(vram_));
+    pushVal(wram_, sizeof(wram_));
+    pushVal(oam_, sizeof(oam_));
+    pushVal(hram_, sizeof(hram_));
+    pushVal(eram_, sizeof(eram_));
+    pushVal(io_, sizeof(io_));
+    pushVal(bcp_, sizeof(bcp_));
+    pushVal(ocp_, sizeof(ocp_));
+    return out;
+}
+
+bool GbCore::loadState(const uint8_t* data, size_t size) {
+    if (!data || size < 16) return false;
+    size_t pos = 0;
+    auto popVal = [&](void* p, size_t sz) -> bool {
+        if (pos + sz > size) return false;
+        std::memcpy(p, data + pos, sz);
+        pos += sz;
+        return true;
+    };
+    uint32_t magic = 0;
+    if (!popVal(&magic, sizeof(magic)) || magic != 0x414D5331) return false;
+    uint8_t hl = 0, cg = 0, hn = 0, rn = 0;
+    if (!popVal(r_, sizeof(r_)) || !popVal(&z_, 1) || !popVal(&n_, 1) || !popVal(&h_, 1) || !popVal(&c_, 1) ||
+        !popVal(&sp_, 2) || !popVal(&pc_, 2) || !popVal(&ime_, 1) || !popVal(&eiP_, 1) ||
+        !popVal(&hl, 1) || !popVal(&ie_, 1) || !popVal(&if_, 1) || !popVal(&div_, 2) ||
+        !popVal(&tacc_, 4) || !popVal(&dot_, 4) || !popVal(&ly_, 4) ||
+        !popVal(&bank_, 4) || !popVal(&rab_, 4) || !popVal(&rn, 1) ||
+        !popVal(&b1_, 4) || !popVal(&b2_, 4) || !popVal(&mode_, 4) ||
+        !popVal(&cg, 1) || !popVal(&vbk_, 4) || !popVal(&sb_, 4) ||
+        !popVal(&dbl_, 4) || !popVal(&spd_, 4) || !popVal(&hn, 1) ||
+        !popVal(&hrem_, 4) || !popVal(&hs_, 2) || !popVal(&hd_, 2) ||
+        !popVal(&bcps_, 1) || !popVal(&ocps_, 1) ||
+        !popVal(&apu_, sizeof(apu_)) ||
+        !popVal(vram_, sizeof(vram_)) || !popVal(wram_, sizeof(wram_)) ||
+        !popVal(oam_, sizeof(oam_)) || !popVal(hram_, sizeof(hram_)) ||
+        !popVal(eram_, sizeof(eram_)) || !popVal(io_, sizeof(io_)) ||
+        !popVal(bcp_, sizeof(bcp_)) || !popVal(ocp_, sizeof(ocp_))) {
+        return false;
+    }
+    halted_ = hl != 0; cgb_ = cg != 0; hon_ = hn != 0; ren_ = rn != 0;
+    setBank(bank_);
+    vbkOff_ = static_cast<size_t>(vbk_) << 13;
+    rabOff_ = static_cast<size_t>(rab_) << 13;
+    sbOff_ = static_cast<size_t>(sb_) << 12;
+    syncPal();
+    return true;
+}

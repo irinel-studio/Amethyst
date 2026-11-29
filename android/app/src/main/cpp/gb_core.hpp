@@ -1,0 +1,142 @@
+#pragma once
+#include <cstdint>
+#include <vector>
+#include "audio_engine.hpp"
+
+class GbCore {
+public:
+    GbCore();
+
+    void loadRom(const uint8_t* data, size_t size, int forceModel); // 0=auto, 1=DMG, 2=CGB
+    void reset();
+    void runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality);
+    void setInput(uint8_t dirsMask, uint8_t btnsMask); // 0 = pressed, 1 = released (bits 0..3)
+    void setDmgPalette(int idx);
+    void setAutoSave(bool enabled) { autoSave_ = enabled; }
+
+    bool isEramDirty() const { return eramDirty_; }
+    void clearEramDirty() { eramDirty_ = false; }
+    size_t getSramSize() const;
+    const uint8_t* getSramData() const { return eram_; }
+    void setSramData(const uint8_t* data, size_t size);
+
+    std::vector<uint8_t> saveState() const;
+    bool loadState(const uint8_t* data, size_t size);
+
+    const uint32_t* framebuffer() const { return fb_; }
+    bool isCgb() const { return cgb_; }
+    int getMbc() const { return mbc_; }
+
+private:
+    std::vector<uint8_t> rom_;
+    size_t romMask_ = 0x7FFF;
+    int mbc_ = 0;
+    int bank_ = 1;
+    size_t bankOff_ = 0x4000;
+    int rab_ = 0;
+    size_t rabOff_ = 0;
+    bool ren_ = false;
+    int b1_ = 1;
+    int b2_ = 0;
+    int mode_ = 0;
+    bool eramDirty_ = false;
+    bool autoSave_ = true;
+
+    uint8_t vram_[0x4000]{};
+    uint8_t wram_[0x8000]{};
+    uint8_t oam_[160]{};
+    uint8_t hram_[128]{};
+    uint8_t eram_[0x20000]{};
+    uint8_t io_[128]{};
+    uint32_t fb_[160 * 144]{};
+    uint8_t bgi_[160]{};
+    uint8_t bga_[160]{};
+    uint8_t oamL_[10]{};
+
+    bool cgb_ = false;
+    int vbk_ = 0;
+    size_t vbkOff_ = 0;
+    int sb_ = 1;
+    size_t sbOff_ = 0x1000;
+    int dbl_ = 0;
+    int spd_ = 0;
+    bool hon_ = false;
+    int hrem_ = 0;
+    uint16_t hs_ = 0;
+    uint16_t hd_ = 0;
+    uint8_t bcps_ = 0;
+    uint8_t ocps_ = 0;
+    uint8_t bcp_[64]{};
+    uint8_t ocp_[64]{};
+    uint32_t bgc_[32]{};
+    uint32_t obc_[32]{};
+    uint32_t dmgPal_[4]{};
+
+    // CPU
+    uint8_t r_[8]{}; // B, C, D, E, H, L, _, A
+    uint8_t z_ = 0, n_ = 0, h_ = 0, c_ = 0;
+    uint16_t sp_ = 0xFFFE;
+    uint16_t pc_ = 0x0100;
+    uint8_t ime_ = 0;
+    uint8_t eiP_ = 0;
+    bool halted_ = false;
+    uint8_t ie_ = 0;
+    uint8_t if_ = 0xE1;
+    int cyc_ = 0;
+    uint16_t div_ = 0xABCC;
+    int tacc_ = 0;
+    int dot_ = 0;
+    int ly_ = 0;
+    uint8_t dirs_ = 15;
+    uint8_t btns_ = 15;
+
+    // APU
+    struct ApuState {
+        uint8_t on[4]{0, 0, 0, 0};
+        int len[4]{0, 0, 0, 0};
+        int vol[4]{0, 0, 0, 0};
+        int envT[4]{0, 0, 0, 0};
+        double ph[4]{0, 0, 0, 0};
+        int sf = 0;
+        int swT = 0;
+        int swOn = 0;
+        uint16_t lf = 0x7FFF;
+        int fs = 0;
+        int fc = 0;
+        uint8_t pw = 1;
+    } apu_;
+    double ak_ = 0.0;
+    float hp0_ = 0.0f;
+    float hp1_ = 0.0f;
+
+    void setBank(int b);
+    void syncPal();
+    uint8_t rb(uint16_t a) const;
+    void wb(uint16_t a, uint8_t v);
+    uint8_t rd(uint16_t a) { cyc_ += 4; return rb(a); }
+    void wr(uint16_t a, uint8_t v) { cyc_ += 4; wb(a, v); }
+    uint16_t hl() const { return (static_cast<uint16_t>(r_[4]) << 8) | r_[5]; }
+    uint8_t g(int i) { return i == 6 ? rd(hl()) : r_[i]; }
+    void s(int i, uint8_t v) { if (i == 6) wr(hl(), v); else r_[i] = v; }
+    uint16_t g16(int p) const;
+    void s16(int p, uint16_t v);
+    uint8_t getF() const { return (z_ << 7) | (n_ << 6) | (h_ << 5) | (c_ << 4); }
+    void setF(uint8_t f) { z_ = (f >> 7) & 1; n_ = (f >> 6) & 1; h_ = (f >> 5) & 1; c_ = (f >> 4) & 1; }
+    uint8_t f8();
+    uint16_t f16() { uint8_t lo = f8(); return lo | (static_cast<uint16_t>(f8()) << 8); }
+    void push(uint16_t v);
+    uint16_t pop();
+    bool cc(int i) const;
+    void alu(int o, uint8_t v);
+    void cb();
+    int step();
+    void hcopy(int n);
+    void lineDMG(int y);
+    void lineCGB(int y);
+    void adv(int c, bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowQ);
+    int swCalc();
+    void trig(int c);
+    void apuW(uint16_t a, uint8_t v);
+    void seq();
+    void gen(AudioEngine* audio, bool mute, float vol, bool lowQ);
+};

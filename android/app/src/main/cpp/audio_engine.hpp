@@ -1,0 +1,34 @@
+#pragma once
+#include <aaudio/AAudio.h>
+#include <atomic>
+#include <cstdint>
+
+class AudioEngine {
+public:
+    static constexpr int kBufSize = 8192;
+    static constexpr int kBufMask = 8191;
+
+    AudioEngine() = default;
+    ~AudioEngine();
+
+    bool start(int bufferMode); // 0=low, 1=normal, 2=safe
+    void stop();
+    void setPaused(bool paused);
+    void clear();
+    void pushSample(float l, float r);
+    int sampleRate() const { return sampleRate_; }
+    int available() const;
+
+    aaudio_data_callback_result_t onAudioReady(float* out, int32_t numFrames);
+
+private:
+    AAudioStream* stream_ = nullptr;
+    int sampleRate_ = 44100;
+    float bufL_[kBufSize]{};
+    float bufR_[kBufSize]{};
+    std::atomic<uint32_t> writeIdx_{0};
+    std::atomic<uint32_t> readIdx_{0};
+    std::atomic<bool> paused_{false};
+    float lastL_ = 0.0f;
+    float lastR_ = 0.0f;
+};
