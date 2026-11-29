@@ -6,6 +6,7 @@ Roms/
 *.sfc
 *.smc
 *.zip
+*.apk
 Emulador de Game Boy.html
 android/.gradle/
 android/app/build/
