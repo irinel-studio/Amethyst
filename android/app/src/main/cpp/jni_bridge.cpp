@@ -137,7 +137,14 @@ Java_com_irinelstudio_amethyst_NativeCore_glResize(JNIEnv*, jclass, jint w, jint
 
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_glRender(JNIEnv*, jclass, jboolean linearFilter, jint fxMask) {
-    gGl.render(gCore.framebuffer(), linearFilter, fxMask);
+    const uint32_t* fb = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(gMutex);
+        if (gCore.consumeFrameDirty()) {
+            fb = gCore.framebuffer();
+        }
+    }
+    gGl.render(fb, linearFilter, fxMask);
 }
 
 JNIEXPORT void JNICALL

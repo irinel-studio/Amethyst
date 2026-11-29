@@ -24,10 +24,23 @@ public:
     bool loadState(const uint8_t* data, size_t size);
 
     const uint32_t* framebuffer() const { return fb_; }
+    bool consumeFrameDirty() { bool d = frameDirty_; frameDirty_ = false; return d; }
     bool isCgb() const { return cgb_; }
     int getMbc() const { return mbc_; }
 
 private:
+    struct AudioFrameParams {
+        bool active = false;
+        bool lowQ = false;
+        float vol = 1.0f;
+        double cps = 95.1;
+        double invS1 = 0.0;
+        double invS2 = 0.0;
+        double invS3 = 0.0;
+    };
+
+    const uint8_t* readPage_[16]{};
+    bool frameDirty_ = true;
     std::vector<uint8_t> rom_;
     size_t romMask_ = 0x7FFF;
     int mbc_ = 0;
@@ -110,6 +123,8 @@ private:
     float hp1_ = 0.0f;
 
     void setBank(int b);
+    void updatePages();
+    void updateEramPages();
     void syncPal();
     uint8_t rb(uint16_t a) const;
     void wb(uint16_t a, uint8_t v);
@@ -133,10 +148,10 @@ private:
     void hcopy(int n);
     void lineDMG(int y);
     void lineCGB(int y);
-    void adv(int c, bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowQ);
+    void adv(int c, bool skipRender, AudioEngine* audio, const AudioFrameParams& ap);
     int swCalc();
     void trig(int c);
     void apuW(uint16_t a, uint8_t v);
     void seq();
-    void gen(AudioEngine* audio, bool mute, float vol, bool lowQ);
+    void gen(AudioEngine* audio, const AudioFrameParams& ap);
 };

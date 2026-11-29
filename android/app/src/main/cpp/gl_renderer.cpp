@@ -65,6 +65,7 @@ void GlRenderer::init() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glUniform2f(uR_, 160.0f, 144.0f);
 
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glDisable(GL_DITHER);
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
