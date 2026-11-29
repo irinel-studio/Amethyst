@@ -118,8 +118,12 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
         lpL_ += (lastL_ - lpL_) * 0.68f;
         lpR_ += (lastR_ - lpR_) * 0.68f;
         gain_ += (1.0f - gain_) * 0.015f;
-        out[i * 2] = lpL_ * gain_;
-        out[i * 2 + 1] = lpR_ * gain_;
+        float outL = lpL_ * gain_;
+        float outR = lpR_ * gain_;
+        if (outL > 0.96f) outL = 0.96f; else if (outL < -0.96f) outL = -0.96f;
+        if (outR > 0.96f) outR = 0.96f; else if (outR < -0.96f) outR = -0.96f;
+        out[i * 2] = outL;
+        out[i * 2 + 1] = outR;
     }
     readIdx_.store(r, std::memory_order_release);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;

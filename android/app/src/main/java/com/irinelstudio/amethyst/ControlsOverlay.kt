@@ -1,5 +1,6 @@
 package com.irinelstudio.amethyst
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -56,11 +58,16 @@ import kotlin.math.roundToInt
 @Composable
 fun ControlsAndEditorOverlay(
     settings: AppSettings,
+    isLandscape: Boolean,
+    gamepadActive: Boolean,
     editMode: Boolean,
     fastForward: Boolean,
     onDirChange: (Int) -> Unit, // bits 0..3: R,L,U,D (1=pressed here)
     onBtnChange: (Int, Boolean) -> Unit, // bit 0=A, 1=B, 2=Sel, 3=Start
-    onToggleFastForward: () -> Unit,
+    onSetFastForward: (Boolean) -> Unit,
+    onRewind: () -> Unit,
+    onQuickSave: () -> Unit,
+    onQuickLoad: () -> Unit,
     onOpenMenu: () -> Unit,
     onSaveLayout: (Map<String, LayoutItem>) -> Unit,
     onCancelEdit: () -> Unit,
@@ -69,15 +76,21 @@ fun ControlsAndEditorOverlay(
     onSelectEd: (String) -> Unit
 ) {
     val density = LocalDensity.current
+    val view = LocalView.current
+    fun buzz() {
+        if (settings.hap) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+    }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
         val baseC = min(hPx * 0.124f, min(wPx * 0.074f, with(density) { 96.dp.toPx() })) * settings.sc
         val baseB = min(hPx * 0.21f, min(wPx * 0.125f, with(density) { 164.dp.toPx() })) * settings.sc
-        val alphaVal = if (editMode) 1f else if (settings.pad) settings.op else 0f
+        val hideTouch = !editMode && (!settings.pad || (settings.hideOnPad && gamepadActive))
+        val alphaVal = if (editMode) 1f else if (hideTouch) 0f else settings.op
+        val activeLay = settings.layoutFor(isLandscape)
 
         fun layOf(key: String): LayoutItem =
-            if (editMode) editDraft[key] ?: LayoutItem() else settings.lay[key] ?: LayoutItem()
+            if (editMode) editDraft[key] ?: LayoutItem() else activeLay[key] ?: LayoutItem()
 
         fun edMod(key: String, baseMod: Modifier): Modifier {
             val l = layOf(key)
@@ -130,7 +143,10 @@ fun ControlsAndEditorOverlay(
                     ),
                     deadzonePct = settings.dz,
                     editMode = editMode,
-                    onDirMask = onDirChange
+                    onDirMask = { m ->
+                        if (m != 0) buzz()
+                        onDirChange(m)
+                    }
                 )
 
                 // B and A 3D Buttons
@@ -149,7 +165,10 @@ fun ControlsAndEditorOverlay(
                             .size(btnSizeDp)
                     ),
                     editMode = editMode,
-                    onPressChange = { onBtnChange(1, it) }
+                    onPressChange = {
+                        if (it) buzz()
+                        onBtnChange(1, it)
+                    }
                 )
 
                 ActionButton3D(
@@ -162,7 +181,10 @@ fun ControlsAndEditorOverlay(
                             .size(btnSizeDp)
                     ),
                     editMode = editMode,
-                    onPressChange = { onBtnChange(0, it) }
+                    onPressChange = {
+                        if (it) buzz()
+                        onBtnChange(0, it)
+                    }
                 )
 
                 // Select / Start (borda #555555 faz parte do botão)
@@ -187,6 +209,7 @@ fun ControlsAndEditorOverlay(
                                                 if (ssPressed == 1) onBtnChange(2, false)
                                                 if (ssPressed == 2) onBtnChange(3, false)
                                                 ssPressed = next
+                                                if (next != 0) buzz()
                                                 if (next == 1) onBtnChange(2, true)
                                                 if (next == 2) onBtnChange(3, true)
                                             }
@@ -211,18 +234,70 @@ fun ControlsAndEditorOverlay(
                     PillButton3D("START", ssPressed == 2)
                 }
 
-                // Fast Forward (#ffb) & Menu (#mb)
+                // Top-Right Action Bar: Optional QuickSave/Load, Optional Rewind, Fast Forward (#ffb) & Menu (#mb)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 14.dp, end = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (settings.qslBtn || editMode) {
+                        TopIconButton3D(
+                            modifier = edMod("qs", Modifier.size(44.dp)),
+                            active = false,
+                            editMode = editMode,
+                            onPressChanged = { down ->
+                                if (!down) {
+                                    if (!editMode) { buzz(); onQuickSave() } else onSelectEd("qs")
+                                }
+                            }
+                        ) {
+                            Text("QS", color = Color(0xFF4FF08A), fontWeight = FontWeight.Black, fontSize = 12.sp)
+                        }
+                        TopIconButton3D(
+                            modifier = edMod("ql", Modifier.size(44.dp)),
+                            active = false,
+                            editMode = editMode,
+                            onPressChanged = { down ->
+                                if (!down) {
+                                    if (!editMode) { buzz(); onQuickLoad() } else onSelectEd("ql")
+                                }
+                            }
+                        ) {
+                            Text("QL", color = Color(0xFF7FD1FF), fontWeight = FontWeight.Black, fontSize = 12.sp)
+                        }
+                    }
+
+                    if ((settings.rewindOn && settings.rwBtn) || editMode) {
+                        TopIconButton3D(
+                            modifier = edMod("rw", Modifier.size(44.dp)),
+                            active = false,
+                            editMode = editMode,
+                            onPressChanged = { down ->
+                                if (!down) {
+                                    if (!editMode) { buzz(); onRewind() } else onSelectEd("rw")
+                                }
+                            }
+                        ) {
+                            Text("⏪", color = Color(0xFFD5BEFF), fontWeight = FontWeight.Black, fontSize = 15.sp)
+                        }
+                    }
+
                     TopIconButton3D(
                         modifier = edMod("ffb", Modifier.size(46.dp)),
                         active = fastForward,
                         editMode = editMode,
-                        onClick = { if (!editMode) onToggleFastForward() else onSelectEd("ffb") }
+                        onPressChanged = { down ->
+                            if (editMode) {
+                                if (!down) onSelectEd("ffb")
+                            } else if (settings.ffHold) {
+                                if (down) buzz()
+                                onSetFastForward(down)
+                            } else if (!down) {
+                                buzz()
+                                onSetFastForward(!fastForward)
+                            }
+                        }
                     ) {
                         Canvas(modifier = Modifier.size(22.dp)) {
                             val p = Path().apply {
@@ -242,7 +317,11 @@ fun ControlsAndEditorOverlay(
                         modifier = edMod("mb", Modifier.size(46.dp)),
                         active = false,
                         editMode = editMode,
-                        onClick = { if (!editMode) onOpenMenu() else onSelectEd("mb") }
+                        onPressChanged = { down ->
+                            if (!down) {
+                                if (!editMode) { buzz(); onOpenMenu() } else onSelectEd("mb")
+                            }
+                        }
                     ) {
                         Canvas(modifier = Modifier.size(20.dp)) {
                             val bh = size.height * 0.16f
@@ -527,7 +606,7 @@ private fun TopIconButton3D(
     modifier: Modifier,
     active: Boolean,
     editMode: Boolean,
-    onClick: () -> Unit,
+    onPressChanged: (Boolean) -> Unit,
     content: @Composable () -> Unit
 ) {
     Box(
@@ -538,11 +617,12 @@ private fun TopIconButton3D(
             .pointerInput(editMode, active) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    onPressChanged(true)
                     while (true) {
                         val ev = awaitPointerEvent()
                         if (ev.changes.all { !it.pressed }) break
                     }
-                    onClick()
+                    onPressChanged(false)
                 }
             },
         contentAlignment = Alignment.Center

@@ -7,8 +7,12 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.opengl.GLSurfaceView
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -28,8 +32,11 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,6 +71,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipInputStream
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -87,11 +99,31 @@ class MainActivity : ComponentActivity() {
     private var profileOpen by mutableStateOf(false)
     private var editMode by mutableStateOf(false)
     private var fastForward by mutableStateOf(false)
+    private var slowMotion by mutableStateOf(false)
+    private var activeSlot by mutableIntStateOf(0)
+    private var gamepadActive by mutableStateOf(false)
+    private var mappingKeyTarget by mutableStateOf<String?>(null)
+    private var cartInfo by mutableStateOf(IntArray(5))
     private var fpsText by mutableIntStateOf(60)
     private var toastText by mutableStateOf("")
+    private var clockBatText by mutableStateOf("")
 
+    private val rewindBuffer = RewindBuffer(24)
     private var activeGame: GameMeta? = null
     private var sessionStartMs = 0L
+    private var sessionAccumMs = 0L
+
+    private var audioManager: AudioManager? = null
+    private var focusRequest: Any? = null
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (settings.audioFocus && inGame) {
+            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                NativeCore.setAudioPaused(true)
+            } else if (change == AudioManager.AUDIOFOCUS_GAIN && running) {
+                NativeCore.setAudioPaused(false)
+            }
+        }
+    }
 
     private val editDraft = mutableStateMapOf<String, LayoutItem>()
     private var selectedEd by mutableStateOf("dp")
@@ -114,15 +146,66 @@ class MainActivity : ComponentActivity() {
         if (uri != null) saveProfilePhoto(uri)
     }
 
+    private val exportSavLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val g = activeGame ?: return@registerForActivityResult
+        if (uri != null) {
+            persistSram(true)
+            val data = storage.loadSram(g.sramKey)
+            if (data != null) {
+                contentResolver.openOutputStream(uri)?.use { it.write(data) }
+                showToast("Save (.sav) exportado")
+            } else {
+                showToast("Este jogo não possui SRAM")
+            }
+        }
+    }
+
+    private val importSavLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val g = activeGame ?: return@registerForActivityResult
+        if (uri != null) {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes != null && bytes.isNotEmpty()) {
+                storage.saveSram(g.sramKey, bytes)
+                NativeCore.setSram(bytes)
+                showToast("Save (.sav) importado")
+            } else {
+                showToast("Arquivo .sav inválido")
+            }
+        }
+    }
+
+    private val exportBackupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            contentResolver.openOutputStream(uri)?.use { it.write(storage.exportFullBackupJson().toByteArray()) }
+            showToast("Backup completo exportado")
+        }
+    }
+
+    private val importBackupLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val raw = contentResolver.openInputStream(uri)?.use { String(it.readBytes()) }
+            if (raw != null && storage.importFullBackupJson(raw)) {
+                settings = storage.loadSettings()
+                profile = storage.loadProfile()
+                games = storage.loadGames()
+                applyPalette(settings)
+                showToast("Backup restaurado com sucesso")
+            } else {
+                showToast("Arquivo de backup inválido")
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         storage = AmethystStorage(this)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         games = storage.loadGames()
         settings = storage.loadSettings()
         profile = storage.loadProfile()
-        NativeCore.setDmgPalette(settings.pal)
+        applyPalette(settings)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -149,6 +232,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(settings.showClockBat, inGame) {
+                while (settings.showClockBat && inGame) {
+                    val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                    val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    val tm = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                    clockBatText = "$tm • ${pct}%"
+                    delay(15000)
+                }
+            }
+
             Box(modifier = Modifier.fillMaxSize().background(Color(0xFF07050D))) {
                 // Game View (always kept when inGame or editMode)
                 if (inGame || editMode) {
@@ -156,9 +249,11 @@ class MainActivity : ComponentActivity() {
                         val density = LocalDensity.current
                         val wPx = with(density) { maxWidth.toPx() }
                         val hPx = with(density) { maxHeight.toPx() }
-                        val scrLay = if (editMode) editDraft["c"] ?: LayoutItem() else settings.lay["c"] ?: LayoutItem()
+                        val isLandscape = wPx > hPx
+                        val activeLay = settings.layoutFor(isLandscape)
+                        val scrLay = if (editMode) editDraft["c"] ?: LayoutItem() else activeLay["c"] ?: LayoutItem()
 
-                        val screenMod = if (settings.fit == 1) {
+                        val screenMod = if (settings.fit == 1 && !settings.bezel) {
                             Modifier.fillMaxSize()
                         } else {
                             val boxAspect = if (hPx > 0f) wPx / hPx else 1.111f
@@ -169,7 +264,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        GameGlSurface(
+                        val bezelMod = if (settings.bezel) {
+                            Modifier
+                                .background(Color(0xFF23183A), RoundedCornerShape(14.dp))
+                                .border(3.dp, Color(0xFF6B47B5), RoundedCornerShape(14.dp))
+                                .padding(8.dp)
+                        } else Modifier
+
+                        Box(
                             modifier = screenMod
                                 .align(Alignment.Center)
                                 .offset {
@@ -178,50 +280,93 @@ class MainActivity : ComponentActivity() {
                                         (scrLay.y / 100f * hPx).roundToInt()
                                     )
                                 }
-                                .graphicsLayer { scaleX = scrLay.s; scaleY = scrLay.s },
-                            getSettings = { settings },
-                            getRunning = { running },
-                            getFastForward = { fastForward },
-                            onFpsUpdate = { fpsText = it },
-                            onAutoSaveSram = { persistSram(false) },
-                            onViewReady = { glView = it }
-                        )
-
-                        if (settings.sfps && inGame) {
-                            Text(
-                                "$fpsText FPS",
-                                color = Color(0xFF4FF08A),
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(14.dp)
-                                    .background(Color(0xB80C0818), RoundedCornerShape(999.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .graphicsLayer { scaleX = scrLay.s; scaleY = scrLay.s }
+                                .then(bezelMod)
+                        ) {
+                            GameGlSurface(
+                                modifier = Modifier.fillMaxSize(),
+                                getSettings = { settings },
+                                getRunning = { running },
+                                getFastForward = { fastForward },
+                                getSlowMotion = { slowMotion },
+                                rewindBuffer = rewindBuffer,
+                                onFpsUpdate = { fpsText = it },
+                                onAutoSaveSram = { persistSram(false) },
+                                onViewReady = { glView = it }
                             )
+                        }
+
+                        // Top-Left HUD Badges (FPS, Speed, Clock/Battery)
+                        Row(
+                            modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (settings.sfps && inGame) {
+                                Text(
+                                    "$fpsText FPS",
+                                    color = Color(0xFF4FF08A),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .background(Color(0xB80C0818), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            if (settings.showFfBadge && inGame && (fastForward || slowMotion)) {
+                                val spdTxt = if (fastForward) "${listOf(2, 3, 4).getOrElse(settings.spd) { 4 }}x" else "0.5x"
+                                Text(
+                                    spdTxt,
+                                    color = Color(0xFFFFD23F),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .background(Color(0xB8251A44), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            if (settings.showClockBat && inGame && clockBatText.isNotEmpty()) {
+                                Text(
+                                    clockBatText,
+                                    color = Color(0xFFD5BEFF),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .background(Color(0xB80C0818), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
 
                         ControlsAndEditorOverlay(
                             settings = settings,
+                            isLandscape = isLandscape,
+                            gamepadActive = gamepadActive,
                             editMode = editMode,
                             fastForward = fastForward,
                             onDirChange = { mask ->
+                                gamepadActive = false
                                 val prev = touchDirs
                                 touchDirs = mask
                                 if ((mask and prev.inv()) != 0) vibrateTap()
                                 pushInput()
                             },
                             onBtnChange = { bit, down ->
+                                gamepadActive = false
                                 val prev = touchBtns
                                 touchBtns = if (down) (touchBtns or (1 shl bit)) else (touchBtns and (1 shl bit).inv())
                                 if (down && ((prev ushr bit) and 1) == 0) vibrateTap()
                                 pushInput()
                             },
-                            onToggleFastForward = { fastForward = !fastForward },
+                            onSetFastForward = { fastForward = it },
+                            onRewind = { triggerRewind() },
+                            onQuickSave = { saveSlot(activeSlot, resumeAfter = false) },
+                            onQuickLoad = { loadSlot(activeSlot, resumeAfter = false) },
                             onOpenMenu = { pauseGame() },
                             onSaveLayout = { newLay ->
-                                updateSettings(settings.copy(lay = newLay))
+                                updateSettings(settings.withLayout(isLandscape, newLay))
                                 editMode = false
                                 showToast("Layout salvo")
                             },
@@ -238,6 +383,7 @@ class MainActivity : ComponentActivity() {
                     AmethystHomeScreen(
                         games = games,
                         profile = profile,
+                        settings = settings,
                         hubMode = hubMode,
                         sysFilter = sysFilter,
                         gridView = gridView,
@@ -276,43 +422,61 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (pausedMenu && !editMode) {
+                    val curElapsed = sessionAccumMs + (if (sessionStartMs > 0L) (System.currentTimeMillis() - sessionStartMs) else 0L)
+                    val sec = (curElapsed / 1000L).toInt()
+                    val sessTxt = String.format(Locale.getDefault(), "%02d:%02d", sec / 60, sec % 60)
                     SettingsModal(
                         inGame = inGame,
                         fastForward = fastForward,
+                        slowMotion = slowMotion,
+                        activeGame = activeGame,
+                        sessionDurationText = sessTxt,
+                        fpsText = fpsText,
+                        cartInfo = cartInfo,
                         settings = settings,
+                        storage = storage,
+                        activeSlot = activeSlot,
+                        onSelectSlot = { activeSlot = it },
                         onUpdateSettings = { ns -> updateSettings(ns) },
+                        onUpdateGameMeta = { ng ->
+                            activeGame = ng
+                            NativeCore.setCheats(ng.cheats.toTypedArray())
+                            val updated = games.map { if (it.id == ng.id) ng else it }
+                            games = updated
+                            storage.saveGames(updated)
+                        },
                         onClose = { resumeFromMenu() },
-                        onSaveState = {
-                            val key = activeGame?.sramKey ?: ""
-                            val st = NativeCore.saveState()
-                            if (key.isNotEmpty() && st != null) {
-                                storage.saveState(key, st)
-                                showToast("Estado salvo")
-                            }
+                        onSaveState = { slot -> saveSlot(slot, resumeAfter = false) },
+                        onLoadState = { slot -> loadSlot(slot, resumeAfter = true) },
+                        onRewindStep = {
+                            if (triggerRewind()) resumeFromMenu()
                         },
-                        onLoadState = {
-                            val key = activeGame?.sramKey ?: ""
-                            val st = storage.loadState(key)
-                            if (st != null && NativeCore.loadState(st)) {
-                                showToast("Estado carregado")
-                                resumeFromMenu()
-                            } else {
-                                showToast("Nenhum estado salvo")
-                            }
+                        onScreenshot = { exportGameScreenshot() },
+                        onExportSav = {
+                            val name = (activeGame?.title ?: "save").replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".sav"
+                            exportSavLauncher.launch(name)
                         },
+                        onImportSav = { importSavLauncher.launch(arrayOf("*/*")) },
+                        onExportBackup = { exportBackupLauncher.launch("Amethyst-Backup.json") },
+                        onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
                         onToggleFastForward = { fastForward = !fastForward },
+                        onToggleSlowMotion = { slowMotion = !slowMotion },
                         onResetGame = {
                             NativeCore.reset()
                             activeGame?.let { g ->
                                 storage.loadSram(g.sramKey)?.let { NativeCore.setSram(it) }
+                                storage.loadRtc(g.sramKey)?.let { NativeCore.setRtcData(it) }
+                                NativeCore.setCheats(g.cheats.toTypedArray())
                             }
+                            rewindBuffer.clear()
                             resumeFromMenu()
                         },
                         onExitToHome = { exitToHome() },
                         onEditLayout = {
                             pausedMenu = false
+                            val isLand = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
                             editDraft.clear()
-                            editDraft.putAll(settings.lay)
+                            editDraft.putAll(settings.layoutFor(isLand))
                             selectedEd = "dp"
                             editMode = true
                         },
@@ -325,7 +489,9 @@ class MainActivity : ComponentActivity() {
                         onResetDefaults = {
                             updateSettings(AppSettings())
                             showToast("Padrões restaurados")
-                        }
+                        },
+                        mappingKeyTarget = mappingKeyTarget,
+                        onStartMappingKey = { mappingKeyTarget = it }
                     )
                 }
 
@@ -383,11 +549,86 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {}
     }
 
+    private fun applyPalette(s: AppSettings) {
+        if (s.pal == 4 && s.customPal.size >= 4) {
+            NativeCore.setCustomDmgPalette(
+                s.customPal[0].toInt(),
+                s.customPal[1].toInt(),
+                s.customPal[2].toInt(),
+                s.customPal[3].toInt()
+            )
+        } else {
+            NativeCore.setDmgPalette(s.pal)
+        }
+    }
+
+    private fun requestFocusIfNeeded() {
+        if (!settings.audioFocus) return
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(focusListener)
+                .build()
+            focusRequest = req
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+    }
+
+    private fun abandonFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            (focusRequest as? AudioFocusRequest)?.let { am.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(focusListener)
+        }
+    }
+
+    private fun saveSlot(slot: Int, resumeAfter: Boolean) {
+        val key = activeGame?.sramKey ?: return
+        val st = NativeCore.saveState() ?: return
+        val thumb = NativeCore.captureRgba()
+        storage.saveState(key, st, slot, thumb)
+        showToast("Slot ${slot + 1} salvo")
+        if (resumeAfter) resumeFromMenu()
+    }
+
+    private fun loadSlot(slot: Int, resumeAfter: Boolean) {
+        val key = activeGame?.sramKey ?: return
+        val st = storage.loadState(key, slot)
+        if (st != null && NativeCore.loadState(st)) {
+            showToast("Slot ${slot + 1} carregado")
+            if (resumeAfter) resumeFromMenu()
+        } else {
+            showToast("Slot ${slot + 1} vazio")
+        }
+    }
+
+    private fun triggerRewind(): Boolean {
+        if (!settings.rewindOn) return false
+        val st = rewindBuffer.pop()
+        if (st != null && NativeCore.loadState(st)) {
+            showToast("⏪ Voltou no tempo")
+            return true
+        }
+        showToast("Sem histórico de rewind")
+        return false
+    }
+
     private fun updateSettings(ns: AppSettings) {
         val audioChanged = ns.lat != settings.lat
         settings = ns
         storage.saveSettings(ns)
-        NativeCore.setDmgPalette(ns.pal)
+        applyPalette(ns)
         if (inGame && audioChanged) {
             NativeCore.startAudio(ns.lat)
         }
@@ -401,14 +642,25 @@ class MainActivity : ComponentActivity() {
         }
         NativeCore.loadRom(rom, settings.sysm)
         storage.loadSram(g.sramKey)?.let { NativeCore.setSram(it) }
+        storage.loadRtc(g.sramKey)?.let { NativeCore.setRtcData(it) }
+        NativeCore.setCheats(g.cheats.toTypedArray())
+        applyPalette(settings)
+        if (settings.autoState) {
+            storage.loadState(g.sramKey, 99)?.let { NativeCore.loadState(it) }
+        }
+        rewindBuffer.clear()
+        cartInfo = NativeCore.getCartInfo()
         NativeCore.startAudio(settings.lat)
         NativeCore.setAudioPaused(false)
+        requestFocusIfNeeded()
         activeGame = g
+        sessionAccumMs = 0L
         sessionStartMs = System.currentTimeMillis()
         inGame = true
         running = true
         pausedMenu = false
         fastForward = false
+        slowMotion = false
         touchDirs = 0
         touchBtns = 0
         pushInput()
@@ -420,13 +672,20 @@ class MainActivity : ComponentActivity() {
         NativeCore.setAudioPaused(true)
         persistPlaySession(captureCover = true)
         if (settings.asv != 0) persistSram(true)
+        if (settings.autoState) {
+            activeGame?.let { g ->
+                NativeCore.saveState()?.let { storage.saveState(g.sramKey, it, 99) }
+            }
+        }
         pausedMenu = true
     }
 
     private fun resumeFromMenu() {
         pausedMenu = false
+        mappingKeyTarget = null
         if (!inGame) return
         sessionStartMs = System.currentTimeMillis()
+        requestFocusIfNeeded()
         NativeCore.setAudioPaused(false)
         running = true
     }
@@ -435,16 +694,25 @@ class MainActivity : ComponentActivity() {
         running = false
         NativeCore.setAudioPaused(true)
         NativeCore.stopAudio()
+        abandonFocus()
         persistPlaySession(captureCover = true)
         if (settings.asv != 0) persistSram(true)
+        if (settings.autoState) {
+            activeGame?.let { g ->
+                NativeCore.saveState()?.let { storage.saveState(g.sramKey, it, 99) }
+            }
+        }
+        rewindBuffer.clear()
         pausedMenu = false
         inGame = false
         fastForward = false
+        slowMotion = false
         activeGame = null
     }
 
     private fun persistSram(force: Boolean) {
         val g = activeGame ?: return
+        NativeCore.getRtcData()?.let { storage.saveRtc(g.sramKey, it) }
         val sram = NativeCore.getSramIfDirty(force) ?: return
         storage.saveSram(g.sramKey, sram)
     }
@@ -453,6 +721,7 @@ class MainActivity : ComponentActivity() {
         val g = activeGame ?: return
         val delta = if (sessionStartMs > 0L) (System.currentTimeMillis() - sessionStartMs).coerceAtLeast(0L) else 0L
         sessionStartMs = 0L
+        sessionAccumMs += delta
         var cov = g.coverPath
         if (captureCover && delta > 2000L && cov.isEmpty()) {
             NativeCore.captureRgba()?.let { rgba ->
@@ -468,6 +737,34 @@ class MainActivity : ComponentActivity() {
         val list = games.map { if (it.id == updatedGame.id) updatedGame else it }
         games = list
         storage.saveGames(list)
+    }
+
+    private fun exportGameScreenshot() {
+        val rgba = NativeCore.captureRgba() ?: return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val raw = Bitmap.createBitmap(160, 144, Bitmap.Config.ARGB_8888)
+                raw.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+                val bmp = Bitmap.createScaledBitmap(raw, 640, 576, false)
+                raw.recycle()
+                val fileName = "Amethyst-Snap-${System.currentTimeMillis()}.png"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val cv = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Amethyst")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                    if (uri != null) contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                } else {
+                    FileOutputStream(File(filesDir, fileName)).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                }
+                bmp.recycle()
+                withContext(Dispatchers.Main) { showToast("Captura salva em Pictures/Amethyst") }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) { showToast("Erro ao salvar captura") }
+            }
+        }
     }
 
     private fun importFolder(treeUri: Uri) {
@@ -487,16 +784,12 @@ class MainActivity : ComponentActivity() {
             var lastSys = sysFilter
             val curList = games.toMutableList()
             withContext(Dispatchers.IO) {
-                for (df in docs) {
-                    val name = df.name ?: continue
-                    val ext = name.substringAfterLast('.', "").lowercase()
-                    if (ext != "gb" && ext != "gbc") continue
-                    val bytes = contentResolver.openInputStream(df.uri)?.use { it.readBytes() } ?: continue
-                    if (bytes.size < 0x150) continue
-                    if (bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) continue
+                fun addRomEntry(fileName: String, bytes: ByteArray) {
+                    if (bytes.size < 0x150) return
+                    if (bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) return
                     val isCgb = (bytes[0x143].toInt() and 0x80) != 0
                     val sid = if (isCgb) "gbc" else "gb"
-                    val title = RomHeader.origTitle(bytes, name)
+                    val title = RomHeader.origTitle(bytes, fileName)
                     val id = "$title:${bytes.size}"
                     val sramKey = "gb:" + RomHeader.rawHeader(bytes).ifEmpty { title }
                     storage.saveRomBytes(id, bytes)
@@ -513,6 +806,30 @@ class MainActivity : ComponentActivity() {
                     if (existing < 0) curList.add(rec)
                     added.add(rec)
                     lastSys = sid
+                }
+
+                for (df in docs) {
+                    val name = df.name ?: continue
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (ext == "zip") {
+                        contentResolver.openInputStream(df.uri)?.use { rawIn ->
+                            ZipInputStream(rawIn).use { zis ->
+                                var entry = zis.nextEntry
+                                while (entry != null) {
+                                    val eName = entry.name.substringAfterLast('/')
+                                    val eExt = eName.substringAfterLast('.', "").lowercase()
+                                    if (!entry.isDirectory && (eExt == "gb" || eExt == "gbc")) {
+                                        addRomEntry(eName, zis.readBytes())
+                                    }
+                                    zis.closeEntry()
+                                    entry = zis.nextEntry
+                                }
+                            }
+                        }
+                    } else if (ext == "gb" || ext == "gbc") {
+                        val bytes = contentResolver.openInputStream(df.uri)?.use { it.readBytes() } ?: continue
+                        addRomEntry(name, bytes)
+                    }
                 }
                 if (added.isNotEmpty()) storage.saveGames(curList)
             }
@@ -608,24 +925,39 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val mapTarget = mappingKeyTarget
+        if (pausedMenu && mapTarget != null && event.action == KeyEvent.ACTION_DOWN && event.keyCode != KeyEvent.KEYCODE_BACK) {
+            val newMap = settings.keymap.toMutableMap()
+            newMap[mapTarget] = event.keyCode
+            updateSettings(settings.copy(keymap = newMap))
+            mappingKeyTarget = null
+            showToast("Botão mapeado (#${event.keyCode})")
+            return true
+        }
         if (inGame && !pausedMenu && !editMode) {
             val down = event.action == KeyEvent.ACTION_DOWN
             val up = event.action == KeyEvent.ACTION_UP
             if (down || up) {
+                val km = settings.keymap
+                val kc = event.keyCode
                 var handled = true
-                when (event.keyCode) {
+                when (kc) {
+                    km["a"], KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_Z -> gpBtns = setBit(gpBtns, 0, down)
+                    km["b"], KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_X -> gpBtns = setBit(gpBtns, 1, down)
+                    km["sel"], KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_SHIFT_LEFT -> gpBtns = setBit(gpBtns, 2, down)
+                    km["start"], KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_ENTER -> gpBtns = setBit(gpBtns, 3, down)
+                    km["ff"], KeyEvent.KEYCODE_BUTTON_R1 -> {
+                        if (settings.ffHold) fastForward = down
+                        else if (down && event.repeatCount == 0) fastForward = !fastForward
+                    }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> gpDirs = setBit(gpDirs, 0, down)
                     KeyEvent.KEYCODE_DPAD_LEFT -> gpDirs = setBit(gpDirs, 1, down)
                     KeyEvent.KEYCODE_DPAD_UP -> gpDirs = setBit(gpDirs, 2, down)
                     KeyEvent.KEYCODE_DPAD_DOWN -> gpDirs = setBit(gpDirs, 3, down)
-                    KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_Z -> gpBtns = setBit(gpBtns, 0, down)
-                    KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_X -> gpBtns = setBit(gpBtns, 1, down)
-                    KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_SHIFT_LEFT -> gpBtns = setBit(gpBtns, 2, down)
-                    KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_ENTER -> gpBtns = setBit(gpBtns, 3, down)
-                    KeyEvent.KEYCODE_BUTTON_R1 -> if (down && event.repeatCount == 0) fastForward = !fastForward
                     else -> handled = false
                 }
                 if (handled) {
+                    if (down) gamepadActive = true
                     pushInput()
                     return true
                 }
@@ -646,6 +978,7 @@ class MainActivity : ComponentActivity() {
             if (ax < -0.45f || hx < -0.45f) m = m or 2
             if (ay < -0.45f || hy < -0.45f) m = m or 4
             if (ay > 0.45f || hy > 0.45f) m = m or 8
+            if (m != 0) gamepadActive = true
             gpDirs = m
             pushInput()
             return true

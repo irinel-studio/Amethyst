@@ -1,6 +1,7 @@
 #include "gb_core.hpp"
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 
 namespace {
 constexpr size_t kRamSizes[6] = {0, 0, 0x2000, 0x8000, 0x20000, 0x10000};
@@ -41,6 +42,130 @@ void GbCore::setDmgPalette(int idx) {
     if (idx < 0 || idx > 3) idx = 0;
     std::memcpy(dmgPal_, kPalettes[idx], sizeof(dmgPal_));
     frameDirty_ = true;
+}
+
+void GbCore::setCustomDmgPalette(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3) {
+    auto argbToAbgr = [](uint32_t c) -> uint32_t {
+        uint32_t r = (c >> 16) & 0xFF;
+        uint32_t g = (c >> 8) & 0xFF;
+        uint32_t b = c & 0xFF;
+        return 0xFF000000u | (b << 16) | (g << 8) | r;
+    };
+    dmgPal_[0] = argbToAbgr(c0);
+    dmgPal_[1] = argbToAbgr(c1);
+    dmgPal_[2] = argbToAbgr(c2);
+    dmgPal_[3] = argbToAbgr(c3);
+    frameDirty_ = true;
+}
+
+bool GbCore::hasRtc() const {
+    if (rom_.size() <= 0x147) return false;
+    uint8_t ty = rom_[0x147];
+    return ty == 15 || ty == 16;
+}
+
+void GbCore::tickRtc() {
+    if (!hasRtc()) return;
+    int64_t now = static_cast<int64_t>(std::time(nullptr));
+    if (rtcLastSec_ == 0) {
+        rtcLastSec_ = now;
+        return;
+    }
+    if (rtc_[4] & 0x40) {
+        rtcLastSec_ = now;
+        return;
+    }
+    int64_t diff = now - rtcLastSec_;
+    if (diff <= 0) return;
+    rtcLastSec_ = now;
+    int64_t s = rtc_[0] + diff;
+    rtc_[0] = static_cast<uint8_t>(s % 60);
+    int64_t m = rtc_[1] + (s / 60);
+    rtc_[1] = static_cast<uint8_t>(m % 60);
+    int64_t h = rtc_[2] + (m / 60);
+    rtc_[2] = static_cast<uint8_t>(h % 24);
+    int64_t d = (rtc_[3] | ((rtc_[4] & 1) << 8)) + (h / 24);
+    if (d > 511) {
+        rtc_[4] |= 0x80; // day carry
+        d &= 511;
+    }
+    rtc_[3] = static_cast<uint8_t>(d & 0xFF);
+    rtc_[4] = static_cast<uint8_t>((rtc_[4] & 0xFE) | ((d >> 8) & 1));
+}
+
+std::vector<uint8_t> GbCore::getRtcData() const {
+    std::vector<uint8_t> out(13, 0);
+    std::memcpy(out.data(), rtc_, 5);
+    std::memcpy(out.data() + 5, &rtcLastSec_, 8);
+    return out;
+}
+
+void GbCore::setRtcData(const uint8_t* data, size_t size) {
+    if (!data || size < 13) return;
+    std::memcpy(rtc_, data, 5);
+    std::memcpy(&rtcLastSec_, data + 5, 8);
+    tickRtc();
+    std::memcpy(rtcLatched_, rtc_, 5);
+}
+
+void GbCore::setCheats(const std::vector<std::string>& codes) {
+    cheats_.clear();
+    hasRomCheats_ = false;
+    auto hexVal = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        return -1;
+    };
+    for (const auto& raw : codes) {
+        std::string clean;
+        for (char ch : raw) {
+            if (hexVal(ch) >= 0) clean.push_back(ch);
+        }
+        if (clean.size() == 8) {
+            // GameShark: 01VVAAAA (little-endian addr)
+            uint32_t v = 0;
+            for (char ch : clean) v = (v << 4) | static_cast<uint32_t>(hexVal(ch));
+            CheatCode c;
+            c.isShark = true;
+            c.val = static_cast<uint8_t>((v >> 16) & 0xFF);
+            uint8_t lo = static_cast<uint8_t>((v >> 8) & 0xFF);
+            uint8_t hi = static_cast<uint8_t>(v & 0xFF);
+            c.addr = static_cast<uint16_t>((hi << 8) | lo);
+            cheats_.push_back(c);
+        } else if (clean.size() == 6 || clean.size() == 9) {
+            // GameGenie: DD AAA [CC]
+            auto h = [&](int idx) -> uint8_t {
+                return static_cast<uint8_t>((hexVal(clean[idx]) << 4) | hexVal(clean[idx + 1]));
+            };
+            CheatCode c;
+            c.isShark = false;
+            c.val = h(0);
+            uint16_t rawAddr = static_cast<uint16_t>(
+                (hexVal(clean[2]) << 8) | (hexVal(clean[3]) << 4) | hexVal(clean[4]) |
+                (((hexVal(clean[5]) ^ 0xF) & 0xF) << 12)
+            );
+            c.addr = rawAddr;
+            if (clean.size() == 9) {
+                uint8_t enc = h(6);
+                uint8_t rot = static_cast<uint8_t>(((enc >> 2) | (enc << 6)) & 0xFF);
+                c.cmp = rot ^ 0xBA;
+                c.hasCmp = true;
+            }
+            cheats_.push_back(c);
+            hasRomCheats_ = true;
+        }
+    }
+}
+
+void GbCore::applySharkCheats() {
+    for (const auto& c : cheats_) {
+        if (c.isShark && c.addr >= 0xA000 && c.addr < 0xFF80) {
+            wb(c.addr, c.val);
+        } else if (c.isShark && c.addr >= 0xFF80 && c.addr < 0xFFFF) {
+            hram_[c.addr - 0xFF80] = c.val;
+        }
+    }
 }
 
 void GbCore::loadRom(const uint8_t* data, size_t size, int forceModel) {
@@ -135,6 +260,10 @@ void GbCore::reset() {
     io_[0x40] = 0x91; io_[0x47] = 0xFC; io_[0x48] = 0xFF; io_[0x49] = 0xFF;
     dirs_.store(15, std::memory_order_relaxed);
     btns_.store(15, std::memory_order_relaxed);
+    std::memset(rtc_, 0, sizeof(rtc_));
+    std::memset(rtcLatched_, 0, sizeof(rtcLatched_));
+    rtcLatchPrev_ = 0;
+    rtcLastSec_ = static_cast<int64_t>(std::time(nullptr));
     ak_ = 0.0f; hp0_ = 0.0f; hp1_ = 0.0f;
     frameDirty_ = true;
     updatePages();
@@ -164,8 +293,19 @@ void GbCore::setSramData(const uint8_t* data, size_t size) {
 }
 
 uint8_t GbCore::rb(uint16_t a) const {
-    if (const uint8_t* p = readPage_[a >> 12]) return p[a & 0x0FFF];
-    if (a < 0xC000) return 255;
+    if (const uint8_t* p = readPage_[a >> 12]) {
+        uint8_t v = p[a & 0x0FFF];
+        if (hasRomCheats_ && a < 0x8000) {
+            for (const auto& c : cheats_) {
+                if (!c.isShark && c.addr == a && (!c.hasCmp || c.cmp == v)) return c.val;
+            }
+        }
+        return v;
+    }
+    if (a < 0xC000) {
+        if (ren_ && mbc_ == 3 && rab_ >= 8 && rab_ <= 12) return rtcLatched_[rab_ - 8];
+        return 255;
+    }
     if (a < 0xFE00) return wram_[sbOff_ | (a & 0xFFF)];
     if (a < 0xFEA0) return oam_[a - 0xFE00];
     if (a < 0xFF00) return 255;
@@ -216,6 +356,13 @@ void GbCore::wb(uint16_t a, uint8_t v) {
         if (mbc_ == 3) {
             if (a < 0x4000) setBank((v & 127) ? (v & 127) : 1);
             else if (a < 0x6000) { rab_ = v; rabOff_ = static_cast<size_t>(rab_) << 13; updateEramPages(); }
+            else {
+                if (rtcLatchPrev_ == 0 && v == 1) {
+                    tickRtc();
+                    std::memcpy(rtcLatched_, rtc_, 5);
+                }
+                rtcLatchPrev_ = v;
+            }
             return;
         }
         if (a < 0x3000) setBank((bank_ & 256) | v);
@@ -225,9 +372,15 @@ void GbCore::wb(uint16_t a, uint8_t v) {
     }
     if (a < 0xA000) { vram_[vbkOff_ | (a & 0x1FFF)] = v; return; }
     if (a < 0xC000) {
-        if (ren_ && (mbc_ != 3 || rab_ < 4)) {
-            eram_[rabOff_ | (a & 0x1FFF)] = v;
-            eramDirty_ = true;
+        if (ren_) {
+            if (mbc_ == 3 && rab_ >= 8 && rab_ <= 12) {
+                rtc_[rab_ - 8] = v;
+                rtcLatched_[rab_ - 8] = v;
+                eramDirty_ = true;
+            } else if (mbc_ != 3 || rab_ < 4) {
+                eram_[rabOff_ | (a & 0x1FFF)] = v;
+                eramDirty_ = true;
+            }
         }
         return;
     }
@@ -905,6 +1058,8 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
 }
 
 void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
+    tickRtc();
+    if (!cheats_.empty()) applySharkCheats();
     AudioFrameParams ap;
     if (audio && !mute && vol > 0.0f) {
         ap.active = true;

@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <string>
 #include <vector>
 #include "audio_engine.hpp"
 
@@ -13,6 +14,8 @@ public:
     void runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality);
     void setInput(uint8_t dirsMask, uint8_t btnsMask); // 0 = pressed, 1 = released (bits 0..3)
     void setDmgPalette(int idx);
+    void setCustomDmgPalette(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3);
+    void setCheats(const std::vector<std::string>& codes);
     void setAutoSave(bool enabled) { autoSave_ = enabled; }
 
     bool isEramDirty() const { return eramDirty_; }
@@ -20,6 +23,10 @@ public:
     size_t getSramSize() const;
     const uint8_t* getSramData() const { return eram_; }
     void setSramData(const uint8_t* data, size_t size);
+    std::vector<uint8_t> getRtcData() const;
+    void setRtcData(const uint8_t* data, size_t size);
+    bool hasRtc() const;
+    size_t getRomSize() const { return rom_.size(); }
 
     std::vector<uint8_t> saveState() const;
     bool loadState(const uint8_t* data, size_t size);
@@ -56,6 +63,24 @@ private:
     bool eramDirty_ = false;
     bool autoSave_ = true;
 
+    struct CheatCode {
+        bool isShark = false;
+        bool hasCmp = false;
+        uint16_t addr = 0;
+        uint8_t val = 0;
+        uint8_t cmp = 0;
+    };
+
+    std::vector<CheatCode> cheats_;
+    bool hasRomCheats_ = false;
+
+    uint8_t rtc_[5]{};
+    uint8_t rtcLatched_[5]{};
+    uint8_t rtcLatchPrev_ = 0;
+    int64_t rtcLastSec_ = 0;
+
+    void tickRtc();
+    void applySharkCheats();
     uint8_t vram_[0x4000]{};
     uint8_t wram_[0x8000]{};
     uint8_t oam_[160]{};

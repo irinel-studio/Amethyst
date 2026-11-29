@@ -43,6 +43,72 @@ Java_com_irinelstudio_amethyst_NativeCore_setDmgPalette(JNIEnv*, jclass, jint id
 }
 
 JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_setCustomDmgPalette(JNIEnv*, jclass, jint c0, jint c1, jint c2, jint c3) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    gCore.setCustomDmgPalette(static_cast<uint32_t>(c0), static_cast<uint32_t>(c1), static_cast<uint32_t>(c2), static_cast<uint32_t>(c3));
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_setCheats(JNIEnv* env, jclass, jobjectArray codes) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    std::vector<std::string> list;
+    if (codes) {
+        jsize n = env->GetArrayLength(codes);
+        for (jsize i = 0; i < n; ++i) {
+            auto jstr = static_cast<jstring>(env->GetObjectArrayElement(codes, i));
+            if (jstr) {
+                const char* utf = env->GetStringUTFChars(jstr, nullptr);
+                if (utf) {
+                    list.emplace_back(utf);
+                    env->ReleaseStringUTFChars(jstr, utf);
+                }
+                env->DeleteLocalRef(jstr);
+            }
+        }
+    }
+    gCore.setCheats(list);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_getRtcData(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    if (!gCore.hasRtc()) return nullptr;
+    auto rtc = gCore.getRtcData();
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(rtc.size()));
+    if (arr) {
+        env->SetByteArrayRegion(arr, 0, static_cast<jsize>(rtc.size()), reinterpret_cast<const jbyte*>(rtc.data()));
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_setRtcData(JNIEnv* env, jclass, jbyteArray rtcArr) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    if (!rtcArr) return;
+    jsize len = env->GetArrayLength(rtcArr);
+    jbyte* ptr = env->GetByteArrayElements(rtcArr, nullptr);
+    if (ptr) {
+        gCore.setRtcData(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+        env->ReleaseByteArrayElements(rtcArr, ptr, JNI_ABORT);
+    }
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_getCartInfo(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    jint buf[5] = {
+        gCore.getMbc(),
+        gCore.hasRtc() ? 1 : 0,
+        gCore.isCgb() ? 1 : 0,
+        static_cast<jint>(gCore.getRomSize()),
+        static_cast<jint>(gCore.getSramSize())
+    };
+    jintArray arr = env->NewIntArray(5);
+    if (arr) env->SetIntArrayRegion(arr, 0, 5, buf);
+    return arr;
+}
+
+JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_runFrame(
     JNIEnv*, jclass, jboolean skipRender, jboolean mute, jfloat vol, jint ffMul, jboolean lowAudioQ) {
     std::lock_guard<std::mutex> lk(gMutex);
@@ -136,7 +202,8 @@ Java_com_irinelstudio_amethyst_NativeCore_glResize(JNIEnv*, jclass, jint w, jint
 }
 
 JNIEXPORT void JNICALL
-Java_com_irinelstudio_amethyst_NativeCore_glRender(JNIEnv*, jclass, jboolean linearFilter, jint fxMask) {
+Java_com_irinelstudio_amethyst_NativeCore_glRender(
+    JNIEnv*, jclass, jboolean linearFilter, jint fxMask, jfloat ghost, jfloat bright, jfloat contrast, jfloat sat) {
     const uint32_t* fb = nullptr;
     {
         std::lock_guard<std::mutex> lk(gMutex);
@@ -144,7 +211,7 @@ Java_com_irinelstudio_amethyst_NativeCore_glRender(JNIEnv*, jclass, jboolean lin
             fb = gCore.framebuffer();
         }
     }
-    gGl.render(fb, linearFilter, fxMask);
+    gGl.render(fb, linearFilter, fxMask, ghost, bright, contrast, sat);
 }
 
 JNIEXPORT void JNICALL

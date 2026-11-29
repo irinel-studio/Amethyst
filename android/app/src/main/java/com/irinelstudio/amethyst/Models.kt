@@ -30,7 +30,9 @@ data class GameMeta(
     val year: String = "",
     val coverPath: String = "",
     val metaOk: Boolean = false,
-    val sramKey: String = ""
+    val sramKey: String = "",
+    val notes: String = "",
+    val cheats: List<String> = emptyList()
 )
 
 data class LayoutItem(
@@ -44,22 +46,49 @@ data class AppSettings(
     val sc: Float = 1.0f,
     val hap: Boolean = true,
     val pad: Boolean = true,
+    val hideOnPad: Boolean = true,
+    val ffHold: Boolean = false,
+    val rwBtn: Boolean = false,
+    val qslBtn: Boolean = false,
     val dz: Int = 13,
     val fit: Int = 0,     // 0=Original, 1=Preencher
+    val bezel: Boolean = false,
     val lin: Int = 0,     // 0=Pixelado, 1=Suave
     val fx: Int = 0,      // 0=Nenhum, 1=Scanlines, 2=Grade, 3=Ambos
-    val pal: Int = 0,     // 0=Verde, 1=Cinza, 2=Âmbar, 3=Contraste
+    val ghost: Float = 0f,
+    val bright: Float = 1.0f,
+    val contrast: Float = 1.0f,
+    val sat: Float = 1.0f,
+    val pal: Int = 0,     // 0..3 presets, 4=Custom
+    val customPal: List<Long> = listOf(0xFF9BBC0FL, 0xFF8BAC0FL, 0xFF306230L, 0xFF0F380FL),
     val fs: Int = 1,      // 0=Não, 1=Auto, 2=1, 3=2
     val spd: Int = 2,     // 0=2x, 1=3x, 2=4x
-    val vol: Float = 1.0f,
+    val slowMo: Boolean = false,
+    val batSaver: Boolean = false,
+    val vol: Float = 1.0f, // up to 1.5f boost
     val mute: Boolean = false,
     val aq: Int = 1,      // 0=Econômica, 1=Padrão
     val lat: Int = 1,     // 0=Baixo, 1=Normal, 2=Seguro
+    val audioFocus: Boolean = true,
     val sysm: Int = 0,    // 0=Auto, 1=DMG, 2=CGB
     val asv: Int = 1,     // 0=Não, 1=15s, 2=Pausa
+    val autoState: Boolean = false,
+    val rewindOn: Boolean = true,
     val sfps: Boolean = false,
-    val lay: Map<String, LayoutItem> = emptyMap()
-)
+    val showClockBat: Boolean = false,
+    val showFfBadge: Boolean = true,
+    val confirmReset: Boolean = true,
+    val quickResumeHub: Boolean = true,
+    val lay: Map<String, LayoutItem> = emptyMap(),
+    val layPort: Map<String, LayoutItem> = emptyMap(),
+    val keymap: Map<String, Int> = emptyMap()
+) {
+    fun layoutFor(isLandscape: Boolean): Map<String, LayoutItem> =
+        if (isLandscape) lay else layPort.ifEmpty { lay }
+
+    fun withLayout(isLandscape: Boolean, map: Map<String, LayoutItem>): AppSettings =
+        if (isLandscape) copy(lay = map) else copy(layPort = map)
+}
 
 data class ProfileData(
     val name: String = "Player 1",
@@ -160,7 +189,11 @@ class AmethystStorage(private val ctx: Context) {
                     year = o.optString("year", ""),
                     coverPath = o.optString("coverPath", ""),
                     metaOk = o.optBoolean("metaOk", false),
-                    sramKey = o.optString("sramKey", "")
+                    sramKey = o.optString("sramKey", ""),
+                    notes = o.optString("notes", ""),
+                    cheats = o.optJSONArray("cheats")?.let { ca ->
+                        List(ca.length()) { idx -> ca.optString(idx) }.filter { it.isNotBlank() }
+                    } ?: emptyList()
                 )
             }
         } catch (_: Exception) {
@@ -186,6 +219,8 @@ class AmethystStorage(private val ctx: Context) {
                 put("coverPath", g.coverPath)
                 put("metaOk", g.metaOk)
                 put("sramKey", g.sramKey)
+                put("notes", g.notes)
+                put("cheats", JSONArray(g.cheats))
             })
         }
         metaFile.writeText(arr.toString())
@@ -217,14 +252,44 @@ class AmethystStorage(private val ctx: Context) {
         return if (f.exists()) f.readBytes() else null
     }
 
-    fun saveState(sramKey: String, data: ByteArray) {
+    fun saveRtc(sramKey: String, data: ByteArray) {
         if (sramKey.isEmpty()) return
-        File(stateDir, safeKey(sramKey) + ".sta").writeBytes(data)
+        File(sramDir, safeKey(sramKey) + ".rtc").writeBytes(data)
     }
 
-    fun loadState(sramKey: String): ByteArray? {
+    fun loadRtc(sramKey: String): ByteArray? {
         if (sramKey.isEmpty()) return null
-        val f = File(stateDir, safeKey(sramKey) + ".sta")
+        val f = File(sramDir, safeKey(sramKey) + ".rtc")
+        return if (f.exists()) f.readBytes() else null
+    }
+
+    private fun stateFile(sramKey: String, slot: Int): File =
+        if (slot <= 0) File(stateDir, safeKey(sramKey) + ".sta")
+        else File(stateDir, safeKey(sramKey) + "_s$slot.sta")
+
+    fun stateThumbFile(sramKey: String, slot: Int): File =
+        File(stateDir, safeKey(sramKey) + "_s$slot.png")
+
+    fun hasState(sramKey: String, slot: Int = 0): Boolean =
+        sramKey.isNotEmpty() && stateFile(sramKey, slot).exists()
+
+    fun saveState(sramKey: String, data: ByteArray, slot: Int = 0, rgbaThumb: ByteArray? = null) {
+        if (sramKey.isEmpty()) return
+        stateFile(sramKey, slot).writeBytes(data)
+        if (rgbaThumb != null) {
+            try {
+                val bmp = Bitmap.createBitmap(160, 144, Bitmap.Config.ARGB_8888)
+                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgbaThumb))
+                FileOutputStream(stateThumbFile(sramKey, slot)).use { bmp.compress(Bitmap.CompressFormat.PNG, 85, it) }
+                bmp.recycle()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun loadState(sramKey: String, slot: Int = 0): ByteArray? {
+        if (sramKey.isEmpty()) return null
+        val f = stateFile(sramKey, slot)
         return if (f.exists()) f.readBytes() else null
     }
 
@@ -245,42 +310,85 @@ class AmethystStorage(private val ctx: Context) {
         }
     }
 
+    private fun parseLayout(obj: JSONObject?): Map<String, LayoutItem> {
+        val map = mutableMapOf<String, LayoutItem>()
+        if (obj != null) {
+            for (k in obj.keys()) {
+                val it = obj.getJSONObject(k)
+                map[k] = LayoutItem(
+                    x = it.optDouble("x", 0.0).toFloat(),
+                    y = it.optDouble("y", 0.0).toFloat(),
+                    s = it.optDouble("s", 1.0).toFloat()
+                )
+            }
+        }
+        return map
+    }
+
+    private fun layoutToJson(map: Map<String, LayoutItem>): JSONObject {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            obj.put(k, JSONObject().apply {
+                put("x", v.x.toDouble())
+                put("y", v.y.toDouble())
+                put("s", v.s.toDouble())
+            })
+        }
+        return obj
+    }
+
     fun loadSettings(): AppSettings {
         val raw = prefs.getString("settings", null) ?: return AppSettings()
         return try {
             val o = JSONObject(raw)
-            val layObj = o.optJSONObject("lay")
-            val layMap = mutableMapOf<String, LayoutItem>()
-            if (layObj != null) {
-                for (k in layObj.keys()) {
-                    val it = layObj.getJSONObject(k)
-                    layMap[k] = LayoutItem(
-                        x = it.optDouble("x", 0.0).toFloat(),
-                        y = it.optDouble("y", 0.0).toFloat(),
-                        s = it.optDouble("s", 1.0).toFloat()
-                    )
-                }
+            val customPal = o.optJSONArray("customPal")?.let { a ->
+                List(4) { idx -> a.optLong(idx, AppSettings().customPal[idx]) }
+            } ?: AppSettings().customPal
+            val keymap = mutableMapOf<String, Int>()
+            o.optJSONObject("keymap")?.let { km ->
+                for (k in km.keys()) keymap[k] = km.optInt(k, 0)
             }
             AppSettings(
                 op = o.optDouble("op", 0.95).toFloat(),
                 sc = o.optDouble("sc", 1.0).toFloat(),
                 hap = o.optBoolean("hap", true),
                 pad = o.optBoolean("pad", true),
+                hideOnPad = o.optBoolean("hideOnPad", true),
+                ffHold = o.optBoolean("ffHold", false),
+                rwBtn = o.optBoolean("rwBtn", false),
+                qslBtn = o.optBoolean("qslBtn", false),
                 dz = o.optInt("dz", 13),
                 fit = o.optInt("fit", 0),
+                bezel = o.optBoolean("bezel", false),
                 lin = o.optInt("lin", 0),
                 fx = o.optInt("fx", 0),
+                ghost = o.optDouble("ghost", 0.0).toFloat(),
+                bright = o.optDouble("bright", 1.0).toFloat(),
+                contrast = o.optDouble("contrast", 1.0).toFloat(),
+                sat = o.optDouble("sat", 1.0).toFloat(),
                 pal = o.optInt("pal", 0),
+                customPal = customPal,
                 fs = o.optInt("fs", 1),
                 spd = o.optInt("spd", 2),
-                vol = o.optDouble("vol", 1.0).toFloat(),
+                slowMo = o.optBoolean("slowMo", false),
+                batSaver = o.optBoolean("batSaver", false),
+                vol = o.optDouble("vol", 1.0).toFloat().coerceIn(0f, 1.5f),
                 mute = o.optBoolean("mute", false),
                 aq = o.optInt("aq", 1),
                 lat = o.optInt("lat", 1),
+                audioFocus = o.optBoolean("audioFocus", true),
                 sysm = o.optInt("sysm", 0),
                 asv = o.optInt("asv", 1),
+                autoState = o.optBoolean("autoState", false),
+                rewindOn = o.optBoolean("rewindOn", true),
                 sfps = o.optBoolean("sfps", false),
-                lay = layMap
+                showClockBat = o.optBoolean("showClockBat", false),
+                showFfBadge = o.optBoolean("showFfBadge", true),
+                confirmReset = o.optBoolean("confirmReset", true),
+                quickResumeHub = o.optBoolean("quickResumeHub", true),
+                lay = parseLayout(o.optJSONObject("lay")),
+                layPort = parseLayout(o.optJSONObject("layPort")),
+                keymap = keymap
             )
         } catch (_: Exception) {
             AppSettings()
@@ -288,36 +396,97 @@ class AmethystStorage(private val ctx: Context) {
     }
 
     fun saveSettings(s: AppSettings) {
-        val layObj = JSONObject()
-        s.lay.forEach { (k, v) ->
-            layObj.put(k, JSONObject().apply {
-                put("x", v.x.toDouble())
-                put("y", v.y.toDouble())
-                put("s", v.s.toDouble())
-            })
-        }
+        val kmObj = JSONObject()
+        s.keymap.forEach { (k, v) -> kmObj.put(k, v) }
+        val cpArr = JSONArray()
+        s.customPal.forEach { cpArr.put(it) }
         val o = JSONObject().apply {
             put("op", s.op.toDouble())
             put("sc", s.sc.toDouble())
             put("hap", s.hap)
             put("pad", s.pad)
+            put("hideOnPad", s.hideOnPad)
+            put("ffHold", s.ffHold)
+            put("rwBtn", s.rwBtn)
+            put("qslBtn", s.qslBtn)
             put("dz", s.dz)
             put("fit", s.fit)
+            put("bezel", s.bezel)
             put("lin", s.lin)
             put("fx", s.fx)
+            put("ghost", s.ghost.toDouble())
+            put("bright", s.bright.toDouble())
+            put("contrast", s.contrast.toDouble())
+            put("sat", s.sat.toDouble())
             put("pal", s.pal)
+            put("customPal", cpArr)
             put("fs", s.fs)
             put("spd", s.spd)
+            put("slowMo", s.slowMo)
+            put("batSaver", s.batSaver)
             put("vol", s.vol.toDouble())
             put("mute", s.mute)
             put("aq", s.aq)
             put("lat", s.lat)
+            put("audioFocus", s.audioFocus)
             put("sysm", s.sysm)
             put("asv", s.asv)
+            put("autoState", s.autoState)
+            put("rewindOn", s.rewindOn)
             put("sfps", s.sfps)
-            put("lay", layObj)
+            put("showClockBat", s.showClockBat)
+            put("showFfBadge", s.showFfBadge)
+            put("confirmReset", s.confirmReset)
+            put("quickResumeHub", s.quickResumeHub)
+            put("lay", layoutToJson(s.lay))
+            put("layPort", layoutToJson(s.layPort))
+            put("keymap", kmObj)
         }
         prefs.edit().putString("settings", o.toString()).apply()
+    }
+
+    fun exportFullBackupJson(): String {
+        val root = JSONObject()
+        root.put("amethystBackup", 1)
+        root.put("settings", JSONObject(prefs.getString("settings", "{}") ?: "{}"))
+        root.put("profile", JSONObject(prefs.getString("profile", "{}") ?: "{}"))
+        if (metaFile.exists()) root.put("library", JSONArray(metaFile.readText()))
+        return root.toString(2)
+    }
+
+    fun importFullBackupJson(raw: String): Boolean {
+        return try {
+            val root = JSONObject(raw)
+            if (!root.has("amethystBackup")) return false
+            root.optJSONObject("settings")?.let { prefs.edit().putString("settings", it.toString()).apply() }
+            root.optJSONObject("profile")?.let { prefs.edit().putString("profile", it.toString()).apply() }
+            root.optJSONArray("library")?.let { lib ->
+                val existingById = loadGames().associateBy { it.id }
+                val merged = mutableListOf<GameMeta>()
+                for (i in 0 until lib.length()) {
+                    val o = lib.getJSONObject(i)
+                    val id = o.optString("id")
+                    val cur = existingById[id]
+                    if (cur != null) {
+                        merged.add(
+                            cur.copy(
+                                fav = o.optBoolean("fav", cur.fav),
+                                playedMs = maxOf(cur.playedMs, o.optLong("playedMs", 0L)),
+                                notes = o.optString("notes", cur.notes),
+                                cheats = o.optJSONArray("cheats")?.let { ca ->
+                                    List(ca.length()) { idx -> ca.optString(idx) }.filter { it.isNotBlank() }
+                                } ?: cur.cheats
+                            )
+                        )
+                    }
+                }
+                existingById.values.filter { ex -> merged.none { it.id == ex.id } }.forEach { merged.add(it) }
+                saveGames(merged)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun loadProfile(): ProfileData {

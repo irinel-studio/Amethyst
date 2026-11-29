@@ -102,6 +102,7 @@ fun rememberDiskBitmap(path: String): ImageBitmap? {
 fun AmethystHomeScreen(
     games: List<GameMeta>,
     profile: ProfileData,
+    settings: AppSettings,
     hubMode: Boolean,
     sysFilter: String,
     gridView: Boolean,
@@ -240,7 +241,12 @@ fun AmethystHomeScreen(
                 modifier = Modifier.weight(1f)
             ) { isHub ->
                 if (isHub) {
-                    ConsoleHubView(games = games, onSelectConsole = onSelectConsole)
+                    ConsoleHubView(
+                        games = games,
+                        quickResume = settings.quickResumeHub,
+                        onSelectConsole = onSelectConsole,
+                        onQuickResume = onLaunchGame
+                    )
                 } else {
                     Column(
                         modifier = Modifier.fillMaxSize(),
@@ -486,10 +492,17 @@ fun AmethystHomeScreen(
 @Composable
 private fun ConsoleHubView(
     games: List<GameMeta>,
-    onSelectConsole: (String) -> Unit
+    quickResume: Boolean,
+    onSelectConsole: (String) -> Unit,
+    onQuickResume: (GameMeta) -> Unit
 ) {
-    val gbcCount = games.count { it.sys == "gbc" }
-    val gbCount = games.count { it.sys == "gb" }
+    val gbcGames = remember(games) { games.filter { it.sys == "gbc" } }
+    val gbGames = remember(games) { games.filter { it.sys == "gb" } }
+    val gbcCount = gbcGames.size
+    val gbCount = gbGames.size
+    val gbcMs = remember(gbcGames) { gbcGames.sumOf { it.playedMs } }
+    val gbMs = remember(gbGames) { gbGames.sumOf { it.playedMs } }
+    val lastGame = remember(games) { games.maxByOrNull { it.date } }
     val inf = rememberInfiniteTransition(label = "hubFloat")
     val dy by inf.animateFloat(
         initialValue = -4f,
@@ -498,15 +511,46 @@ private fun ConsoleHubView(
         label = "dy"
     )
 
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        ConsoleCard("gbc", "GBC", "Game Boy Color", gbcCount, GbcColor, dy) { onSelectConsole("gbc") }
-        ConsoleCard("gb", "GB", "Game Boy", gbCount, GbColor, -dy) { onSelectConsole("gb") }
+        if (quickResume && lastGame != null) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth(0.95f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xD8251A44))
+                    .border(1.dp, Color(0xFF6B47B5), RoundedCornerShape(14.dp))
+                    .clickable { onQuickResume(lastGame) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("CONTINUAR ÚLTIMO JOGO", color = Color(0xFFFFD23F), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(lastGame.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(
+                    "▶ Retomar",
+                    color = Color(0xFF120D1F),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.background(Color(0xFF4FF08A), RoundedCornerShape(999.dp)).padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ConsoleCard("gbc", "GBC", "Game Boy Color", gbcCount, gbcMs, GbcColor, dy) { onSelectConsole("gbc") }
+            ConsoleCard("gb", "GB", "Game Boy", gbCount, gbMs, GbColor, -dy) { onSelectConsole("gb") }
+        }
     }
 }
 
@@ -516,6 +560,7 @@ private fun ConsoleCard(
     tag: String,
     name: String,
     count: Int,
+    playedMs: Long,
     accent: Color,
     floatY: Float,
     onClick: () -> Unit
@@ -535,8 +580,9 @@ private fun ConsoleCard(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(tag, color = accent, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
             Text(name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+            val sub = if (count > 0) "$count ${if (count == 1) "jogo" else "jogos"} • ${formatPlaytime(playedMs)}" else "Adicionar ROM"
             Text(
-                if (count > 0) "$count ${if (count == 1) "jogo" else "jogos"}" else "Adicionar ROM",
+                sub,
                 color = Color(0xFFCFC4F0),
                 fontSize = 12.sp
             )
@@ -619,23 +665,45 @@ private fun GameCard(game: GameMeta, selected: Boolean, modifier: Modifier, onCl
 fun SettingsModal(
     inGame: Boolean,
     fastForward: Boolean,
+    slowMotion: Boolean,
+    activeGame: GameMeta?,
+    sessionDurationText: String,
+    fpsText: Int,
+    cartInfo: IntArray,
     settings: AppSettings,
+    storage: AmethystStorage,
+    activeSlot: Int,
+    onSelectSlot: (Int) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
+    onUpdateGameMeta: (GameMeta) -> Unit,
     onClose: () -> Unit,
-    onSaveState: () -> Unit,
-    onLoadState: () -> Unit,
+    onSaveState: (Int) -> Unit,
+    onLoadState: (Int) -> Unit,
+    onRewindStep: () -> Unit,
+    onScreenshot: () -> Unit,
+    onExportSav: () -> Unit,
+    onImportSav: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onToggleFastForward: () -> Unit,
+    onToggleSlowMotion: () -> Unit,
     onResetGame: () -> Unit,
     onExitToHome: () -> Unit,
     onEditLayout: () -> Unit,
     onPickFolder: () -> Unit,
     onPickFiles: () -> Unit,
     onClearStates: () -> Unit,
-    onResetDefaults: () -> Unit
+    onResetDefaults: () -> Unit,
+    mappingKeyTarget: String?,
+    onStartMappingKey: (String?) -> Unit
 ) {
     val tabs = if (inGame) listOf("Jogo", "Controles", "Vídeo", "Áudio", "Sistema")
     else listOf("Controles", "Vídeo", "Áudio", "Sistema")
     var tab by remember(inGame) { mutableStateOf(tabs.first()) }
+    var confirmResetPending by remember { mutableStateOf(false) }
+    var cheatInput by remember { mutableStateOf("") }
+    var notesDraft by remember(activeGame?.id) { mutableStateOf(activeGame?.notes ?: "") }
+    var slotRefresh by remember { mutableIntStateOf(0) }
 
     Box(
         modifier = Modifier
@@ -652,7 +720,7 @@ fun SettingsModal(
             modifier = Modifier
                 .widthIn(max = 580.dp)
                 .fillMaxWidth(0.92f)
-                .heightIn(max = 460.dp)
+                .heightIn(max = 500.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color(0xF51E1634))
                 .border(2.dp, Color(0xFF4B3A78), RoundedCornerShape(20.dp))
@@ -688,52 +756,277 @@ fun SettingsModal(
             ) {
                 when (tab) {
                     "Jogo" -> {
-                        SetPrimaryBtn("Continuar", onClose)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SetActionBtn("Salvar estado", Modifier.weight(1f), onSaveState)
-                            SetActionBtn("Carregar estado", Modifier.weight(1f), onLoadState)
+                        SetPrimaryBtn("▶ Continuar ($sessionDurationText)", onClose)
+                        // 4 Save State Slots with Thumbnails
+                        Text("Slots de Save State", color = Color(0xFFCFC4F0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            for (slot in 0..3) {
+                                val thumbPath = activeGame?.let { storage.stateThumbFile(it.sramKey, slot).takeIf { f -> f.exists() }?.absolutePath } ?: ""
+                                val thumbBmp = rememberDiskBitmap(thumbPath)
+                                val hasSt = remember(activeGame?.sramKey, slotRefresh) { activeGame?.let { storage.hasState(it.sramKey, slot) } ?: false }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (activeSlot == slot) Color(0xFF3F2C70) else Color(0xFF281E44))
+                                        .border(1.5.dp, if (activeSlot == slot) Color(0xFFFFD23F) else Color(0x33FFFFFF), RoundedCornerShape(10.dp))
+                                        .clickable { onSelectSlot(slot) }
+                                        .padding(6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF140E24)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (thumbBmp != null) {
+                                            Image(thumbBmp, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                        } else {
+                                            Text(if (hasSt) "Salvo" else "Vazio", color = Color(0xFF9E92C4), fontSize = 10.sp)
+                                        }
+                                    }
+                                    Text("Slot ${slot + 1}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SetActionBtn("Avanço rápido: ${if (fastForward) "ligado" else "desligado"}", Modifier.weight(1f), onToggleFastForward)
-                            SetActionBtn("Reiniciar", Modifier.weight(1f), onResetGame)
+                            SetActionBtn("Salvar Slot ${activeSlot + 1}", Modifier.weight(1f)) {
+                                onSaveState(activeSlot)
+                                slotRefresh++
+                            }
+                            SetActionBtn("Carregar Slot ${activeSlot + 1}", Modifier.weight(1f)) {
+                                onLoadState(activeSlot)
+                            }
                         }
-                        SetActionBtn("Trocar de jogo", Modifier.fillMaxWidth(), onExitToHome)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (settings.rewindOn) {
+                                SetActionBtn("⏪ Rewind", Modifier.weight(1f), onRewindStep)
+                            }
+                            SetActionBtn("📸 Capturar Tela", Modifier.weight(1f), onScreenshot)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SetActionBtn("Turbo: ${if (fastForward) "ON" else "OFF"}", Modifier.weight(1f), onToggleFastForward)
+                            if (settings.slowMo) {
+                                SetActionBtn("Slow 0.5x: ${if (slowMotion) "ON" else "OFF"}", Modifier.weight(1f), onToggleSlowMotion)
+                            }
+                            SetActionBtn("Paleta DMG", Modifier.weight(1f)) {
+                                onUpdateSettings(settings.copy(pal = (settings.pal + 1) % 5))
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SetActionBtn("Exportar .sav", Modifier.weight(1f), onExportSav)
+                            SetActionBtn("Importar .sav", Modifier.weight(1f), onImportSav)
+                        }
+                        // Cheats Section
+                        if (activeGame != null) {
+                            Text("Cheats (GameShark / GameGenie)", color = Color(0xFFCFC4F0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                BasicTextField(
+                                    value = cheatInput,
+                                    onValueChange = { cheatInput = it.uppercase() },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = Color.White, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                                    cursorBrush = SolidColor(Color(0xFFFFD23F)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .background(Color(0xFF120D1F), RoundedCornerShape(8.dp))
+                                        .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    decorationBox = { inner ->
+                                        if (cheatInput.isEmpty()) Text("Ex: 010FF6C5 ou XXX-YYY-ZZZ", color = Color(0xFF7D709C), fontSize = 11.sp)
+                                        inner()
+                                    }
+                                )
+                                Text(
+                                    "+ Add",
+                                    color = Color(0xFF120D1F),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF4FF08A))
+                                        .clickable {
+                                            val code = cheatInput.trim()
+                                            if (code.isNotEmpty()) {
+                                                onUpdateGameMeta(activeGame.copy(cheats = activeGame.cheats + code))
+                                                cheatInput = ""
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                            activeGame.cheats.forEachIndexed { idx, code ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().background(Color(0xFF281E44), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(code, color = Color(0xFFFFD23F), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                    Text("✕", color = Color(0xFFFF5A76), fontWeight = FontWeight.Bold, modifier = Modifier.clickable {
+                                        onUpdateGameMeta(activeGame.copy(cheats = activeGame.cheats.filterIndexed { i, _ -> i != idx }))
+                                    })
+                                }
+                            }
+                            // Game Notes
+                            Text("Notas do Jogo", color = Color(0xFFCFC4F0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            BasicTextField(
+                                value = notesDraft,
+                                onValueChange = {
+                                    notesDraft = it
+                                    onUpdateGameMeta(activeGame.copy(notes = it))
+                                },
+                                textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                                cursorBrush = SolidColor(Color(0xFFFFD23F)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF120D1F), RoundedCornerShape(8.dp))
+                                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(8.dp))
+                                    .padding(10.dp),
+                                decorationBox = { inner ->
+                                    if (notesDraft.isEmpty()) Text("Anote senhas, objetivos ou progresso...", color = Color(0xFF7D709C), fontSize = 11.sp)
+                                    inner()
+                                }
+                            )
+                        }
+                        // Technical Cart Info
+                        val mbcName = when (cartInfo.getOrNull(0) ?: 0) {
+                            1 -> "MBC1"
+                            3 -> if ((cartInfo.getOrNull(1) ?: 0) == 1) "MBC3 + RTC" else "MBC3"
+                            5 -> "MBC5"
+                            else -> "ROM Pura"
+                        }
+                        val modeName = if ((cartInfo.getOrNull(2) ?: 0) == 1) "CGB" else "DMG"
+                        val romKb = (cartInfo.getOrNull(3) ?: 0) / 1024
+                        val sramKb = (cartInfo.getOrNull(4) ?: 0) / 1024
+                        Text(
+                            "Cartucho: $mbcName • $modeName • ${romKb}KB ROM • ${sramKb}KB SRAM • $fpsText FPS",
+                            color = Color(0xFFA799CC),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SetActionBtn(
+                                if (confirmResetPending) "Confirmar Reinício?" else "Reiniciar",
+                                Modifier.weight(1f)
+                            ) {
+                                if (settings.confirmReset && !confirmResetPending) {
+                                    confirmResetPending = true
+                                } else {
+                                    confirmResetPending = false
+                                    onResetGame()
+                                }
+                            }
+                            SetActionBtn("Trocar de jogo", Modifier.weight(1f), onExitToHome)
+                        }
                     }
                     "Controles" -> {
-                        SetPrimaryBtn("Editar layout da tela", onEditLayout)
+                        SetPrimaryBtn("Editar layout da tela (Retrato / Paisagem)", onEditLayout)
                         SetSliderRow("Opacidade", settings.op, 0.2f..1f) { onUpdateSettings(settings.copy(op = it)) }
                         SetSliderRow("Tamanho", settings.sc, 0.7f..1.5f) { onUpdateSettings(settings.copy(sc = it)) }
                         SetSliderRow("Zona morta D-pad", settings.dz.toFloat(), 8f..22f) { onUpdateSettings(settings.copy(dz = it.toInt())) }
-                        SetSegRow("Vibração", listOf("Não", "Sim"), if (settings.hap) 1 else 0) {
+                        SetSegRow("Vibração tátil", listOf("Não", "Sim"), if (settings.hap) 1 else 0) {
                             onUpdateSettings(settings.copy(hap = it == 1))
                         }
                         SetSegRow("Mostrar controles", listOf("Não", "Sim"), if (settings.pad) 1 else 0) {
                             onUpdateSettings(settings.copy(pad = it == 1))
                         }
+                        SetSegRow("Ocultar com Gamepad", listOf("Não", "Sim"), if (settings.hideOnPad) 1 else 0) {
+                            onUpdateSettings(settings.copy(hideOnPad = it == 1))
+                        }
+                        SetSegRow("Botão Turbo", listOf("Alternar", "Segurar"), if (settings.ffHold) 1 else 0) {
+                            onUpdateSettings(settings.copy(ffHold = it == 1))
+                        }
+                        SetSegRow("Botão Rewind na tela", listOf("Não", "Sim"), if (settings.rwBtn) 1 else 0) {
+                            onUpdateSettings(settings.copy(rwBtn = it == 1))
+                        }
+                        SetSegRow("Quick Save/Load na tela", listOf("Não", "Sim"), if (settings.qslBtn) 1 else 0) {
+                            onUpdateSettings(settings.copy(qslBtn = it == 1))
+                        }
+                        Text("Mapeamento Gamepad / Teclado", color = Color(0xFFCFC4F0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        val mapItems = listOf("a" to "Botão A", "b" to "Botão B", "sel" to "Select", "start" to "Start", "ff" to "Turbo")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            mapItems.forEach { (k, label) ->
+                                val active = mappingKeyTarget == k
+                                val code = settings.keymap[k]
+                                val txt = if (active) "$label: [Aperte]" else if (code != null) "$label (#$code)" else label
+                                Text(
+                                    txt,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (active) Color(0xFF7A55C4) else Color(0xFF34285A))
+                                        .clickable { onStartMappingKey(if (active) null else k) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
                     "Vídeo" -> {
                         SetSegRow("Tela", listOf("Original", "Preencher"), settings.fit) { onUpdateSettings(settings.copy(fit = it)) }
+                        SetSegRow("Moldura (Bezel)", listOf("Não", "Sim"), if (settings.bezel) 1 else 0) { onUpdateSettings(settings.copy(bezel = it == 1)) }
                         SetSegRow("Filtro", listOf("Pixelado", "Suave"), settings.lin) { onUpdateSettings(settings.copy(lin = it)) }
                         SetSegRow("Efeito", listOf("Nenhum", "Scan", "Grade", "Ambos"), settings.fx) { onUpdateSettings(settings.copy(fx = it)) }
-                        SetSegRow("Paleta GB", listOf("Verde", "Cinza", "Âmbar", "Contraste"), settings.pal) { onUpdateSettings(settings.copy(pal = it)) }
+                        SetSegRow("LCD Ghosting", listOf("Off", "Suave", "Forte"), if (settings.ghost <= 0.05f) 0 else if (settings.ghost < 0.45f) 1 else 2) {
+                            val g = when (it) { 1 -> 0.32f; 2 -> 0.55f; else -> 0f }
+                            onUpdateSettings(settings.copy(ghost = g))
+                        }
+                        SetSliderRow("Brilho", settings.bright, 0.7f..1.3f) { onUpdateSettings(settings.copy(bright = it)) }
+                        SetSliderRow("Contraste", settings.contrast, 0.7f..1.4f) { onUpdateSettings(settings.copy(contrast = it)) }
+                        SetSliderRow("Saturação", settings.sat, 0.5f..1.4f) { onUpdateSettings(settings.copy(sat = it)) }
+                        SetSegRow("Paleta GB", listOf("Verde", "Cinza", "Âmbar", "Contraste", "Custom"), settings.pal) { onUpdateSettings(settings.copy(pal = it)) }
+                        if (settings.pal == 4) {
+                            val presets = listOf(0xFF9BBC0FL, 0xFF8BAC0FL, 0xFF306230L, 0xFF0F380FL, 0xFFE6D6FFL, 0xFF9A78E6L, 0xFF4B327EL, 0xFF18102CL, 0xFFFFFFFFL, 0xFFFFB86CL, 0xFF8F3D00L, 0xFF220B00L)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Cores DMG:", color = Color(0xFFCFC4F0), fontSize = 11.sp)
+                                for (idx in 0..3) {
+                                    val c = settings.customPal.getOrElse(idx) { 0xFFFFFFFFL }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(c))
+                                            .border(1.5.dp, Color.White, RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                val nextC = presets[(presets.indexOf(c) + 1) % presets.size]
+                                                val list = settings.customPal.toMutableList()
+                                                while (list.size < 4) list.add(0xFF000000L)
+                                                list[idx] = nextC
+                                                onUpdateSettings(settings.copy(customPal = list))
+                                            }
+                                    )
+                                }
+                            }
+                        }
                         SetSegRow("Pular quadros", listOf("Não", "Auto", "1", "2"), settings.fs) { onUpdateSettings(settings.copy(fs = it)) }
                         SetSegRow("Turbo", listOf("2x", "3x", "4x"), settings.spd) { onUpdateSettings(settings.copy(spd = it)) }
+                        SetSegRow("Slow Motion 0.5x", listOf("Não", "Sim"), if (settings.slowMo) 1 else 0) { onUpdateSettings(settings.copy(slowMo = it == 1)) }
+                        SetSegRow("Economia Bateria (30fps)", listOf("Não", "Sim"), if (settings.batSaver) 1 else 0) { onUpdateSettings(settings.copy(batSaver = it == 1)) }
                     }
                     "Áudio" -> {
                         SetActionBtn("Som: ${if (settings.mute) "desligado" else "ligado"}", Modifier.fillMaxWidth()) {
                             onUpdateSettings(settings.copy(mute = !settings.mute))
                         }
-                        SetSliderRow("Volume", settings.vol, 0f..1f) { onUpdateSettings(settings.copy(vol = it)) }
+                        SetSliderRow("Volume (até 150%)", settings.vol, 0f..1.5f) { onUpdateSettings(settings.copy(vol = it)) }
                         SetSegRow("Qualidade", listOf("Econômica", "Padrão"), settings.aq) { onUpdateSettings(settings.copy(aq = it)) }
                         SetSegRow("Buffer", listOf("Baixo", "Normal", "Seguro"), settings.lat) { onUpdateSettings(settings.copy(lat = it)) }
+                        SetSegRow("Pausar em Chamadas", listOf("Não", "Sim"), if (settings.audioFocus) 1 else 0) { onUpdateSettings(settings.copy(audioFocus = it == 1)) }
                     }
                     "Sistema" -> {
                         SetPrimaryBtn("📁 Adicionar pasta de ROMs", onPickFolder)
-                        SetActionBtn("+ Adicionar arquivo ROM", Modifier.fillMaxWidth(), onPickFiles)
+                        SetActionBtn("+ Adicionar ROM (.gb / .gbc / .zip)", Modifier.fillMaxWidth(), onPickFiles)
                         SetSegRow("Modelo GB", listOf("Auto", "DMG", "CGB"), settings.sysm) { onUpdateSettings(settings.copy(sysm = it)) }
-                        SetSegRow("Auto-save", listOf("Não", "15s", "Pausa"), settings.asv) { onUpdateSettings(settings.copy(asv = it)) }
-                        SetSegRow("Mostrar FPS", listOf("Não", "Sim"), if (settings.sfps) 1 else 0) {
-                            onUpdateSettings(settings.copy(sfps = it == 1))
+                        SetSegRow("Auto-save SRAM", listOf("Não", "15s", "Pausa"), settings.asv) { onUpdateSettings(settings.copy(asv = it)) }
+                        SetSegRow("Auto-Save/Load State", listOf("Não", "Sim"), if (settings.autoState) 1 else 0) { onUpdateSettings(settings.copy(autoState = it == 1)) }
+                        SetSegRow("Rewind (Voltar Tempo)", listOf("Não", "Sim"), if (settings.rewindOn) 1 else 0) { onUpdateSettings(settings.copy(rewindOn = it == 1)) }
+                        SetSegRow("Mostrar FPS", listOf("Não", "Sim"), if (settings.sfps) 1 else 0) { onUpdateSettings(settings.copy(sfps = it == 1)) }
+                        SetSegRow("Relógio & Bateria", listOf("Não", "Sim"), if (settings.showClockBat) 1 else 0) { onUpdateSettings(settings.copy(showClockBat = it == 1)) }
+                        SetSegRow("Selo de Velocidade", listOf("Não", "Sim"), if (settings.showFfBadge) 1 else 0) { onUpdateSettings(settings.copy(showFfBadge = it == 1)) }
+                        SetSegRow("Confirmar Reinício", listOf("Não", "Sim"), if (settings.confirmReset) 1 else 0) { onUpdateSettings(settings.copy(confirmReset = it == 1)) }
+                        SetSegRow("Continuar no Hub", listOf("Não", "Sim"), if (settings.quickResumeHub) 1 else 0) { onUpdateSettings(settings.copy(quickResumeHub = it == 1)) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SetActionBtn("Exportar Backup", Modifier.weight(1f), onExportBackup)
+                            SetActionBtn("Importar Backup", Modifier.weight(1f), onImportBackup)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SetActionBtn("Limpar save states", Modifier.weight(1f), onClearStates)
