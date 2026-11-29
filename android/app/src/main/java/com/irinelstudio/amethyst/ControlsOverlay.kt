@@ -196,14 +196,18 @@ fun ControlsAndEditorOverlay(
                     }
                 )
 
-                // Select / Start (borda #555555 faz parte do botão)
+                // Select / Start (borda #555555 e botões movem juntos como um só)
                 var ssPressed by remember { mutableIntStateOf(0) } // 0=none, 1=select, 2=start
-                Row(
+                Box(
                     modifier = edMod(
                         "ss",
                         Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 16.dp)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(Color(0xFF2B2437), RoundedCornerShape(999.dp))
                             .border(2.dp, Color(0xFF555555), RoundedCornerShape(999.dp))
@@ -235,12 +239,12 @@ fun ControlsAndEditorOverlay(
                                     }
                                 } else Modifier
                             )
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PillButton3D("SELECT", ssPressed == 1)
-                    PillButton3D("START", ssPressed == 2)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PillButton3D("SELECT", ssPressed == 1)
+                        PillButton3D("START", ssPressed == 2)
+                    }
                 }
 
                 // Top-Right Action Bar: Optional QuickSave/Load, Optional Rewind, Fast Forward (#ffb) & Menu (#mb)
