@@ -910,7 +910,7 @@ void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol,
         double sr = static_cast<double>(audio->sampleRate()) * (lowAudioQuality ? 0.5 : 1.0);
         if (sr <= 0.0) sr = 44100.0;
         double cps = (4194304.0 / sr) * static_cast<double>(ffMul > 1 ? ffMul : 1);
-        int buf = audio->bufferedFrames();
+        int buf = audio->available();
         if (buf < 1024) cps *= 0.996;
         else if (buf > 4096) cps *= 1.004;
         ap.cps = cps;
