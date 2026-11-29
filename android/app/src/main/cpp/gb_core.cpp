@@ -736,9 +736,9 @@ void GbCore::gen(AudioEngine* audio, bool mute, float vol, bool lowQ) {
     r *= ((n & 7) + 1) * 0.01875f * vol;
     hp0_ += (l - hp0_) * 0.002f;
     hp1_ += (r - hp1_) * 0.002f;
-    float sl = l - hp0_, sr = r - hp1_;
-    audio->pushSample(sl, sr);
-    if (lowQ) audio->pushSample(sl, sr);
+    float sampleL = l - hp0_, sampleR = r - hp1_;
+    audio->pushSample(sampleL, sampleR);
+    if (lowQ) audio->pushSample(sampleL, sampleR);
 }
 
 void GbCore::adv(int c, bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowQ) {

@@ -71,8 +71,8 @@ int AudioEngine::available() const {
 
 void AudioEngine::pushSample(float l, float r) {
     uint32_t w = writeIdx_.load(std::memory_order_relaxed);
-    uint32_t r = readIdx_.load(std::memory_order_acquire);
-    if (((w - r) & kBufMask) >= static_cast<uint32_t>(kBufSize - 4)) return;
+    uint32_t rd = readIdx_.load(std::memory_order_acquire);
+    if (((w - rd) & kBufMask) >= static_cast<uint32_t>(kBufSize - 4)) return;
     bufL_[w & kBufMask] = l;
     bufR_[w & kBufMask] = r;
     writeIdx_.store(w + 1, std::memory_order_release);
