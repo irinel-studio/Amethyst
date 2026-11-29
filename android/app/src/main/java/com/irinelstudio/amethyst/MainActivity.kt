@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -245,7 +246,7 @@ class MainActivity : ComponentActivity() {
             Box(modifier = Modifier.fillMaxSize().background(Color(0xFF07050D))) {
                 // Game View (always kept when inGame or editMode)
                 if (inGame || editMode) {
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0714))) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color(0xFF090710))) {
                         val density = LocalDensity.current
                         val wPx = with(density) { maxWidth.toPx() }
                         val hPx = with(density) { maxHeight.toPx() }
@@ -253,47 +254,81 @@ class MainActivity : ComponentActivity() {
                         val activeLay = settings.layoutFor(isLandscape)
                         val scrLay = if (editMode) editDraft["c"] ?: LayoutItem() else activeLay["c"] ?: LayoutItem()
 
-                        val screenMod = if (settings.fit == 1 && !settings.bezel) {
-                            Modifier.fillMaxSize()
-                        } else {
-                            val boxAspect = if (hPx > 0f) wPx / hPx else 1.111f
-                            if (boxAspect > 160f / 144f) {
-                                Modifier.fillMaxHeight().aspectRatio(160f / 144f)
-                            } else {
-                                Modifier.fillMaxWidth().aspectRatio(160f / 144f)
+                        if (!isLandscape) {
+                            // Portrait Handheld Deck (bottom half)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(0.46f)
+                                    .align(Alignment.BottomCenter)
+                                    .background(Color(0xFF120E1D))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .align(Alignment.TopCenter)
+                                        .background(Color(0xFF2B2340))
+                                )
                             }
                         }
 
                         val bezelMod = if (settings.bezel) {
                             Modifier
-                                .background(Color(0xFF23183A), RoundedCornerShape(14.dp))
-                                .border(3.dp, Color(0xFF6B47B5), RoundedCornerShape(14.dp))
-                                .padding(8.dp)
+                                .background(Color(0xFF1C152B), RoundedCornerShape(12.dp))
+                                .border(2.dp, Color(0xFF5D4894), RoundedCornerShape(12.dp))
+                                .padding(7.dp)
                         } else Modifier
 
-                        Box(
-                            modifier = screenMod
-                                .align(Alignment.Center)
-                                .offset {
-                                    IntOffset(
-                                        (scrLay.x / 100f * wPx).roundToInt(),
-                                        (scrLay.y / 100f * hPx).roundToInt()
-                                    )
-                                }
-                                .graphicsLayer { scaleX = scrLay.s; scaleY = scrLay.s }
-                                .then(bezelMod)
+                        // Upper LCD Zone in Portrait, Full Area in Landscape
+                        BoxWithConstraints(
+                            modifier = if (isLandscape) {
+                                Modifier.fillMaxSize()
+                            } else {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(0.54f)
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 62.dp, start = 12.dp, end = 12.dp, bottom = 10.dp)
+                            },
+                            contentAlignment = Alignment.Center
                         ) {
-                            GameGlSurface(
-                                modifier = Modifier.fillMaxSize(),
-                                getSettings = { settings },
-                                getRunning = { running },
-                                getFastForward = { fastForward },
-                                getSlowMotion = { slowMotion },
-                                rewindBuffer = rewindBuffer,
-                                onFpsUpdate = { fpsText = it },
-                                onAutoSaveSram = { persistSram(false) },
-                                onViewReady = { glView = it }
-                            )
+                            val zoneW = with(density) { maxWidth.toPx() }
+                            val zoneH = with(density) { maxHeight.toPx() }
+                            val screenMod = if (settings.fit == 1 && !settings.bezel) {
+                                Modifier.fillMaxSize()
+                            } else {
+                                val boxAspect = if (zoneH > 0f) zoneW / zoneH else 1.111f
+                                if (boxAspect > 160f / 144f) {
+                                    Modifier.fillMaxHeight(if (isLandscape) 0.95f else 1f).aspectRatio(160f / 144f)
+                                } else {
+                                    Modifier.fillMaxWidth().aspectRatio(160f / 144f)
+                                }
+                            }
+
+                            Box(
+                                modifier = screenMod
+                                    .offset {
+                                        IntOffset(
+                                            (scrLay.x / 100f * wPx).roundToInt(),
+                                            (scrLay.y / 100f * hPx).roundToInt()
+                                        )
+                                    }
+                                    .graphicsLayer { scaleX = scrLay.s; scaleY = scrLay.s }
+                                    .then(bezelMod)
+                            ) {
+                                GameGlSurface(
+                                    modifier = Modifier.fillMaxSize(),
+                                    getSettings = { settings },
+                                    getRunning = { running },
+                                    getFastForward = { fastForward },
+                                    getSlowMotion = { slowMotion },
+                                    rewindBuffer = rewindBuffer,
+                                    onFpsUpdate = { fpsText = it },
+                                    onAutoSaveSram = { persistSram(false) },
+                                    onViewReady = { glView = it }
+                                )
+                            }
                         }
 
                         // Top-Left HUD Badges (FPS, Speed, Clock/Battery)

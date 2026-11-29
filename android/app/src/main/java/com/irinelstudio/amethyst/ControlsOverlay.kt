@@ -83,8 +83,16 @@ fun ControlsAndEditorOverlay(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
-        val baseC = min(hPx * 0.124f, min(wPx * 0.074f, with(density) { 96.dp.toPx() })) * settings.sc
-        val baseB = min(hPx * 0.21f, min(wPx * 0.125f, with(density) { 164.dp.toPx() })) * settings.sc
+        val baseC = if (isLandscape) {
+            min(hPx * 0.124f, min(wPx * 0.074f, with(density) { 96.dp.toPx() })) * settings.sc
+        } else {
+            min(hPx * 0.068f, min(wPx * 0.145f, with(density) { 62.dp.toPx() })) * settings.sc
+        }
+        val baseB = if (isLandscape) {
+            min(hPx * 0.21f, min(wPx * 0.125f, with(density) { 164.dp.toPx() })) * settings.sc
+        } else {
+            min(hPx * 0.105f, min(wPx * 0.20f, with(density) { 78.dp.toPx() })) * settings.sc
+        }
         val hideTouch = !editMode && (!settings.pad || (settings.hideOnPad && gamepadActive))
         val alphaVal = if (editMode) 1f else if (hideTouch) 0f else settings.op
         val activeLay = settings.layoutFor(isLandscape)
@@ -133,12 +141,13 @@ fun ControlsAndEditorOverlay(
             Box(modifier = Modifier.fillMaxSize().alpha(alphaVal)) {
                 // 3D D-Pad
                 val dpSizeDp = with(density) { (baseC * 3f).toDp() }
+                val dpBottomPad = if (isLandscape) 22.dp else 76.dp
                 Dpad3D(
                     modifier = edMod(
                         "dp",
                         Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 18.dp, bottom = 22.dp)
+                            .padding(start = 18.dp, bottom = dpBottomPad)
                             .size(dpSizeDp)
                     ),
                     deadzonePct = settings.dz,
@@ -152,8 +161,8 @@ fun ControlsAndEditorOverlay(
                 // B and A 3D Buttons
                 val btnSizeDp = with(density) { baseB.toDp() }
                 val bRight = with(density) { (baseB * 0.94f).toDp() } + 16.dp
-                val bBottom = with(density) { (baseB * 0.19f).toDp() }
-                val aBottom = with(density) { (baseB * 1.14f).toDp() }
+                val bBottom = with(density) { (baseB * 0.19f).toDp() } + (if (isLandscape) 0.dp else 68.dp)
+                val aBottom = with(density) { (baseB * 1.14f).toDp() } + (if (isLandscape) 0.dp else 68.dp)
 
                 ActionButton3D(
                     label = "B",
