@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -763,7 +765,10 @@ fun SettingsModal(
     var tab by remember(inGame) { mutableStateOf(tabs.first()) }
     var confirmResetPending by remember { mutableStateOf(false) }
     var showLinkPicker by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
+    var logRefresh by remember { mutableIntStateOf(0) }
     var cheatInput by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
     var notesDraft by remember(activeGame?.id) { mutableStateOf(activeGame?.notes ?: "") }
     var slotRefresh by remember { mutableIntStateOf(0) }
     var cacheRefresh by remember { mutableIntStateOf(0) }
@@ -1306,6 +1311,48 @@ fun SettingsModal(
                             SetDivider()
                             SetPrefButton("Restaurar padrões", "Volta todas as opções para o padrão original", danger = true, onClick = onResetDefaults)
                         }
+
+                        val errCnt = remember(logRefresh) { AppLog.errorCount() }
+                        SetSectionHeader("DIAGNÓSTICO E LOGS")
+                        SetSectionCard {
+                            SetPrefButton(
+                                if (showLogs) "Ocultar logs do sistema" else "Ver logs do sistema (${AppLog.all().size} · $errCnt erros)",
+                                "Registra carregamento de ROMs, Link Cable e falhas",
+                                onClick = { showLogs = !showLogs; logRefresh++ }
+                            )
+                            if (showLogs) {
+                                SetDivider()
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        SetActionBtn("Copiar Logs", Modifier.weight(1f)) {
+                                            clipboard.setText(AnnotatedString(AppLog.asText().ifEmpty { "Sem logs." }))
+                                        }
+                                        SetActionBtn("Limpar", Modifier.weight(1f)) {
+                                            AppLog.clear()
+                                            logRefresh++
+                                        }
+                                    }
+                                    val items = remember(logRefresh) { AppLog.all().take(40) }
+                                    if (items.isEmpty()) {
+                                        Text("Nenhum evento registrado ainda.", color = Color(0xFF7D7990), fontSize = 11.sp)
+                                    } else {
+                                        items.forEach { e ->
+                                            val col = when (e.level) {
+                                                "ERROR" -> Color(0xFFFF6B84)
+                                                "WARN" -> Color(0xFFFFD23F)
+                                                else -> Color(0xFFB5AACF)
+                                            }
+                                            Text(
+                                                "[${e.time}] ${e.level}: ${e.msg}",
+                                                color = col,
+                                                fontSize = 10.sp,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1325,6 +1372,7 @@ fun ProfileModal(
     val totMs = remember(games) { games.sumOf { it.playedMs } }
     val mins = totMs / 60000L
     val lv = (1 + (mins / 10).toInt() + games.size).coerceAtMost(99)
+    val xpPct = ((mins % 10) / 10f).coerceIn(0.08f, 1f)
     val rank = when {
         lv >= 40 -> "Lenda Retrô"
         lv >= 20 -> "Mestre 8-Bit"
@@ -1336,10 +1384,20 @@ fun ProfileModal(
     val photoBmp = rememberDiskBitmap(profile.photoPath)
     var nameDraft by remember(profile.name) { mutableStateOf(profile.name) }
 
-    Box(
+    val badges = listOf(
+        Triple("Cartucho", Color(0xFF9A78E6), games.isNotEmpty()),
+        Triple("Coleção", Color(0xFF4FD1C5), games.size >= 5),
+        Triple("Maratona", Color(0xFFFFD23F), mins >= 30),
+        Triple("Veterano", Color(0xFFFF7A9E), mins >= 120),
+        Triple("Colorido", Color(0xFF63B3ED), games.any { it.sys == "gbc" }),
+        Triple("Curador", Color(0xFF4FF08A), games.any { it.fav })
+    )
+    val unlockedCnt = badges.count { it.third }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xDC080510))
+            .background(Color(0xE607050D))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1347,14 +1405,13 @@ fun ProfileModal(
             ),
         contentAlignment = Alignment.Center
     ) {
+        val isWide = maxWidth >= 560.dp
         Column(
-            modifier = Modifier
-                .widthIn(max = 560.dp)
-                .fillMaxWidth(0.92f)
-                .heightIn(max = 520.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF19122B))
-                .border(3.dp, AccPurple, RoundedCornerShape(14.dp))
+            modifier = (if (isWide) Modifier.widthIn(max = 600.dp).fillMaxWidth(0.92f).fillMaxHeight(0.92f)
+            else Modifier.fillMaxWidth(0.95f).fillMaxHeight(0.90f))
+                .clip(RoundedCornerShape(18.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF1D172E), Color(0xFF120F1D))))
+                .border(1.5.dp, Color(0xFF4D3E78), RoundedCornerShape(18.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1364,50 +1421,55 @@ fun ProfileModal(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Trainer card header
+            // Sleek Trainer Card Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Brush.horizontalGradient(listOf(Color(0xFF3D2A73), Color(0xFF251A44))))
-                    .border(1.5.dp, Color(0xFF5D4894), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF33245E), Color(0xFF1F173B))))
+                    .border(1.dp, Color(0xFF5D4894), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("AMETHYST • TRAINER CARD", color = Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                Text(profile.id, color = Color(0xFFCFC4F0), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AmethystGemIcon(Modifier.size(20.dp))
+                    Column {
+                        Text("TRAINER CARD", color = Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                        Text(profile.id, color = Color(0xFFB5AACF), fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                    }
+                }
                 Text(
                     "LV.$lv · $rank",
                     color = Color(0xFF120D1F),
                     fontWeight = FontWeight.Black,
-                    fontSize = 10.sp,
-                    modifier = Modifier.background(Color(0xFFFFD23F), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp)
+                    fontSize = 11.sp,
+                    modifier = Modifier.background(Color(0xFFFFD23F), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
 
-            // Avatar + Name
+            // Avatar + Name + XP Bar
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(86.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF120D1F))
-                        .border(2.5.dp, AccLight, RoundedCornerShape(10.dp))
+                        .size(88.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF0E0B18))
+                        .border(2.dp, Color(0xFF8B67D9), RoundedCornerShape(14.dp))
                         .clickable { onPickPhoto() },
                     contentAlignment = Alignment.Center
                 ) {
                     if (photoBmp != null) {
                         Image(photoBmp, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     } else {
-                        PixelAvatarCanvas(profile.av, Modifier.fillMaxSize(0.8f))
+                        PixelAvatarCanvas(profile.av, Modifier.fillMaxSize(0.78f))
                     }
                     Text(
-                        "Trocar",
+                        "Foto",
                         color = Color.White,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xC00C0818)).padding(vertical = 2.dp)
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xB8080510)).padding(vertical = 2.dp)
                     )
                 }
 
@@ -1425,10 +1487,20 @@ fun ProfileModal(
                         cursorBrush = SolidColor(Color(0xFFFFD23F)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF110B1F), RoundedCornerShape(8.dp))
-                            .border(1.5.dp, Color(0xFF3B2D63), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .background(Color(0xFF100C1C), RoundedCornerShape(8.dp))
+                            .border(1.dp, Color(0xFF342A54), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
                     )
+                    // XP Progress bar
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)).background(Color(0xFF241C3B))
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxHeight().fillMaxWidth(xpPct).background(Brush.horizontalGradient(listOf(Color(0xFF9A78E6), Color(0xFF4FF08A))))
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (i in 0..3) {
                             val on = profile.photoPath.isEmpty() && profile.av == i
@@ -1436,27 +1508,31 @@ fun ProfileModal(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(RoundedCornerShape(7.dp))
-                                    .background(if (on) Color(0xFF3B2A63) else Color(0xFF241A3D))
-                                    .border(1.5.dp, if (on) Color(0xFFFFD23F) else Color(0xFF3B2D63), RoundedCornerShape(7.dp))
+                                    .background(if (on) Color(0xFF3B2A63) else Color(0xFF201836))
+                                    .border(1.5.dp, if (on) Color(0xFFFFD23F) else Color(0xFF342A54), RoundedCornerShape(7.dp))
                                     .clickable { onUpdateProfile(profile.copy(av = i, photoPath = "")) }
                                     .padding(4.dp)
                             ) {
                                 PixelAvatarCanvas(i, Modifier.fillMaxSize())
                             }
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(Color(0xFF241A3D))
-                                .border(1.5.dp, Color(0xFF3B2D63), RoundedCornerShape(7.dp))
-                                .clickable { onPickPhoto() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("📷", fontSize = 13.sp)
-                        }
                     }
                 }
+            }
+
+            // 3-Column Stat Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF100C1C))
+                    .border(1.dp, Color(0xFF2B2344), RoundedCornerShape(10.dp))
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                TrainerStat("${games.size}", "JOGOS")
+                TrainerStat(formatPlaytime(totMs), "TEMPO")
+                TrainerStat("$unlockedCnt / 6", "INSÍGNIAS")
             }
 
             // Favorite game by playtime
@@ -1464,8 +1540,8 @@ fun ProfileModal(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF120D1F))
-                    .border(1.5.dp, Color(0xFF3B2D63), RoundedCornerShape(10.dp))
+                    .background(Color(0xFF100C1C))
+                    .border(1.dp, Color(0xFF2B2344), RoundedCornerShape(10.dp))
                     .padding(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1481,12 +1557,12 @@ fun ProfileModal(
                     if (favBmp != null) Image(favBmp, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     else Text(favG?.sys?.uppercase() ?: "?", color = Color(0xFFA597CC), fontWeight = FontWeight.Bold, fontSize = 11.sp)
                 }
-                Column {
-                    Text("★ JOGO FAVORITO (POR TEMPO)", color = Color(0xFFFFD23F), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(favG?.title ?: "Jogue uma ROM para definir", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("JOGO FAVORITO (POR TEMPO)", color = Color(0xFFFFD23F), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(favG?.title ?: "Jogue uma ROM para definir", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (favG != null) {
                         Text(
-                            "${if (favG.sys == "gbc") "Game Boy Color" else "Game Boy"} • ${formatPlaytime(favG.playedMs)}",
+                            "${if (favG.sys == "gbc") "Game Boy Color" else "Game Boy"} · ${formatPlaytime(favG.playedMs)}",
                             color = Color(0xFFA597CC),
                             fontSize = 11.sp
                         )
@@ -1494,31 +1570,36 @@ fun ProfileModal(
                 }
             }
 
-            // 6 Retro Badges
-            val badges = listOf(
-                Triple("🎮", "1º Cartucho", games.isNotEmpty()),
-                Triple("📚", "Colecionador", games.size >= 5),
-                Triple("⏱️", "Maratonista", mins >= 30),
-                Triple("🏆", "Veterano", mins >= 120),
-                Triple("🌈", "Era Colorida", games.any { it.sys == "gbc" }),
-                Triple("★", "Curador", games.any { it.fav })
-            )
+            // 6 Custom Medallion Badges
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                badges.forEach { (ic, nm, ok) ->
+                badges.forEach { (nm, col, ok) ->
                     Column(
                         modifier = Modifier
                             .width(82.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (ok) Color(0x28FFD23F) else Color(0xFF120D1F))
-                            .border(1.5.dp, if (ok) Color(0xFFFFD23F) else Color(0xFF2B2147), RoundedCornerShape(8.dp))
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (ok) col.copy(alpha = 0.14f) else Color(0xFF100C1C))
+                            .border(1.dp, if (ok) col.copy(alpha = 0.7f) else Color(0xFF251E3B), RoundedCornerShape(10.dp))
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(ic, fontSize = 16.sp, modifier = Modifier.alpha(if (ok) 1f else 0.3f))
-                        Text(nm, color = if (ok) Color.White else Color(0xFF7A6E9C), fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Canvas(modifier = Modifier.size(20.dp).alpha(if (ok) 1f else 0.25f)) {
+                            val r = size.minDimension / 2f
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val p = Path().apply {
+                                moveTo(cx, cy - r)
+                                lineTo(cx + r * 0.85f, cy)
+                                lineTo(cx, cy + r)
+                                lineTo(cx - r * 0.85f, cy)
+                                close()
+                            }
+                            drawPath(p, col)
+                        }
+                        Text(nm, color = if (ok) Color.White else Color(0xFF6B6188), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }
@@ -1697,6 +1778,14 @@ private fun ActionChipBtn(text: String, gold: Boolean, danger: Boolean = false, 
             .padding(horizontal = 13.dp, vertical = 8.dp)
     ) {
         Text(text, color = if (gold) Color(0xFFFFD23F) else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun TrainerStat(value: String, label: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+        Text(label, color = Color(0xFF9E92C4), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
     }
 }
 

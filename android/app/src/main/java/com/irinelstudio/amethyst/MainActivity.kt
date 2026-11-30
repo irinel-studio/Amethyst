@@ -31,12 +31,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,6 +52,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
@@ -52,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,6 +127,7 @@ class MainActivity : ComponentActivity() {
     private var linkGame by mutableStateOf<GameMeta?>(null)
     private var activePlayer by mutableIntStateOf(0)
     private var pipBitmap by mutableStateOf<ImageBitmap?>(null)
+    private var showSplash by mutableStateOf(true)
     private var sessionStartMs = 0L
     private var sessionAccumMs = 0L
 
@@ -213,6 +224,12 @@ class MainActivity : ComponentActivity() {
         settings = storage.loadSettings()
         profile = storage.loadProfile()
         applyPalette(settings)
+        AppLog.info("Amethyst iniciado (${games.size} ROMs)")
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            AppLog.error("Crash [${t.name}]: ${e.message ?: e.javaClass.simpleName}")
+            prevHandler?.uncaughtException(t, e)
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -596,6 +613,55 @@ class MainActivity : ComponentActivity() {
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }
+
+                // Animated Entry Splash
+                AnimatedVisibility(
+                    visible = showSplash,
+                    exit = fadeOut(tween(350))
+                ) {
+                    val scaleAnim = remember { Animatable(0.65f) }
+                    val alphaAnim = remember { Animatable(0f) }
+                    LaunchedEffect(Unit) {
+                        alphaAnim.animateTo(1f, tween(350))
+                        scaleAnim.animateTo(1f, tween(450, easing = FastOutSlowInEasing))
+                        delay(500)
+                        showSplash = false
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF07050D))
+                            .clickable { showSplash = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = scaleAnim.value
+                                scaleY = scaleAnim.value
+                                alpha = alphaAnim.value
+                            }
+                        ) {
+                            AmethystGemIcon(Modifier.size(72.dp))
+                            Text(
+                                "AMETHYST",
+                                color = Color(0xFFD9C4FF),
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 4.sp
+                            )
+                            Text(
+                                "GAME BOY & COLOR",
+                                color = Color(0xFF7D709C),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.sp
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -709,6 +775,7 @@ class MainActivity : ComponentActivity() {
     private fun launchGame(g: GameMeta) {
         val rom = storage.loadRomBytes(g.id)
         if (rom == null) {
+            AppLog.error("ROM não encontrada: ${g.title}")
             showToast("ROM não encontrada. Adicione novamente.")
             return
         }
@@ -722,6 +789,7 @@ class MainActivity : ComponentActivity() {
         }
         rewindBuffer.clear()
         cartInfo = NativeCore.getCartInfo()
+        AppLog.info("Iniciado: ${g.title} (MBC=${cartInfo.getOrNull(0)}, CGB=${cartInfo.getOrNull(2)}, ${rom.size / 1024}KB)")
         NativeCore.startAudio(settings.lat)
         NativeCore.setAudioPaused(false)
         requestFocusIfNeeded()

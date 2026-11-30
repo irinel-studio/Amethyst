@@ -170,10 +170,13 @@ void GbCore::applySharkCheats() {
 
 void GbCore::loadRom(const uint8_t* data, size_t size, int forceModel) {
     if (!data || size < 0x150) return;
-    rom_.assign(data, data + size);
-    romMask_ = (size & (size - 1)) == 0 ? (size - 1) : 0;
+    size_t pow2 = 0x8000;
+    while (pow2 < size) pow2 <<= 1;
+    rom_.assign(pow2, 0xFF);
+    std::memcpy(rom_.data(), data, size);
+    romMask_ = pow2 - 1;
     uint8_t ty = rom_[0x147];
-    mbc_ = (ty >= 1 && ty <= 3) ? 1 : (ty >= 15 && ty <= 19) ? 3 : (ty >= 25 && ty <= 30) ? 5 : 0;
+    mbc_ = (ty >= 1 && ty <= 3) ? 1 : (ty == 5 || ty == 6) ? 2 : (ty >= 15 && ty <= 19) ? 3 : (ty >= 25 && ty <= 30) ? 5 : 0;
     cgb_ = (forceModel == 1) ? false : (forceModel == 2) ? true : ((rom_[0x143] & 0x80) != 0);
     reset();
 }
@@ -325,7 +328,9 @@ uint8_t GbCore::rb(uint16_t a) const {
             case 0xFF4D: return static_cast<uint8_t>(0x7E | (dbl_ << 7) | spd_);
             case 0xFF4F: return static_cast<uint8_t>(0xFE | vbk_);
             case 0xFF55: return hon_ ? static_cast<uint8_t>(hrem_ - 1) : 255;
+            case 0xFF68: return bcps_;
             case 0xFF69: return bcp_[bcps_ & 63];
+            case 0xFF6A: return ocps_;
             case 0xFF6B: return ocp_[ocps_ & 63];
             case 0xFF70: return static_cast<uint8_t>(0xF8 | (sb_ & 7));
             case 0xFF26: return static_cast<uint8_t>((apu_.pw << 7) | 0x70 | apu_.on[0] | (apu_.on[1] << 1) | (apu_.on[2] << 2) | (apu_.on[3] << 3));
@@ -344,6 +349,13 @@ uint8_t GbCore::rb(uint16_t a) const {
 void GbCore::wb(uint16_t a, uint8_t v) {
     if (a < 0x8000) {
         if (!mbc_) return;
+        if (mbc_ == 2) {
+            if (a < 0x4000) {
+                if (a & 0x0100) setBank((v & 15) ? (v & 15) : 1);
+                else { ren_ = (v & 15) == 10; updateEramPages(); }
+            }
+            return;
+        }
         if (a < 0x2000) { ren_ = (v & 15) == 10; updateEramPages(); return; }
         if (mbc_ == 1) {
             if (a < 0x4000) b1_ = (v & 31) ? (v & 31) : 1;
@@ -423,8 +435,8 @@ void GbCore::wb(uint16_t a, uint8_t v) {
             case 0xFF55:
                 if (hon_ && !(v & 128)) { hon_ = false; return; }
                 hrem_ = (v & 127) + 1;
-                if (v & 128) hon_ = true;
-                else { hcopy(hrem_ * 16); hrem_ = 0; }
+                if ((v & 128) && (io_[0x40] & 128)) hon_ = true;
+                else { hcopy(hrem_ * 16); hrem_ = 0; hon_ = false; }
                 return;
             case 0xFF68: bcps_ = v; return;
             case 0xFF69: {

@@ -143,17 +143,27 @@ object RomHeader {
     )
 
     fun rawHeader(d: ByteArray): String {
-        val end = if (d.size > 0x143 && (d[0x143].toInt() and 0x80) != 0) 0x143 else 0x144
+        val end = if (d.size > 0x143 && (d[0x143].toInt() and 0x80) != 0) 0x13F else 0x144
         if (d.size < end) return ""
         val sb = StringBuilder()
         for (i in 0x134 until end) {
             val c = d[i].toInt() and 0xFF
+            if (c == 0) break
             if (c in 0x20..0x7E) sb.append(c.toChar())
         }
         return sb.toString().trim()
     }
 
     fun origTitle(d: ByteArray, fileName: String): String {
+        val baseFile = fileName.replace(Regex("\\.[^.]+$"), "")
+        val cleanFile = baseFile
+            .replace(Regex("\\s*[(\\[][^)\\]]*[)\\]]"), "")
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
+            return cleanFile
+        }
         val raw = rawHeader(d)
         val up = raw.uppercase()
         HD_MAP[up]?.let { return it }
@@ -165,8 +175,41 @@ object RomHeader {
                     w.lowercase().replaceFirstChar { it.uppercase() }
                 }
         }
-        return fileName.replace(Regex("\\.[^.]+$"), "")
+        return cleanFile.ifEmpty { baseFile }
     }
+}
+
+data class LogEntry(
+    val time: String,
+    val level: String, // "INFO", "WARN", "ERROR"
+    val msg: String
+)
+
+object AppLog {
+    private val entries = mutableListOf<LogEntry>()
+    private val fmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+
+    @Synchronized
+    fun add(level: String, msg: String) {
+        if (entries.size >= 150) entries.removeAt(0)
+        entries.add(LogEntry(fmt.format(java.util.Date()), level, msg))
+    }
+
+    fun info(msg: String) = add("INFO", msg)
+    fun warn(msg: String) = add("WARN", msg)
+    fun error(msg: String) = add("ERROR", msg)
+
+    @Synchronized
+    fun all(): List<LogEntry> = entries.reversed()
+
+    @Synchronized
+    fun errorCount(): Int = entries.count { it.level == "ERROR" }
+
+    @Synchronized
+    fun clear() = entries.clear()
+
+    @Synchronized
+    fun asText(): String = entries.joinToString("\n") { "[${it.time}] [${it.level}] ${it.msg}" }
 }
 
 class AmethystStorage(private val ctx: Context) {
