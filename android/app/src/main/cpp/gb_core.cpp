@@ -1154,7 +1154,7 @@ void GbCore::runLinkFrame(
     p2.tickRtc();
     if (!p1.cheats_.empty()) p1.applySharkCheats();
     if (!p2.cheats_.empty()) p2.applySharkCheats();
-    AudioFrameParams apActive = buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
+    AudioFrameParams apActive = p1.buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
     AudioFrameParams apSilent;
     int n1 = 0, n2 = 0;
     while (n1 < 70224 || n2 < 70224) {
