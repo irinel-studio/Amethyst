@@ -503,11 +503,16 @@ fun AmethystHomeScreen(
                             } else {
                                 LazyRow(
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     items(filtered, key = { it.id }) { g ->
-                                        GameCard(g, g.id == activeGame.id, Modifier.fillMaxHeight(0.88f).aspectRatio(10f / 9f)) {
+                                        GameCard(
+                                            g,
+                                            g.id == activeGame.id,
+                                            Modifier.heightIn(min = 104.dp, max = 176.dp).fillMaxHeight(0.86f).aspectRatio(10f / 9f)
+                                        ) {
                                             if (g.id == activeGame.id) onLaunchGame(g) else onSelectGame(g)
                                         }
                                     }
