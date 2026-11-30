@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
 
     private var hubMode by mutableStateOf(true)
     private var sysFilter by mutableStateOf("*")
+    private var settingsSys by mutableStateOf("gbc")
     private var gridView by mutableStateOf(false)
     private var selectedGameId by mutableStateOf<String?>(null)
 
@@ -468,7 +469,13 @@ class MainActivity : ComponentActivity() {
                             hubMode = false
                         },
                         onToggleGrid = { gridView = !gridView },
-                        onOpenSettings = { pausedMenu = true },
+                        onOpenSettings = {
+                            if (sysFilter == "gb" || sysFilter == "gbc" || sysFilter == "gba") {
+                                settingsSys = sysFilter
+                                settings = storage.loadSettings(sysFilter)
+                            }
+                            pausedMenu = true
+                        },
                         onOpenProfile = { profileOpen = true },
                         onSelectGame = { selectedGameId = it.id },
                         onLaunchGame = { launchGame(it) },
@@ -512,6 +519,11 @@ class MainActivity : ComponentActivity() {
                         fpsText = fpsText,
                         cartInfo = cartInfo,
                         settings = settings,
+                        settingsSys = settingsSys,
+                        onSelectSettingsSys = { sys ->
+                            settingsSys = sys
+                            settings = storage.loadSettings(sys)
+                        },
                         storage = storage,
                         activeSlot = activeSlot,
                         onSelectSlot = { activeSlot = it },
@@ -779,7 +791,7 @@ class MainActivity : ComponentActivity() {
     private fun updateSettings(ns: AppSettings) {
         val audioChanged = ns.lat != settings.lat
         settings = ns
-        storage.saveSettings(ns)
+        storage.saveSettings(ns, settingsSys)
         applyPalette(ns)
         if (inGame && audioChanged) {
             NativeCore.startAudio(ns.lat)
@@ -793,19 +805,22 @@ class MainActivity : ComponentActivity() {
             showToast("ROM não encontrada. Adicione novamente.")
             return
         }
-        val forceModel = if (g.sys == "gba") 3 else settings.sysm
+        settingsSys = g.sys
+        val loadedSet = storage.loadSettings(g.sys)
+        settings = loadedSet
+        val forceModel = if (g.sys == "gba") 3 else loadedSet.sysm
         NativeCore.loadRom(rom, forceModel)
         storage.loadSram(g.sramKey)?.let { NativeCore.setSram(it) }
         storage.loadRtc(g.sramKey)?.let { NativeCore.setRtcData(it) }
         NativeCore.setCheats(g.cheats.toTypedArray())
-        applyPalette(settings)
-        if (settings.autoState) {
+        applyPalette(loadedSet)
+        if (loadedSet.autoState) {
             storage.loadState(g.sramKey, 99)?.let { NativeCore.loadState(it) }
         }
         rewindBuffer.clear()
         cartInfo = NativeCore.getCartInfo()
-        AppLog.info("Iniciado: ${g.title} (MBC=${cartInfo.getOrNull(0)}, CGB=${cartInfo.getOrNull(2)}, ${rom.size / 1024}KB)")
-        NativeCore.startAudio(settings.lat)
+        AppLog.info("Iniciado: ${g.title} (SYS=${g.sys.uppercase()}, MBC/SAV=${cartInfo.getOrNull(0)}, ${rom.size / 1024}KB)")
+        NativeCore.startAudio(loadedSet.lat)
         NativeCore.setAudioPaused(false)
         requestFocusIfNeeded()
         activeGame = g
@@ -975,9 +990,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun collectRomDocs(dir: DocumentFile, depth: Int, out: MutableList<DocumentFile>) {
+        if (depth > 3) return
+        for (child in dir.listFiles()) {
+            if (child.isDirectory) collectRomDocs(child, depth + 1, out)
+            else if (child.isFile) out.add(child)
+        }
+    }
+
     private fun importFolder(treeUri: Uri) {
         val doc = DocumentFile.fromTreeUri(this, treeUri) ?: return
-        val files = doc.listFiles().filter { it.isFile }
+        val files = mutableListOf<DocumentFile>()
+        collectRomDocs(doc, 0, files)
         importDocumentFiles(files)
     }
 
@@ -1043,9 +1067,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                    } else if (ext == "gb" || ext == "gbc" || ext == "gba") {
+                    } else if (ext == "gb" || ext == "gbc" || ext == "gba" || ext == "bin" || ext.isEmpty()) {
                         val bytes = contentResolver.openInputStream(df.uri)?.use { it.readBytes() } ?: continue
-                        addRomEntry(name, bytes)
+                        if (ext == "gb" || ext == "gbc" || ext == "gba" || RomHeader.isGbaRom(bytes, name)) {
+                            addRomEntry(name, bytes)
+                        }
                     }
                 }
                 if (added.isNotEmpty()) storage.saveGames(curList)

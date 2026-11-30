@@ -213,20 +213,26 @@ object RomHeader {
     fun origTitle(d: ByteArray, fileName: String): String {
         val baseFile = fileName.replace(Regex("\\.[^.]+$"), "")
         val cleanFile = baseFile
+            .replace(Regex("^\\d{3,4}\\s*-\\s*"), "")
             .replace(Regex("\\s*[(\\[][^)\\]]*[)\\]]"), "")
             .replace('_', ' ')
             .replace(Regex("\\s+"), " ")
             .trim()
-        if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
+        val isGba = isGbaRom(d, fileName)
+        if (!isGba && cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
             return cleanFile
         }
-        if (isGbaRom(d, fileName) && d.size >= 0xB0) {
+        if (isGba && d.size >= 0xB0) {
             val code4 = buildString {
                 for (i in 0xAC until 0xB0) {
                     val c = d[i].toInt() and 0xFF
                     if (c in 0x20..0x7E) append(c.toChar())
                 }
             }.uppercase()
+            if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
+                // If filename is just generic/upper-only like "POKEMON FIRE", prefer official GBA_CODE_MAP
+                if (cleanFile != cleanFile.uppercase()) return cleanFile
+            }
             if (code4.length >= 3) {
                 GBA_CODE_MAP[code4.substring(0, 3)]?.let { return it }
             }
@@ -245,6 +251,10 @@ object RomHeader {
                         w.lowercase().replaceFirstChar { it.uppercase() }
                     }
             }
+            if (cleanFile.isNotEmpty()) return cleanFile
+        }
+        if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
+            return cleanFile
         }
         val raw = rawHeader(d)
         val up = raw.uppercase()
@@ -542,8 +552,10 @@ class AmethystStorage(private val ctx: Context) {
         return obj
     }
 
-    fun loadSettings(): AppSettings {
-        val raw = prefs.getString("settings", null) ?: return AppSettings()
+    fun loadSettings(sys: String = ""): AppSettings {
+        val raw = (if (sys.isNotEmpty()) prefs.getString("settings_$sys", null) else null)
+            ?: prefs.getString("settings", null)
+            ?: return AppSettings()
         return try {
             val o = JSONObject(raw)
             val customPal = o.optJSONArray("customPal")?.let { a ->
@@ -606,7 +618,7 @@ class AmethystStorage(private val ctx: Context) {
         }
     }
 
-    fun saveSettings(s: AppSettings) {
+    fun saveSettings(s: AppSettings, sys: String = "") {
         val kmObj = JSONObject()
         s.keymap.forEach { (k, v) -> kmObj.put(k, v) }
         val cpArr = JSONArray()
@@ -659,7 +671,8 @@ class AmethystStorage(private val ctx: Context) {
             put("layPort", layoutToJson(s.layPort))
             put("keymap", kmObj)
         }
-        prefs.edit().putString("settings", o.toString()).apply()
+        val key = if (sys.isNotEmpty()) "settings_$sys" else "settings"
+        prefs.edit().putString(key, o.toString()).apply()
     }
 
     fun storageSummary(): Triple<Long, Long, Long> {
@@ -930,9 +943,21 @@ object MetadataScraper {
     suspend fun scrape(game: GameMeta, storage: AmethystStorage, force: Boolean): GameMeta =
         withContext(Dispatchers.IO) {
             if (game.metaOk && !force) return@withContext game
-            val clean = game.title.replace(Regex("\\s*[(\\[][^)\\]]*[)\\]]"), "").trim().ifEmpty { game.title }
+            val clean = game.title
+                .replace(Regex("^\\d{3,4}\\s*-\\s*"), "")
+                .replace(Regex("\\s*[(\\[][^)\\]]*[)\\]]"), "")
+                .trim()
+                .ifEmpty { game.title }
             val norm = Normalizer.normalize(clean, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "")
             val bases = linkedSetOf(clean, norm, if (norm.contains(" - ")) norm else norm.replaceFirst(Regex("^(\\S+)\\s+"), "$1 - "))
+            if (norm.startsWith("The ", ignoreCase = true)) {
+                val rest = norm.substring(4)
+                bases.add(rest.replaceFirst(" - ", ", The - ").let { if (it.contains(", The")) it else "$rest, The" })
+            }
+            if (norm.contains("Pokemon", ignoreCase = true) && !norm.contains("Version", ignoreCase = true)) {
+                bases.add("$norm Version")
+                bases.add(norm.replaceFirst(Regex("(?i)^Pokemon\\s+"), "Pokemon - ") + " Version")
+            }
             val pl = when (game.sys) {
                 "gba" -> "Nintendo_-_Game_Boy_Advance"
                 "gbc" -> "Nintendo_-_Game_Boy_Color"

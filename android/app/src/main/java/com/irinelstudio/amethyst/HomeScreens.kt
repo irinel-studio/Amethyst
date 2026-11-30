@@ -777,6 +777,8 @@ fun SettingsModal(
     fpsText: Int,
     cartInfo: IntArray,
     settings: AppSettings,
+    settingsSys: String = "gbc",
+    onSelectSettingsSys: (String) -> Unit = {},
     storage: AmethystStorage,
     activeSlot: Int,
     onSelectSlot: (Int) -> Unit,
@@ -885,6 +887,33 @@ fun SettingsModal(
                         .clickable { onClose() }
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 )
+            }
+
+            // Per-emulator profile selector (GB / GBC / GBA)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF13121A))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Perfil:", color = Color(0xFF8E8A9E), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                listOf("gb" to "Game Boy", "gbc" to "GB Color", "gba" to "GB Advance").forEach { (id, lbl) ->
+                    val sel = settingsSys == id
+                    val col = when (id) { "gba" -> GbaColor; "gbc" -> GbcColor; else -> GbColor }
+                    Text(
+                        lbl,
+                        color = if (sel) Color(0xFF120D1F) else Color(0xFFCFC4F0),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (sel) col else Color(0xFF1F1D2B))
+                            .clickable(enabled = !inGame) { onSelectSettingsSys(id) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
             }
 
             // Clean Tab Strip with underline indicator
@@ -1306,8 +1335,10 @@ fun SettingsModal(
                             SetPrefButton("Adicionar pasta de ROMs", "Importa .gb, .gbc e .gba (inclusive .zip)", onClick = onPickFolder)
                             SetDivider()
                             SetPrefButton("Adicionar arquivo ROM", "Selecionar arquivos individuais (.gb, .gbc, .zip)", onClick = onPickFiles)
-                            SetDivider()
-                            SetChoiceRow("Modelo de hardware", listOf("Auto", "DMG", "CGB"), settings.sysm) { onUpdateSettings(settings.copy(sysm = it)) }
+                            if (settingsSys != "gba") {
+                                SetDivider()
+                                SetChoiceRow("Modelo de hardware", listOf("Auto", "DMG", "CGB"), settings.sysm) { onUpdateSettings(settings.copy(sysm = it)) }
+                            }
                         }
 
                         SetSectionHeader("SAVES, LINK E REWIND")

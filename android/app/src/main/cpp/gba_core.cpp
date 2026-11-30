@@ -336,14 +336,13 @@ uint8_t GbaCore::r8(uint32_t addr) {
 uint16_t GbaCore::r16(uint32_t addr) {
     addr &= ~1u;
     switch (addr >> 24) {
+        case 0x00: return static_cast<uint16_t>((addr & 2u) ? 0xE129u : 0xF000u);
         case 0x02: return rd16(&ewram_[addr & 0x3FFFEu]);
         case 0x03: return rd16(&iwram_[addr & 0x7FFEu]);
         case 0x04: {
             uint32_t reg = addr & 0x3FEu;
             if (reg == 0x004) {
-                uint16_t st = rd16(&io_[0x04]) & ~3u;
-                if (vcount_ >= 160 && vcount_ < 227) st |= 1u;
-                return st;
+                return rd16(&io_[0x04]);
             }
             if (reg == 0x006) return vcount_;
             if (reg >= 0x100 && reg <= 0x10C && (reg & 2u) == 0) {
@@ -423,6 +422,8 @@ void GbaCore::w8(uint32_t addr, uint8_t val) {
                 halted_ = true;
                 return;
             }
+            if (reg == 0x200) { ie_ = (ie_ & 0xFF00u) | val; return; }
+            if (reg == 0x201) { ie_ = (ie_ & 0x00FFu) | static_cast<uint16_t>(val << 8); return; }
             if (reg == 0x202) { if_ &= ~static_cast<uint16_t>(val); return; }
             if (reg == 0x203) { if_ &= ~static_cast<uint16_t>(val << 8); return; }
             if (reg == 0x208) { ime_ = (val & 1u) != 0; return; }
@@ -510,6 +511,10 @@ void GbaCore::w16(uint32_t addr, uint16_t val) {
         case 0x03: wr16(&iwram_[addr & 0x7FFEu], val); return;
         case 0x04: {
             uint32_t reg = addr & 0x3FEu;
+            if (reg == 0x004) {
+                wr16(&io_[0x04], static_cast<uint16_t>((val & ~7u) | (rd16(&io_[0x04]) & 7u)));
+                return;
+            }
             if (reg == 0x028) { wr16(&io_[reg], val); bg2RefX_ = static_cast<int32_t>(rd32(&io_[0x28]) << 4) >> 4; return; }
             if (reg == 0x02A) { wr16(&io_[reg], val); bg2RefX_ = static_cast<int32_t>(rd32(&io_[0x28]) << 4) >> 4; return; }
             if (reg == 0x02C) { wr16(&io_[reg], val); bg2RefY_ = static_cast<int32_t>(rd32(&io_[0x2C]) << 4) >> 4; return; }
@@ -885,18 +890,26 @@ void GbaCore::execSwi(uint8_t num) {
             halted_ = true;
             return;
         case 0x04: // IntrWait
-        case 0x05: // VBlankIntrWait
-            if (num == 0x05) { r_[0] = 1; r_[1] = kIrqVBlank; }
-            if (r_[0] && (if_ & static_cast<uint16_t>(r_[1]))) {
-                if_ &= ~static_cast<uint16_t>(r_[1]);
+        case 0x05: { // VBlankIntrWait
+            uint16_t flags = (num == 0x05) ? kIrqVBlank : static_cast<uint16_t>(r_[1]);
+            bool discard = (num == 0x05) || (r_[0] != 0);
+            uint16_t biosIf = rd16(&iwram_[0x7FF8]);
+            if (discard) {
+                biosIf &= ~flags;
+                wr16(&iwram_[0x7FF8], biosIf);
+                r_[0] = 0; // Only discard on the first iteration
             }
             ime_ = true;
-            if (!(if_ & static_cast<uint16_t>(r_[1]))) {
+            if ((biosIf & flags) == 0) {
                 halted_ = true;
+                // Rewind PC to re-check BIOS_IF after any IRQ wakes CPU
+                r_[15] -= (cpsr_ & kCpsrT) ? 2u : 4u;
             } else {
-                if_ &= ~static_cast<uint16_t>(r_[1]);
+                biosIf &= ~flags;
+                wr16(&iwram_[0x7FF8], biosIf);
             }
             return;
+        }
         case 0x06: // Div
         case 0x07: { // DivArm
             int32_t n = static_cast<int32_t>(num == 0x07 ? r_[1] : r_[0]);
@@ -995,6 +1008,36 @@ void GbaCore::execSwi(uint8_t num) {
             }
             return;
         }
+        case 0x10: { // BitUnPack
+            uint32_t src = r_[0], dst = r_[1], info = r_[2];
+            uint16_t srcLen = r16(info);
+            uint8_t srcBpp = r8(info + 2);
+            uint8_t dstBpp = r8(info + 3);
+            uint32_t dataOff = r32(info + 4);
+            bool zeroFlag = (dataOff & 0x80000000u) != 0;
+            dataOff &= 0x7FFFFFFFu;
+            if (srcBpp == 0 || dstBpp == 0) return;
+            uint32_t outWord = 0;
+            int outBit = 0;
+            uint32_t srcMask = (1u << srcBpp) - 1u;
+            for (uint16_t i = 0; i < srcLen; ++i) {
+                uint8_t b = r8(src + i);
+                for (int sb = 0; sb < 8; sb += srcBpp) {
+                    uint32_t v = (b >> sb) & srcMask;
+                    if (v != 0 || zeroFlag) v += dataOff;
+                    outWord |= (v << outBit);
+                    outBit += dstBpp;
+                    if (outBit >= 32) {
+                        w32(dst, outWord);
+                        dst += 4;
+                        outWord = 0;
+                        outBit = 0;
+                    }
+                }
+            }
+            if (outBit > 0) w32(dst, outWord);
+            return;
+        }
         case 0x11: // LZ77UnCompWram
         case 0x12: { // LZ77UnCompVram
             uint32_t src = r_[0], dst = r_[1];
@@ -1087,7 +1130,8 @@ int GbaCore::stepArm() {
 
     // Branch and Exchange (BX)
     if ((instr & 0x0FFFFFF0u) == 0x012FFF10u) {
-        uint32_t target = r_[instr & 0xFu];
+        uint32_t rm = instr & 0xFu;
+        uint32_t target = (rm == 15) ? (pc + 8u) : r_[rm];
         if (target & 1u) {
             cpsr_ |= kCpsrT;
             r_[15] = target & ~1u;
@@ -1771,13 +1815,10 @@ void GbaCore::renderScanline(int y) {
 
 void GbaCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQ) {
     (void)lowAudioQ;
-    int loops = std::max(1, ffMul);
     const int sr = audio ? audio->sampleRate() : 44100;
-    const float cyclesPerSample = 16777216.0f / static_cast<float>(sr);
-
-    for (int f = 0; f < loops; ++f) {
-        bool emitFrameAudio = (audio && !mute && f == 0);
-        bool renderThis = (!skipRender && f == loops - 1);
+    const float cyclesPerSample = (16777216.0f * static_cast<float>(std::max(1, ffMul))) / static_cast<float>(sr);
+    bool emitFrameAudio = (audio && !mute);
+    bool renderThis = !skipRender;
 
         // Reload BG2/BG3 affine reference points at start of frame
         bg2RefX_ = static_cast<int32_t>(rd32(&io_[0x28]) << 4) >> 4;
@@ -1859,7 +1900,6 @@ void GbaCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol
                 }
             }
         }
-    }
 }
 
 std::vector<uint8_t> GbaCore::saveState() const {
