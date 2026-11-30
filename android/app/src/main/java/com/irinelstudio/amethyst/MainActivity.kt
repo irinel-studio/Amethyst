@@ -319,14 +319,15 @@ class MainActivity : ComponentActivity() {
                         ) {
                             val zoneW = with(density) { maxWidth.toPx() }
                             val zoneH = with(density) { maxHeight.toPx() }
+                            val screenAspect = if (activeGame?.sys == "gba") 240f / 160f else 160f / 144f
                             val screenMod = if (settings.fit == 1 && !settings.bezel) {
                                 Modifier.fillMaxSize()
                             } else {
-                                val boxAspect = if (zoneH > 0f) zoneW / zoneH else 1.111f
-                                if (boxAspect > 160f / 144f) {
-                                    Modifier.fillMaxHeight(if (isLandscape) 0.95f else 1f).aspectRatio(160f / 144f)
+                                val boxAspect = if (zoneH > 0f) zoneW / zoneH else screenAspect
+                                if (boxAspect > screenAspect) {
+                                    Modifier.fillMaxHeight(if (isLandscape) 0.95f else 1f).aspectRatio(screenAspect)
                                 } else {
-                                    Modifier.fillMaxWidth().aspectRatio(160f / 144f)
+                                    Modifier.fillMaxWidth().aspectRatio(screenAspect)
                                 }
                             }
 
@@ -436,6 +437,7 @@ class MainActivity : ComponentActivity() {
                             onQuickSave = { saveSlot(activeSlot, resumeAfter = false) },
                             onQuickLoad = { loadSlot(activeSlot, resumeAfter = false) },
                             onOpenMenu = { pauseGame() },
+                            isGba = activeGame?.sys == "gba",
                             onSaveLayout = { newLay ->
                                 updateSettings(settings.withLayout(isLandscape, newLay))
                                 editMode = false
@@ -533,7 +535,10 @@ class MainActivity : ComponentActivity() {
                             exportSavLauncher.launch(name)
                         },
                         onImportSav = { importSavLauncher.launch(arrayOf("*/*")) },
-                        onExportBackup = { exportBackupLauncher.launch("Amethyst-Backup-Completo.zip") },
+                        onExportBackup = {
+                            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+                            exportBackupLauncher.launch("Amethyst-Saves-$stamp.zip")
+                        },
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "*/*")) },
                         onToggleFastForward = { fastForward = !fastForward },
                         onToggleSlowMotion = { slowMotion = !slowMotion },
@@ -588,6 +593,7 @@ class MainActivity : ComponentActivity() {
                     ProfileModal(
                         profile = profile,
                         games = games,
+                        storage = storage,
                         onUpdateProfile = { np ->
                             profile = np
                             storage.saveProfile(np)
@@ -596,6 +602,12 @@ class MainActivity : ComponentActivity() {
                         onExportPng = { totMs, lv, rank, favG ->
                             exportTrainerCardPng(totMs, lv, rank, favG)
                         },
+                        onExportBackup = {
+                            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+                            exportBackupLauncher.launch("Amethyst-Saves-$stamp.zip")
+                        },
+                        onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "*/*")) },
+                        onToast = { msg -> showToast(msg) },
                         onClose = { profileOpen = false }
                     )
                 }
@@ -732,10 +744,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveSlot(slot: Int, resumeAfter: Boolean) {
-        val key = activeGame?.sramKey ?: return
+        val g = activeGame ?: return
+        val key = g.sramKey
         val st = NativeCore.saveState() ?: return
         val thumb = NativeCore.captureRgba()
-        storage.saveState(key, st, slot, thumb)
+        val isGba = g.sys == "gba"
+        storage.saveState(key, st, slot, thumb, if (isGba) 240 else 160, if (isGba) 160 else 144)
         showToast("Slot ${slot + 1} salvo")
         if (resumeAfter) resumeFromMenu()
     }
@@ -779,7 +793,8 @@ class MainActivity : ComponentActivity() {
             showToast("ROM não encontrada. Adicione novamente.")
             return
         }
-        NativeCore.loadRom(rom, settings.sysm)
+        val forceModel = if (g.sys == "gba") 3 else settings.sysm
+        NativeCore.loadRom(rom, forceModel)
         storage.loadSram(g.sramKey)?.let { NativeCore.setSram(it) }
         storage.loadRtc(g.sramKey)?.let { NativeCore.setRtcData(it) }
         NativeCore.setCheats(g.cheats.toTypedArray())
@@ -914,7 +929,8 @@ class MainActivity : ComponentActivity() {
         var cov = g.coverPath
         if (captureCover && delta > 2000L && cov.isEmpty()) {
             NativeCore.captureRgba()?.let { rgba ->
-                storage.saveScreenshotCover(g.id, rgba)?.let { cov = it }
+                val isGba = g.sys == "gba"
+                storage.saveScreenshotCover(g.id, rgba, if (isGba) 240 else 160, if (isGba) 160 else 144)?.let { cov = it }
             }
         }
         val updatedGame = g.copy(
@@ -930,11 +946,14 @@ class MainActivity : ComponentActivity() {
 
     private fun exportGameScreenshot() {
         val rgba = NativeCore.captureRgba() ?: return
+        val isGba = activeGame?.sys == "gba"
+        val sw = if (isGba) 240 else 160
+        val sh = if (isGba) 160 else 144
         scope.launch(Dispatchers.IO) {
             try {
-                val raw = Bitmap.createBitmap(160, 144, Bitmap.Config.ARGB_8888)
+                val raw = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
                 raw.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
-                val bmp = Bitmap.createScaledBitmap(raw, 640, 576, false)
+                val bmp = Bitmap.createScaledBitmap(raw, sw * 4, sh * 4, false)
                 raw.recycle()
                 val fileName = "Amethyst-Snap-${System.currentTimeMillis()}.png"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -976,11 +995,20 @@ class MainActivity : ComponentActivity() {
                 fun addRomEntry(fileName: String, bytes: ByteArray) {
                     if (bytes.size < 0x150) return
                     if (bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) return
-                    val isCgb = (bytes[0x143].toInt() and 0x80) != 0
-                    val sid = if (isCgb) "gbc" else "gb"
+                    val isGba = RomHeader.isGbaRom(bytes, fileName)
+                    val isCgb = !isGba && (bytes[0x143].toInt() and 0x80) != 0
+                    val sid = when {
+                        isGba -> "gba"
+                        isCgb -> "gbc"
+                        else -> "gb"
+                    }
                     val title = RomHeader.origTitle(bytes, fileName)
                     val id = "$title:${bytes.size}"
-                    val sramKey = "gb:" + RomHeader.rawHeader(bytes).ifEmpty { title }
+                    val sramKey = if (isGba) {
+                        "gba:" + RomHeader.rawGbaHeader(bytes).ifEmpty { title }
+                    } else {
+                        "gb:" + RomHeader.rawHeader(bytes).ifEmpty { title }
+                    }
                     storage.saveRomBytes(id, bytes)
                     val existing = curList.indexOfFirst { it.id == id }
                     val rec = if (existing >= 0) curList[existing] else GameMeta(
@@ -1007,7 +1035,7 @@ class MainActivity : ComponentActivity() {
                                 while (entry != null) {
                                     val eName = entry.name.substringAfterLast('/')
                                     val eExt = eName.substringAfterLast('.', "").lowercase()
-                                    if (!entry.isDirectory && (eExt == "gb" || eExt == "gbc")) {
+                                    if (!entry.isDirectory && (eExt == "gb" || eExt == "gbc" || eExt == "gba")) {
                                         addRomEntry(eName, zis.readBytes())
                                     }
                                     zis.closeEntry()
@@ -1015,7 +1043,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                    } else if (ext == "gb" || ext == "gbc") {
+                    } else if (ext == "gb" || ext == "gbc" || ext == "gba") {
                         val bytes = contentResolver.openInputStream(df.uri)?.use { it.readBytes() } ?: continue
                         addRomEntry(name, bytes)
                     }
@@ -1024,7 +1052,7 @@ class MainActivity : ComponentActivity() {
             }
 
             if (added.isEmpty()) {
-                showToast("Nenhuma ROM .gb/.gbc válida encontrada")
+                showToast("Nenhuma ROM .gb/.gbc/.gba válida encontrada")
                 return@launch
             }
             games = curList

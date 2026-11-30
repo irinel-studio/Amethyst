@@ -100,6 +100,8 @@ void GlRenderer::init() {
     glDisable(GL_STENCIL_TEST);
 
     linear_ = true;
+    fbW_ = 160;
+    fbH_ = 144;
     fx_ = -1;
     lastGhost_ = -1.0f;
     lastBright_ = -1.0f;
@@ -111,13 +113,33 @@ void GlRenderer::resize(int width, int height) {
     glViewport(0, 0, width, height);
 }
 
-void GlRenderer::render(const uint32_t* fb, bool linearFilter, int fxMask, float ghost, float bright, float contrast, float sat) {
+void GlRenderer::render(const uint32_t* fb, int fbW, int fbH, bool linearFilter, int fxMask, float ghost, float bright, float contrast, float sat) {
     if (!prog_ || !tex_[0]) return;
+    if (fb && (fbW != fbW_ || fbH != fbH_)) {
+        fbW_ = fbW;
+        fbH_ = fbH;
+        glDeleteTextures(2, tex_);
+        glGenTextures(2, tex_);
+        GLint f = linearFilter ? GL_LINEAR : GL_NEAREST;
+        for (int i = 0; i < 2; ++i) {
+            glActiveTexture(GL_TEXTURE0 + i);
+            glBindTexture(GL_TEXTURE_2D, tex_[i]);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fbW_, fbH_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glUniform2f(uR_, static_cast<float>(fbW_), static_cast<float>(fbH_));
+    }
     if (fb) {
         curTex_ ^= 1;
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tex_[curTex_]);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 160, 144, GL_RGBA, GL_UNSIGNED_BYTE, fb);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fbW_, fbH_, GL_RGBA, GL_UNSIGNED_BYTE, fb);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, tex_[curTex_ ^ 1]);
         glActiveTexture(GL_TEXTURE0);

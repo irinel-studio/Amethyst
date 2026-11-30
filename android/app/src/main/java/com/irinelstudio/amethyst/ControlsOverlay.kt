@@ -79,6 +79,7 @@ fun ControlsAndEditorOverlay(
     onQuickSave: () -> Unit,
     onQuickLoad: () -> Unit,
     onOpenMenu: () -> Unit,
+    isGba: Boolean = false,
     onSaveLayout: (Map<String, LayoutItem>) -> Unit,
     onCancelEdit: () -> Unit,
     editDraft: MutableMap<String, LayoutItem>,
@@ -302,6 +303,68 @@ fun ControlsAndEditorOverlay(
                     }
                 }
 
+                // GBA Shoulder Buttons (L / R)
+                if (isGba || editMode) {
+                    var lPressed by remember { mutableStateOf(false) }
+                    var rPressed by remember { mutableStateOf(false) }
+                    Box(
+                        modifier = edMod(
+                            "l",
+                            Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 16.dp, top = if (isLandscape) 16.dp else 56.dp)
+                        )
+                            .then(
+                                if (!editMode) {
+                                    Modifier.pointerInput("lBtn") {
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            lPressed = true
+                                            buzz()
+                                            onBtnChange(5, true)
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                if (ev.changes.none { it.pressed }) break
+                                            }
+                                            lPressed = false
+                                            onBtnChange(5, false)
+                                        }
+                                    }
+                                } else Modifier
+                            )
+                    ) {
+                        PillButton3D("L", lPressed, simpleStyle)
+                    }
+                    Box(
+                        modifier = edMod(
+                            "r",
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(end = 16.dp, top = if (isLandscape) 64.dp else 56.dp)
+                        )
+                            .then(
+                                if (!editMode) {
+                                    Modifier.pointerInput("rBtn") {
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            rPressed = true
+                                            buzz()
+                                            onBtnChange(4, true)
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                if (ev.changes.none { it.pressed }) break
+                                            }
+                                            rPressed = false
+                                            onBtnChange(4, false)
+                                        }
+                                    }
+                                } else Modifier
+                            )
+                    ) {
+                        PillButton3D("R", rPressed, simpleStyle)
+                    }
+                }
+
                 // Link Local PiP Mini Screen (movable/resizable)
                 if (linkActive && settings.linkPip) {
                     Box(
@@ -456,6 +519,8 @@ fun ControlsAndEditorOverlay(
                 "dp" to "D-Pad",
                 "a" to "Botão A",
                 "b" to "Botão B",
+                "l" to "Botão L (GBA)",
+                "r" to "Botão R (GBA)",
                 "ss" to "Select / Start",
                 "af" to "Auto-Fire A",
                 "sw" to "Trocar P1/P2",

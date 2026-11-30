@@ -96,6 +96,7 @@ private val AccPurple = Color(0xFF7A55C4)
 private val AccLight = Color(0xFFA283EE)
 private val GbColor = Color(0xFF9BBC0F)
 private val GbcColor = Color(0xFFA283EE)
+private val GbaColor = Color(0xFF63B3ED)
 
 private object CoverBmpCache {
     val lru = LruCache<String, ImageBitmap>(48)
@@ -284,10 +285,12 @@ fun AmethystHomeScreen(
                         onQuickResume = onLaunchGame
                     )
                 } else {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val isCompactHeight = maxHeight < 500.dp
+                        Column(
+                            modifier = if (isCompactHeight) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp)
+                        ) {
                         // Daijisho platform strip
                         Row(
                             modifier = Modifier
@@ -297,8 +300,12 @@ fun AmethystHomeScreen(
                         ) {
                             val gbCount = games.count { it.sys == "gb" }
                             val gbcCount = games.count { it.sys == "gbc" }
+                            val gbaCount = games.count { it.sys == "gba" }
                             ChipBtn("‹ Consoles", null, false, Color.White, onOpenHub)
                             ChipBtn("Todos", games.size, sysFilter == "*", Color.White) { onSelectConsole("*") }
+                            if (gbaCount > 0 || sysFilter == "gba") {
+                                ChipBtn("Game Boy Advance", gbaCount, sysFilter == "gba", GbaColor) { onSelectConsole("gba") }
+                            }
                             if (gbcCount > 0 || sysFilter == "gbc") {
                                 ChipBtn("Game Boy Color", gbcCount, sysFilter == "gbc", GbcColor) { onSelectConsole("gbc") }
                             }
@@ -402,7 +409,11 @@ fun AmethystHomeScreen(
                             }
                         } else {
                             // Hero details
-                            val sysCol = if (activeGame.sys == "gbc") GbcColor else GbColor
+                            val sysCol = when (activeGame.sys) {
+                                "gba" -> GbaColor
+                                "gbc" -> GbcColor
+                                else -> GbColor
+                            }
                             val heroBmp = rememberDiskBitmap(activeGame.coverPath)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -415,7 +426,11 @@ fun AmethystHomeScreen(
                                 ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
-                                            if (activeGame.sys == "gbc") "GAME BOY COLOR" else "GAME BOY",
+                                            when (activeGame.sys) {
+                                                "gba" -> "GAME BOY ADVANCE"
+                                                "gbc" -> "GAME BOY COLOR"
+                                                else -> "GAME BOY"
+                                            },
                                             color = Color(0xFF120D1F),
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.ExtraBold,
@@ -499,14 +514,14 @@ fun AmethystHomeScreen(
 
                                 Box(
                                     modifier = Modifier
-                                        .size(96.dp)
+                                        .size(110.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0x14FFFFFF))
+                                        .background(Color(0xFF19122B))
                                         .border(2.dp, sysCol, RoundedCornerShape(14.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (heroBmp != null) {
-                                        Image(heroBmp, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                        Image(heroBmp, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                                     } else {
                                         Text(activeGame.sys.uppercase(), color = Color(0x77FFFFFF), fontWeight = FontWeight.Bold)
                                     }
@@ -516,20 +531,20 @@ fun AmethystHomeScreen(
                             // Games Carousel / Grid
                             if (gridView) {
                                 LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(112.dp),
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    columns = GridCells.Adaptive(124.dp),
+                                    modifier = if (isCompactHeight) Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 360.dp) else Modifier.weight(1f).fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     items(filtered, key = { it.id }) { g ->
-                                        GameCard(g, g.id == activeGame.id, Modifier.fillMaxWidth().aspectRatio(10f / 9f)) {
+                                        GameCard(g, g.id == activeGame.id, Modifier.fillMaxWidth().aspectRatio(1f)) {
                                             if (g.id == activeGame.id) onLaunchGame(g) else onSelectGame(g)
                                         }
                                     }
                                 }
                             } else {
                                 LazyRow(
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    modifier = if (isCompactHeight) Modifier.fillMaxWidth().height(164.dp) else Modifier.weight(1f).fillMaxWidth(),
                                     contentPadding = PaddingValues(horizontal = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -538,7 +553,8 @@ fun AmethystHomeScreen(
                                         GameCard(
                                             g,
                                             g.id == activeGame.id,
-                                            Modifier.heightIn(min = 104.dp, max = 176.dp).fillMaxHeight(0.86f).aspectRatio(10f / 9f)
+                                            if (isCompactHeight) Modifier.fillMaxHeight().aspectRatio(1f)
+                                            else Modifier.fillMaxHeight(0.94f).heightIn(min = 132.dp, max = 240.dp).aspectRatio(1f)
                                         ) {
                                             if (g.id == activeGame.id) onLaunchGame(g) else onSelectGame(g)
                                         }
@@ -546,6 +562,7 @@ fun AmethystHomeScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -560,10 +577,13 @@ private fun ConsoleHubView(
     onSelectConsole: (String) -> Unit,
     onQuickResume: (GameMeta) -> Unit
 ) {
+    val gbaGames = remember(games) { games.filter { it.sys == "gba" } }
     val gbcGames = remember(games) { games.filter { it.sys == "gbc" } }
     val gbGames = remember(games) { games.filter { it.sys == "gb" } }
+    val gbaCount = gbaGames.size
     val gbcCount = gbcGames.size
     val gbCount = gbGames.size
+    val gbaMs = remember(gbaGames) { gbaGames.sumOf { it.playedMs } }
     val gbcMs = remember(gbcGames) { gbcGames.sumOf { it.playedMs } }
     val gbMs = remember(gbGames) { gbGames.sumOf { it.playedMs } }
     val lastGame = remember(games) { games.maxByOrNull { it.date } }
@@ -617,6 +637,7 @@ private fun ConsoleHubView(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    ConsoleCard("gba", "GBA", "Game Boy Advance", gbaCount, gbaMs, GbaColor, -dy, fillWidth = true) { onSelectConsole("gba") }
                     ConsoleCard("gbc", "GBC", "Game Boy Color", gbcCount, gbcMs, GbcColor, dy, fillWidth = true) { onSelectConsole("gbc") }
                     ConsoleCard("gb", "GB", "Game Boy", gbCount, gbMs, GbColor, -dy, fillWidth = true) { onSelectConsole("gb") }
                 }
@@ -626,6 +647,7 @@ private fun ConsoleHubView(
                     horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    ConsoleCard("gba", "GBA", "Game Boy Advance", gbaCount, gbaMs, GbaColor, -dy, fillWidth = false) { onSelectConsole("gba") }
                     ConsoleCard("gbc", "GBC", "Game Boy Color", gbcCount, gbcMs, GbcColor, dy, fillWidth = false) { onSelectConsole("gbc") }
                     ConsoleCard("gb", "GB", "Game Boy", gbCount, gbMs, GbColor, -dy, fillWidth = false) { onSelectConsole("gb") }
                 }
@@ -710,11 +732,11 @@ private fun GameCard(game: GameMeta, selected: Boolean, modifier: Modifier, onCl
                 color = if (selected) Color.White else Color(0x28FFFFFF),
                 shape = RoundedCornerShape(14.dp)
             )
-            .background(Color(0xFF241B3D))
+            .background(Color(0xFF19122B))
             .clickable { onClick() }
     ) {
         if (bmp != null) {
-            Image(bmp, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Image(bmp, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         } else {
             Box(
                 modifier = Modifier
@@ -958,6 +980,12 @@ fun SettingsModal(
                                     onLoadState(activeSlot)
                                 }
                             }
+                            SetDivider()
+                            SetPrefButton(
+                                "Backup seguro de todos os saves (.zip)",
+                                "Exporta todos os .sav, .rtc, states e perfil com SHA-256",
+                                onClick = onExportBackup
+                            )
                         }
 
                         SetSectionHeader("AÇÕES RÁPIDAS")
@@ -1275,7 +1303,7 @@ fun SettingsModal(
                     "Sistema" -> {
                         SetSectionHeader("BIBLIOTECA E ROMS")
                         SetSectionCard {
-                            SetPrefButton("Adicionar pasta de ROMs", "Importa .gb, .gbc e .zip da pasta escolhida", onClick = onPickFolder)
+                            SetPrefButton("Adicionar pasta de ROMs", "Importa .gb, .gbc e .gba (inclusive .zip)", onClick = onPickFolder)
                             SetDivider()
                             SetPrefButton("Adicionar arquivo ROM", "Selecionar arquivos individuais (.gb, .gbc, .zip)", onClick = onPickFiles)
                             SetDivider()
@@ -1320,9 +1348,9 @@ fun SettingsModal(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             )
                             SetDivider()
-                            SetPrefButton("Exportar backup completo (.zip)", "Inclui todos os saves (.sav/.rtc), perfil, foto e configs", onClick = onExportBackup)
+                            SetPrefButton("Exportar backup completo (.zip)", "Inclui todos os saves (.sav/.rtc), states, perfil e SHA-256", onClick = onExportBackup)
                             SetDivider()
-                            SetPrefButton("Importar backup completo (.zip)", "Restaura todos os saves e configurações de um .zip", onClick = onImportBackup)
+                            SetPrefButton("Importar backup completo (.zip)", "Verifica SHA-256 e cria cópia de segurança antes de restaurar", onClick = onImportBackup)
                             SetDivider()
                             SetPrefButton("Limpar cache de capas", "Remove apenas miniaturas sem apagar seus saves (.sav)", onClick = {
                                 storage.clearCoverCache()
@@ -1389,9 +1417,13 @@ fun SettingsModal(
 fun ProfileModal(
     profile: ProfileData,
     games: List<GameMeta>,
+    storage: AmethystStorage,
     onUpdateProfile: (ProfileData) -> Unit,
     onPickPhoto: () -> Unit,
     onExportPng: (Long, Int, String, GameMeta?) -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onToast: (String) -> Unit,
     onClose: () -> Unit
 ) {
     val totMs = remember(games) { games.sumOf { it.playedMs } }
@@ -1587,7 +1619,7 @@ fun ProfileModal(
                     Text(favG?.title ?: "Jogue uma ROM para definir", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (favG != null) {
                         Text(
-                            "${if (favG.sys == "gbc") "Game Boy Color" else "Game Boy"} · ${formatPlaytime(favG.playedMs)}",
+                            "${when (favG.sys) { "gba" -> "Game Boy Advance"; "gbc" -> "Game Boy Color"; else -> "Game Boy" }} · ${formatPlaytime(favG.playedMs)}",
                             color = Color(0xFFA597CC),
                             fontSize = 11.sp
                         )
@@ -1667,6 +1699,57 @@ fun ProfileModal(
                                         .background(Brush.horizontalGradient(listOf(Color(0xFF4FF08A), AccLight)))
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // Cofre de Saves (Backup Seguro)
+            var vaultRefresh by remember { mutableIntStateOf(0) }
+            val (savCnt, staCnt, lastBakMs) = remember(vaultRefresh, games.size) { storage.backupStats() }
+            val localSnaps = remember(vaultRefresh) { storage.listLocalSnapshots() }
+            val lastBakStr = remember(lastBakMs) {
+                if (lastBakMs <= 0L) "Nenhum backup externo ainda"
+                else java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(java.util.Date(lastBakMs))
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF100C1C))
+                    .border(1.dp, Color(0xFF332854), RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("COFRE DE SAVES (SHA-256)", color = Color(0xFF4FF08A), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            "$savCnt saves (.sav) · $staCnt states · Último: $lastBakStr",
+                            color = Color(0xFFA597CC),
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SetActionBtn("Exportar Tudo (.zip)", Modifier.weight(1f)) { onExportBackup() }
+                    SetActionBtn("Restaurar (.zip)", Modifier.weight(1f)) { onImportBackup() }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SetActionBtn("Criar Cópia Local", Modifier.weight(1f)) {
+                        val f = storage.createLocalSafetySnapshot("cofre")
+                        vaultRefresh++
+                        onToast(if (f != null) "Cópia segura criada no Cofre!" else "Erro ao criar cópia local")
+                    }
+                    if (localSnaps.isNotEmpty()) {
+                        SetActionBtn("Restaurar Última Cópia", Modifier.weight(1f)) {
+                            val ok = storage.restoreLocalSnapshot(localSnaps.first())
+                            vaultRefresh++
+                            onToast(if (ok) "Última cópia local restaurada!" else "Falha ao restaurar cópia")
                         }
                     }
                 }

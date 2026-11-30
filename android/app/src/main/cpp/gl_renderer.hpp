@@ -6,13 +6,15 @@ class GlRenderer {
 public:
     void init();
     void resize(int width, int height);
-    void render(const uint32_t* fb, bool linearFilter, int fxMask, float ghost, float bright, float contrast, float sat);
+    void render(const uint32_t* fb, int fbW, int fbH, bool linearFilter, int fxMask, float ghost, float bright, float contrast, float sat);
     void destroy();
 
 private:
     GLuint prog_ = 0;
     GLuint tex_[2]{0, 0};
     int curTex_ = 0;
+    int fbW_ = 160;
+    int fbH_ = 144;
     GLuint vao_ = 0;
     GLint uK_ = -1;
     GLint uR_ = -1;

@@ -15,7 +15,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.text.Normalizer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -142,6 +146,26 @@ object RomHeader {
         "TETRIS DX" to "Tetris DX"
     )
 
+    fun isGbaRom(d: ByteArray, fileName: String = ""): Boolean {
+        if (fileName.lowercase().endsWith(".gba")) return true
+        return d.size >= 0xC0 && d[0xB2] == 0x96.toByte() && (d[3] == 0xEA.toByte() || d.size > 0x400000)
+    }
+
+    fun rawGbaHeader(d: ByteArray): String {
+        if (d.size < 0xB0) return ""
+        val sb = StringBuilder()
+        for (i in 0xA0 until 0xAC) {
+            val c = d[i].toInt() and 0xFF
+            if (c == 0) break
+            if (c in 0x20..0x7E) sb.append(c.toChar())
+        }
+        for (i in 0xAC until 0xB0) {
+            val c = d[i].toInt() and 0xFF
+            if (c in 0x20..0x7E) sb.append(c.toChar())
+        }
+        return sb.toString().trim()
+    }
+
     fun rawHeader(d: ByteArray): String {
         val end = if (d.size > 0x143 && (d[0x143].toInt() and 0x80) != 0) 0x13F else 0x144
         if (d.size < end) return ""
@@ -154,6 +178,38 @@ object RomHeader {
         return sb.toString().trim()
     }
 
+    private val GBA_CODE_MAP = mapOf(
+        "BPR" to "Pokemon - FireRed Version",
+        "BPG" to "Pokemon - LeafGreen Version",
+        "BPE" to "Pokemon - Emerald Version",
+        "AXV" to "Pokemon - Ruby Version",
+        "AXP" to "Pokemon - Sapphire Version",
+        "BKA" to "Pokemon Mystery Dungeon - Red Rescue Team",
+        "AMK" to "Mario Kart - Super Circuit",
+        "BZM" to "Legend of Zelda, The - The Minish Cap",
+        "AZL" to "Legend of Zelda, The - A Link to the Past & Four Swords",
+        "AMZ" to "Metroid - Zero Mission",
+        "AMT" to "Metroid Fusion",
+        "A2D" to "Super Mario Advance 2 - Super Mario World",
+        "A3A" to "Super Mario Advance 3 - Yoshi's Island",
+        "AX4" to "Super Mario Advance 4 - Super Mario Bros. 3",
+        "A88" to "Mario & Luigi - Superstar Saga",
+        "B7K" to "Kirby & The Amazing Mirror",
+        "A7K" to "Kirby - Nightmare in Dream Land",
+        "AE7" to "Fire Emblem",
+        "BE8" to "Fire Emblem - The Sacred Stones",
+        "AGS" to "Golden Sun",
+        "AGF" to "Golden Sun - The Lost Age",
+        "AWR" to "Advance Wars",
+        "AW2" to "Advance Wars 2 - Black Hole Rising",
+        "AAM" to "Castlevania - Aria of Sorrow",
+        "ACV" to "Castlevania - Circle of the Moon",
+        "ACH" to "Castlevania - Harmony of Dissonance",
+        "ASN" to "Sonic Advance",
+        "A2N" to "Sonic Advance 2",
+        "B3N" to "Sonic Advance 3"
+    )
+
     fun origTitle(d: ByteArray, fileName: String): String {
         val baseFile = fileName.replace(Regex("\\.[^.]+$"), "")
         val cleanFile = baseFile
@@ -163,6 +219,32 @@ object RomHeader {
             .trim()
         if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
             return cleanFile
+        }
+        if (isGbaRom(d, fileName) && d.size >= 0xB0) {
+            val code4 = buildString {
+                for (i in 0xAC until 0xB0) {
+                    val c = d[i].toInt() and 0xFF
+                    if (c in 0x20..0x7E) append(c.toChar())
+                }
+            }.uppercase()
+            if (code4.length >= 3) {
+                GBA_CODE_MAP[code4.substring(0, 3)]?.let { return it }
+            }
+            val raw12 = buildString {
+                for (i in 0xA0 until 0xAC) {
+                    val c = d[i].toInt() and 0xFF
+                    if (c == 0) break
+                    if (c in 0x20..0x7E) append(c.toChar())
+                }
+            }.trim()
+            if (Regex("[A-Za-z]{2}").containsMatchIn(raw12)) {
+                return raw12.replace('_', ' ')
+                    .split(Regex("\\s+"))
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" ") { w ->
+                        w.lowercase().replaceFirstChar { it.uppercase() }
+                    }
+            }
         }
         val raw = rawHeader(d)
         val up = raw.uppercase()
@@ -218,7 +300,44 @@ class AmethystStorage(private val ctx: Context) {
     private val sramDir = File(ctx.filesDir, "sram").apply { mkdirs() }
     private val stateDir = File(ctx.filesDir, "states").apply { mkdirs() }
     val coverDir = File(ctx.filesDir, "covers").apply { mkdirs() }
+    private val backupDir = File(ctx.filesDir, "backups").apply { mkdirs() }
     private val metaFile = File(ctx.filesDir, "library.json")
+
+    private fun atomicWriteBytes(target: File, data: ByteArray, keepBak: Boolean = true) {
+        val parent = target.parentFile ?: return
+        if (!parent.exists()) parent.mkdirs()
+        val tmp = File(parent, target.name + ".tmp")
+        FileOutputStream(tmp).use { fos ->
+            fos.write(data)
+            fos.flush()
+            try { fos.fd.sync() } catch (_: Exception) {}
+        }
+        if (keepBak && target.exists() && target.length() > 0L) {
+            val bak = File(parent, target.name + ".bak")
+            try {
+                target.copyTo(bak, overwrite = true)
+            } catch (_: Exception) {}
+        }
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    private fun readBytesSafe(target: File): ByteArray? {
+        if (target.exists() && target.length() > 0L) {
+            try { return target.readBytes() } catch (_: Exception) {}
+        }
+        val bak = File(target.parentFile, target.name + ".bak")
+        return if (bak.exists() && bak.length() > 0L) {
+            try { bak.readBytes() } catch (_: Exception) { null }
+        } else null
+    }
+
+    private fun sha256Hex(data: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(data)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 
     private fun safeKey(id: String): String =
         id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -296,14 +415,13 @@ class AmethystStorage(private val ctx: Context) {
     }
 
     fun saveSram(sramKey: String, data: ByteArray) {
-        if (sramKey.isEmpty()) return
-        File(sramDir, safeKey(sramKey) + ".sav").writeBytes(data)
+        if (sramKey.isEmpty() || data.isEmpty()) return
+        atomicWriteBytes(File(sramDir, safeKey(sramKey) + ".sav"), data)
     }
 
     fun loadSram(sramKey: String): ByteArray? {
         if (sramKey.isEmpty()) return null
-        val f = File(sramDir, safeKey(sramKey) + ".sav")
-        return if (f.exists()) f.readBytes() else null
+        return readBytesSafe(File(sramDir, safeKey(sramKey) + ".sav"))
     }
 
     fun hasSram(sramKey: String): Boolean =
@@ -315,40 +433,39 @@ class AmethystStorage(private val ctx: Context) {
     fun deleteSram(sramKey: String) {
         if (sramKey.isEmpty()) return
         File(sramDir, safeKey(sramKey) + ".sav").delete()
+        File(sramDir, safeKey(sramKey) + ".sav.bak").delete()
         File(sramDir, safeKey(sramKey) + ".rtc").delete()
+        File(sramDir, safeKey(sramKey) + ".rtc.bak").delete()
     }
 
     fun saveSram2(sramKey: String, data: ByteArray) {
-        if (sramKey.isEmpty()) return
-        File(sramDir, safeKey(sramKey) + ".sav2").writeBytes(data)
+        if (sramKey.isEmpty() || data.isEmpty()) return
+        atomicWriteBytes(File(sramDir, safeKey(sramKey) + ".sav2"), data)
     }
 
     fun loadSram2(sramKey: String): ByteArray? {
         if (sramKey.isEmpty()) return null
-        val f = File(sramDir, safeKey(sramKey) + ".sav2")
-        return if (f.exists()) f.readBytes() else null
+        return readBytesSafe(File(sramDir, safeKey(sramKey) + ".sav2"))
     }
 
     fun saveRtc2(sramKey: String, data: ByteArray) {
-        if (sramKey.isEmpty()) return
-        File(sramDir, safeKey(sramKey) + ".rtc2").writeBytes(data)
+        if (sramKey.isEmpty() || data.isEmpty()) return
+        atomicWriteBytes(File(sramDir, safeKey(sramKey) + ".rtc2"), data)
     }
 
     fun loadRtc2(sramKey: String): ByteArray? {
         if (sramKey.isEmpty()) return null
-        val f = File(sramDir, safeKey(sramKey) + ".rtc2")
-        return if (f.exists()) f.readBytes() else null
+        return readBytesSafe(File(sramDir, safeKey(sramKey) + ".rtc2"))
     }
 
     fun saveRtc(sramKey: String, data: ByteArray) {
-        if (sramKey.isEmpty()) return
-        File(sramDir, safeKey(sramKey) + ".rtc").writeBytes(data)
+        if (sramKey.isEmpty() || data.isEmpty()) return
+        atomicWriteBytes(File(sramDir, safeKey(sramKey) + ".rtc"), data)
     }
 
     fun loadRtc(sramKey: String): ByteArray? {
         if (sramKey.isEmpty()) return null
-        val f = File(sramDir, safeKey(sramKey) + ".rtc")
-        return if (f.exists()) f.readBytes() else null
+        return readBytesSafe(File(sramDir, safeKey(sramKey) + ".rtc"))
     }
 
     private fun stateFile(sramKey: String, slot: Int): File =
@@ -361,12 +478,12 @@ class AmethystStorage(private val ctx: Context) {
     fun hasState(sramKey: String, slot: Int = 0): Boolean =
         sramKey.isNotEmpty() && stateFile(sramKey, slot).exists()
 
-    fun saveState(sramKey: String, data: ByteArray, slot: Int = 0, rgbaThumb: ByteArray? = null) {
-        if (sramKey.isEmpty()) return
-        stateFile(sramKey, slot).writeBytes(data)
-        if (rgbaThumb != null) {
+    fun saveState(sramKey: String, data: ByteArray, slot: Int = 0, rgbaThumb: ByteArray? = null, thumbW: Int = 160, thumbH: Int = 144) {
+        if (sramKey.isEmpty() || data.isEmpty()) return
+        atomicWriteBytes(stateFile(sramKey, slot), data)
+        if (rgbaThumb != null && rgbaThumb.size >= thumbW * thumbH * 4) {
             try {
-                val bmp = Bitmap.createBitmap(160, 144, Bitmap.Config.ARGB_8888)
+                val bmp = Bitmap.createBitmap(thumbW, thumbH, Bitmap.Config.ARGB_8888)
                 bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgbaThumb))
                 FileOutputStream(stateThumbFile(sramKey, slot)).use { bmp.compress(Bitmap.CompressFormat.PNG, 85, it) }
                 bmp.recycle()
@@ -377,17 +494,17 @@ class AmethystStorage(private val ctx: Context) {
 
     fun loadState(sramKey: String, slot: Int = 0): ByteArray? {
         if (sramKey.isEmpty()) return null
-        val f = stateFile(sramKey, slot)
-        return if (f.exists()) f.readBytes() else null
+        return readBytesSafe(stateFile(sramKey, slot))
     }
 
     fun clearAllStates() {
         stateDir.listFiles()?.forEach { it.delete() }
     }
 
-    fun saveScreenshotCover(id: String, rgba: ByteArray): String? {
+    fun saveScreenshotCover(id: String, rgba: ByteArray, w: Int = 160, h: Int = 144): String? {
+        if (rgba.size < w * h * 4) return null
         return try {
-            val bmp = Bitmap.createBitmap(160, 144, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
             val out = File(coverDir, safeKey(id) + "_snap.png")
             FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
@@ -559,57 +676,155 @@ class AmethystStorage(private val ctx: Context) {
         }
     }
 
-    fun exportFullBackupZip(outStream: OutputStream) {
+    fun backupStats(): Triple<Int, Int, Long> {
+        val savCnt = sramDir.listFiles()?.count { it.isFile && (it.name.endsWith(".sav") || it.name.endsWith(".sav2")) } ?: 0
+        val staCnt = stateDir.listFiles()?.count { it.isFile && it.name.endsWith(".sta") } ?: 0
+        val lastAt = prefs.getLong("last_backup_at", 0L)
+        return Triple(savCnt, staCnt, lastAt)
+    }
+
+    fun listLocalSnapshots(): List<File> =
+        backupDir.listFiles()?.filter { it.isFile && it.name.endsWith(".zip") }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+
+    fun createLocalSafetySnapshot(tag: String = "cofre"): File? {
+        return try {
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val out = File(backupDir, "amethyst-${tag}-$stamp.zip")
+            val tmp = File(backupDir, out.name + ".tmp")
+            FileOutputStream(tmp).use { exportFullBackupZip(it, updateTimestamp = (tag == "cofre")) }
+            if (!tmp.renameTo(out)) {
+                tmp.copyTo(out, overwrite = true)
+                tmp.delete()
+            }
+            val all = listLocalSnapshots()
+            if (all.size > 4) {
+                all.drop(4).forEach { it.delete() }
+            }
+            out
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun restoreLocalSnapshot(file: File): Boolean {
+        if (!file.exists()) return false
+        return try {
+            file.inputStream().use { importFullBackupZip(it) }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun exportFullBackupZip(outStream: OutputStream, updateTimestamp: Boolean = true) {
+        val hashes = JSONObject()
         ZipOutputStream(outStream).use { zos ->
+            val bj = exportFullBackupJson().toByteArray(Charsets.UTF_8)
+            hashes.put("backup.json", sha256Hex(bj))
             zos.putNextEntry(ZipEntry("backup.json"))
-            zos.write(exportFullBackupJson().toByteArray(Charsets.UTF_8))
+            zos.write(bj)
             zos.closeEntry()
 
             sramDir.listFiles()?.forEach { f ->
-                if (f.isFile) {
-                    zos.putNextEntry(ZipEntry("sram/${f.name}"))
-                    zos.write(f.readBytes())
+                if (f.isFile && !f.name.endsWith(".tmp") && !f.name.endsWith(".bak")) {
+                    val bytes = f.readBytes()
+                    val entryName = "sram/${f.name}"
+                    hashes.put(entryName, sha256Hex(bytes))
+                    zos.putNextEntry(ZipEntry(entryName))
+                    zos.write(bytes)
+                    zos.closeEntry()
+                }
+            }
+
+            stateDir.listFiles()?.forEach { f ->
+                if (f.isFile && !f.name.endsWith(".tmp") && !f.name.endsWith(".bak")) {
+                    val bytes = f.readBytes()
+                    val entryName = "states/${f.name}"
+                    hashes.put(entryName, sha256Hex(bytes))
+                    zos.putNextEntry(ZipEntry(entryName))
+                    zos.write(bytes)
                     zos.closeEntry()
                 }
             }
 
             val avatar = File(coverDir, "avatar_profile.png")
             if (avatar.exists()) {
+                val bytes = avatar.readBytes()
+                hashes.put("avatar_profile.png", sha256Hex(bytes))
                 zos.putNextEntry(ZipEntry("avatar_profile.png"))
-                zos.write(avatar.readBytes())
+                zos.write(bytes)
                 zos.closeEntry()
             }
+
+            val manifest = JSONObject().apply {
+                put("version", 2)
+                put("createdAt", System.currentTimeMillis())
+                put("fileCount", hashes.length())
+                put("sha256", hashes)
+            }.toString(2).toByteArray(Charsets.UTF_8)
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write(manifest)
+            zos.closeEntry()
+        }
+        if (updateTimestamp) {
+            prefs.edit().putLong("last_backup_at", System.currentTimeMillis()).apply()
         }
     }
 
     fun importFullBackupZip(inStream: InputStream): Boolean {
         return try {
-            var ok = false
+            val entries = linkedMapOf<String, ByteArray>()
             ZipInputStream(inStream).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
-                    val name = entry.name
                     if (!entry.isDirectory) {
-                        when {
-                            name == "backup.json" -> {
-                                val raw = zis.readBytes().toString(Charsets.UTF_8)
-                                ok = importFullBackupJson(raw) || ok
-                            }
-                            name.startsWith("sram/") -> {
-                                val safeName = File(name).name
-                                if (safeName.isNotEmpty()) {
-                                    File(sramDir, safeName).writeBytes(zis.readBytes())
-                                    ok = true
-                                }
-                            }
-                            name == "avatar_profile.png" -> {
-                                File(coverDir, "avatar_profile.png").writeBytes(zis.readBytes())
-                                ok = true
-                            }
-                        }
+                        entries[entry.name] = zis.readBytes()
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
+                }
+            }
+            if (entries.isEmpty()) return false
+
+            // Verify SHA-256 checksums if manifest.json is present
+            entries["manifest.json"]?.let { mBytes ->
+                val manifest = JSONObject(mBytes.toString(Charsets.UTF_8))
+                val shaObj = manifest.optJSONObject("sha256") ?: return false
+                for (k in shaObj.keys()) {
+                    val data = entries[k] ?: return false
+                    if (!sha256Hex(data).equals(shaObj.optString(k), ignoreCase = true)) {
+                        return false
+                    }
+                }
+            }
+
+            // Create safety snapshot before overwriting existing saves
+            createLocalSafetySnapshot("pre-import")
+
+            var ok = false
+            for ((name, bytes) in entries) {
+                when {
+                    name == "backup.json" -> {
+                        ok = importFullBackupJson(bytes.toString(Charsets.UTF_8)) || ok
+                    }
+                    name.startsWith("sram/") -> {
+                        val safeName = File(name).name
+                        if (safeName.isNotEmpty() && !safeName.endsWith(".tmp")) {
+                            atomicWriteBytes(File(sramDir, safeName), bytes)
+                            ok = true
+                        }
+                    }
+                    name.startsWith("states/") -> {
+                        val safeName = File(name).name
+                        if (safeName.isNotEmpty() && !safeName.endsWith(".tmp")) {
+                            atomicWriteBytes(File(stateDir, safeName), bytes)
+                            ok = true
+                        }
+                    }
+                    name == "avatar_profile.png" -> {
+                        atomicWriteBytes(File(coverDir, "avatar_profile.png"), bytes, keepBak = false)
+                        ok = true
+                    }
                 }
             }
             ok
@@ -718,8 +933,24 @@ object MetadataScraper {
             val clean = game.title.replace(Regex("\\s*[(\\[][^)\\]]*[)\\]]"), "").trim().ifEmpty { game.title }
             val norm = Normalizer.normalize(clean, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "")
             val bases = linkedSetOf(clean, norm, if (norm.contains(" - ")) norm else norm.replaceFirst(Regex("^(\\S+)\\s+"), "$1 - "))
-            val pl = if (game.sys == "gbc") "Nintendo_-_Game_Boy_Color" else "Nintendo_-_Game_Boy"
-            val regs = listOf(" (USA, Europe) (SGB Enhanced)", " (USA, Europe)", " (USA)", " (World)", " (Europe)")
+            val pl = when (game.sys) {
+                "gba" -> "Nintendo_-_Game_Boy_Advance"
+                "gbc" -> "Nintendo_-_Game_Boy_Color"
+                else -> "Nintendo_-_Game_Boy"
+            }
+            val regs = if (game.sys == "gba") {
+                listOf(
+                    " (USA, Europe)",
+                    " (USA)",
+                    " (USA, Australia)",
+                    " (Europe) (En,Fr,De,Es,It)",
+                    " (Europe)",
+                    " (World)",
+                    " (USA) (Rev 1)"
+                )
+            } else {
+                listOf(" (USA, Europe) (SGB Enhanced)", " (USA, Europe)", " (USA)", " (World)", " (Europe)")
+            }
             val cands = mutableListOf<String>()
             if (game.title.contains("(")) cands.add(game.title)
             for (b in bases) for (rg in regs) cands.add(b + rg)
@@ -743,9 +974,14 @@ object MetadataScraper {
             val wClean = clean.replace(Regex("\\b(version|edition)\\b", RegexOption.IGNORE_CASE), "").replace(Regex("\\s+"), " ").trim().ifEmpty { clean }
             val skipW = Regex("^(game boy|game boy color|game boy advance|nintendo|super nintendo|pokémon \\(série|pokémon \\(video game series\\))$|\\((character|personagem|anime|manga|mangá|tv|film)\\)", RegexOption.IGNORE_CASE)
 
+            val wikiSys = when (game.sys) {
+                "gba" -> "Game Boy Advance"
+                "gbc" -> "Game Boy Color"
+                else -> "Game Boy"
+            }
             for (lang in listOf("en", "pt")) {
                 try {
-                    val srRaw = httpGet("https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=${enc("$wClean Game Boy")}&srlimit=5&format=json") ?: continue
+                    val srRaw = httpGet("https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=${enc("$wClean $wikiSys")}&srlimit=5&format=json") ?: continue
                     val hitsArr = JSONObject(String(srRaw)).optJSONObject("query")?.optJSONArray("search") ?: continue
                     var pickedTitle: String? = null
                     val firstWord = wClean.lowercase().split(" ").firstOrNull() ?: ""
