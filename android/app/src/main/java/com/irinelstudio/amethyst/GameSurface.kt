@@ -97,9 +97,9 @@ class AmethystRenderer(
                 accMs -= ft
                 n++
                 if (!willSkip) fpsCount++
-                if (s.rewindOn && (++frameCount % 30 == 0)) {
+                if (s.rewindOn && !ff && (++frameCount % 45 == 0)) {
                     NativeCore.saveState()?.let { rewindBuffer.push(it) }
-                } else if (!s.rewindOn) {
+                } else if (!s.rewindOn || ff) {
                     frameCount++
                 }
                 if (s.asv == 1 && (frameCount % 900 == 0)) {

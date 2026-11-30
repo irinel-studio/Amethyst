@@ -21,6 +21,20 @@ constexpr uint32_t kPalettes[4][4] = {
     {0xFFFFFFFF, 0xFFAAAAAA, 0xFF555555, 0xFF000000}
 };
 
+struct ExpandLut {
+    uint16_t t[256]{};
+    constexpr ExpandLut() {
+        for (int v = 0; v < 256; ++v) {
+            uint16_t out = 0;
+            for (int b = 0; b < 8; ++b) {
+                if ((v >> b) & 1) out |= static_cast<uint16_t>(1u << (b * 2));
+            }
+            t[v] = out;
+        }
+    }
+};
+constexpr ExpandLut kExpand;
+
 inline uint32_t cc15(uint16_t c) {
     uint32_t r = c & 31;
     uint32_t g = (c >> 5) & 31;
@@ -300,7 +314,7 @@ void GbCore::setSramData(const uint8_t* data, size_t size) {
 uint8_t GbCore::rb(uint16_t a) const {
     if (const uint8_t* p = readPage_[a >> 12]) {
         uint8_t v = p[a & 0x0FFF];
-        if (hasRomCheats_ && a < 0x8000) {
+        if (__builtin_expect(hasRomCheats_ && a < 0x8000, 0)) {
             for (const auto& c : cheats_) {
                 if (!c.isShark && c.addr == a && (!c.hasCmp || c.cmp == v)) return c.val;
             }
@@ -461,7 +475,20 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 sbOff_ = static_cast<size_t>(sb_) << 12;
                 readPage_[0xD] = wram_ + sbOff_;
                 return;
-            case 0xFF40: if (!(v & 128)) { ly_ = 0; wly_ = 0; dot_ = 0; } break;
+            case 0xFF40: {
+                bool wasOn = (io_[0x40] & 128) != 0;
+                bool nowOn = (v & 128) != 0;
+                if (!nowOn) { ly_ = 0; wly_ = 0; dot_ = 0; }
+                else if (!wasOn) {
+                    ly_ = 0; wly_ = 0; dot_ = 0;
+                    if ((io_[0x41] & 64) && ly_ == io_[0x45]) if_ |= 2;
+                }
+                break;
+            }
+            case 0xFF45:
+                io_[0x45] = v;
+                if ((io_[0x40] & 128) && (io_[0x41] & 64) && ly_ == v) if_ |= 2;
+                return;
         }
         io_[a - 0xFF00] = v;
         if (a >= 0xFF10 && a < 0xFF30) apuW(a, v);
@@ -708,9 +735,9 @@ void GbCore::lineDMG(int y) {
                 int startBit = px & 7;
                 int chunk = std::min(8 - startBit, xEnd - x);
                 if (chunk == 8) {
+                    uint16_t row = static_cast<uint16_t>(kExpand.t[b0] | (kExpand.t[b1] << 1));
                     for (int k = 0; k < 8; ++k) {
-                        int b = 7 - k;
-                        uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
+                        uint8_t ci = static_cast<uint8_t>((row >> ((7 - k) * 2)) & 3);
                         bgi_[x + k] = ci;
                         fb_[o + x + k] = bgPal4[ci];
                     }
@@ -809,17 +836,17 @@ void GbCore::lineCGB(int y) {
             int startBit = px & 7;
             int chunk = std::min(8 - startBit, xEnd - x);
             if (chunk == 8) {
+                uint16_t rowBits = static_cast<uint16_t>(kExpand.t[b0] | (kExpand.t[b1] << 1));
                 if (flX) {
                     for (int k = 0; k < 8; ++k) {
-                        uint8_t ci = ((b0 >> k) & 1) | (((b1 >> k) & 1) << 1);
+                        uint8_t ci = static_cast<uint8_t>((rowBits >> (k * 2)) & 3);
                         bgi_[x + k] = ci;
                         bga_[x + k] = pri;
                         fb_[o + x + k] = bgc_[palO + ci];
                     }
                 } else {
                     for (int k = 0; k < 8; ++k) {
-                        int b = 7 - k;
-                        uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
+                        uint8_t ci = static_cast<uint8_t>((rowBits >> ((7 - k) * 2)) & 3);
                         bgi_[x + k] = ci;
                         bga_[x + k] = pri;
                         fb_[o + x + k] = bgc_[palO + ci];
@@ -1069,24 +1096,25 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
         }
     }
     if (!(io_[0x40] & 128)) return;
+    int prevDot = dot_;
     dot_ += cp;
+    if (prevDot < 252 && dot_ >= 252 && ly_ < 144) {
+        if (!skipRender) {
+            if (cgb_) lineCGB(ly_);
+            else lineDMG(ly_);
+        }
+        uint8_t L = io_[0x40];
+        if ((L & 32) && (cgb_ || (L & 1)) && ly_ >= io_[0x4A] && (static_cast<int>(io_[0x4B]) - 7) < 160) {
+            ++wly_;
+        }
+        if (hon_) {
+            hcopy(16);
+            if (--hrem_ <= 0) hon_ = false;
+        }
+        if (io_[0x41] & 8) if_ |= 2;
+    }
     if (dot_ >= 456) {
         dot_ -= 456;
-        if (ly_ < 144) {
-            if (!skipRender) {
-                if (cgb_) lineCGB(ly_);
-                else lineDMG(ly_);
-            }
-            uint8_t L = io_[0x40];
-            if ((L & 32) && (cgb_ || (L & 1)) && ly_ >= io_[0x4A] && (static_cast<int>(io_[0x4B]) - 7) < 160) {
-                ++wly_;
-            }
-            if (hon_) {
-                hcopy(16);
-                if (--hrem_ <= 0) hon_ = false;
-            }
-            if (io_[0x41] & 8) if_ |= 2;
-        }
         ly_++;
         if (ly_ == 144) {
             if_ |= 1;
@@ -1125,7 +1153,7 @@ int GbCore::runSlice(int targetCycles, bool skipRender, AudioEngine* audio, cons
     while (n < targetCycles) {
         if (halted_ && !(ie_ & if_ & 31)) {
             int rem = (targetCycles - n) << dbl_;
-            int toScanline = 456 - dot_;
+            int toScanline = (dot_ < 252 && ((io_[0x41] & 8) || hon_)) ? (252 - dot_) : (456 - dot_);
             if (toScanline <= 0) toScanline = 4;
             int toEvent = toScanline << dbl_;
             if (toEvent > rem) toEvent = rem;
@@ -1152,8 +1180,8 @@ int GbCore::runSlice(int targetCycles, bool skipRender, AudioEngine* audio, cons
 }
 
 void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
-    tickRtc();
-    if (!cheats_.empty()) applySharkCheats();
+    if ((++rtcTickSkip_ & 63) == 0) tickRtc();
+    if (__builtin_expect(!cheats_.empty(), 0)) applySharkCheats();
     AudioFrameParams ap = buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
     runSlice(70224, skipRender, audio, ap);
     if (!skipRender) frameDirty_ = true;
@@ -1162,10 +1190,10 @@ void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol,
 void GbCore::runLinkFrame(
     GbCore& p1, GbCore& p2, int activePlayer,
     bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
-    p1.tickRtc();
-    p2.tickRtc();
-    if (!p1.cheats_.empty()) p1.applySharkCheats();
-    if (!p2.cheats_.empty()) p2.applySharkCheats();
+    if ((++p1.rtcTickSkip_ & 63) == 0) p1.tickRtc();
+    if ((++p2.rtcTickSkip_ & 63) == 0) p2.tickRtc();
+    if (__builtin_expect(!p1.cheats_.empty(), 0)) p1.applySharkCheats();
+    if (__builtin_expect(!p2.cheats_.empty(), 0)) p2.applySharkCheats();
     AudioFrameParams apActive = p1.buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
     AudioFrameParams apSilent;
     int n1 = 0, n2 = 0;

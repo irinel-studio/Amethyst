@@ -86,6 +86,7 @@ private:
     uint8_t rtcLatched_[5]{};
     uint8_t rtcLatchPrev_ = 0;
     int64_t rtcLastSec_ = 0;
+    int rtcTickSkip_ = 0;
 
     void tickRtc();
     void applySharkCheats();

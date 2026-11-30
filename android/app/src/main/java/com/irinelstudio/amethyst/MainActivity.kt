@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
     private var linkGame by mutableStateOf<GameMeta?>(null)
     private var activePlayer by mutableIntStateOf(0)
     private var pipBitmap by mutableStateOf<ImageBitmap?>(null)
+    private val pipScratchBmp by lazy { Bitmap.createBitmap(160, 144, Bitmap.Config.ARGB_8888) }
     private var showSplash by mutableStateOf(true)
     private var sessionStartMs = 0L
     private var sessionAccumMs = 0L
@@ -352,9 +353,8 @@ class MainActivity : ComponentActivity() {
                                     onPipTick = {
                                         if (linkActive && settings.linkPip) {
                                             NativeCore.captureRgbaPip()?.let { rgba ->
-                                                val bmp = Bitmap.createBitmap(160, 144, Bitmap.Config.ARGB_8888)
-                                                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
-                                                pipBitmap = bmp.asImageBitmap()
+                                                pipScratchBmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+                                                pipBitmap = pipScratchBmp.asImageBitmap()
                                             }
                                         }
                                     },

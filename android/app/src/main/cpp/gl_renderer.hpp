@@ -21,4 +21,8 @@ private:
     GLint uAdj_ = -1;
     bool linear_ = false;
     int fx_ = -1;
+    float lastGhost_ = -1.0f;
+    float lastBright_ = -1.0f;
+    float lastContrast_ = -1.0f;
+    float lastSat_ = -1.0f;
 };

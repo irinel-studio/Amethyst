@@ -101,6 +101,10 @@ void GlRenderer::init() {
 
     linear_ = true;
     fx_ = -1;
+    lastGhost_ = -1.0f;
+    lastBright_ = -1.0f;
+    lastContrast_ = -1.0f;
+    lastSat_ = -1.0f;
 }
 
 void GlRenderer::resize(int width, int height) {
@@ -132,8 +136,16 @@ void GlRenderer::render(const uint32_t* fb, bool linearFilter, int fxMask, float
         fx_ = fxMask;
         glUniform2f(uK_, (fxMask & 2) ? 0.45f : 0.0f, (fxMask & 1) ? 0.55f : 0.0f);
     }
-    glUniform1f(uGhost_, ghost);
-    glUniform3f(uAdj_, bright, contrast, sat);
+    if (lastGhost_ != ghost) {
+        lastGhost_ = ghost;
+        glUniform1f(uGhost_, ghost);
+    }
+    if (lastBright_ != bright || lastContrast_ != contrast || lastSat_ != sat) {
+        lastBright_ = bright;
+        lastContrast_ = contrast;
+        lastSat_ = sat;
+        glUniform3f(uAdj_, bright, contrast, sat);
+    }
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 

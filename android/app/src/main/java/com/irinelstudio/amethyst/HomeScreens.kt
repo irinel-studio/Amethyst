@@ -2,7 +2,10 @@ package com.irinelstudio.amethyst
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -60,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,16 +97,37 @@ private val AccLight = Color(0xFFA283EE)
 private val GbColor = Color(0xFF9BBC0F)
 private val GbcColor = Color(0xFFA283EE)
 
+private object CoverBmpCache {
+    val lru = LruCache<String, ImageBitmap>(48)
+}
+
 @Composable
 fun rememberDiskBitmap(path: String): ImageBitmap? {
-    return remember(path) {
-        if (path.isEmpty() || !File(path).exists()) null
-        else try {
-            BitmapFactory.decodeFile(path)?.asImageBitmap()
-        } catch (_: Exception) {
-            null
+    val cached = remember(path) { if (path.isEmpty()) null else CoverBmpCache.lru.get(path) }
+    val state by produceState(initialValue = cached, key1 = path) {
+        if (path.isEmpty()) {
+            value = null
+        } else {
+            val hit = CoverBmpCache.lru.get(path)
+            if (hit != null) {
+                value = hit
+            } else {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        val f = File(path)
+                        if (f.exists()) {
+                            BitmapFactory.decodeFile(path)?.asImageBitmap()?.also {
+                                CoverBmpCache.lru.put(path, it)
+                            }
+                        } else null
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
         }
     }
+    return state
 }
 
 @Composable
