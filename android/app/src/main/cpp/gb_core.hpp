@@ -12,6 +12,10 @@ public:
     void loadRom(const uint8_t* data, size_t size, int forceModel); // 0=auto, 1=DMG, 2=CGB
     void reset();
     void runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality);
+    static void runLinkFrame(
+        GbCore& p1, GbCore& p2, int activePlayer,
+        bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality);
+    void setLinkPeer(GbCore* peer) { linkPeer_ = peer; }
     void setInput(uint8_t dirsMask, uint8_t btnsMask); // 0 = pressed, 1 = released (bits 0..3)
     void setDmgPalette(int idx);
     void setCustomDmgPalette(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3);
@@ -73,6 +77,10 @@ private:
 
     std::vector<CheatCode> cheats_;
     bool hasRomCheats_ = false;
+
+    GbCore* linkPeer_ = nullptr;
+    bool serialActive_ = false;
+    int serialCycles_ = 0;
 
     uint8_t rtc_[5]{};
     uint8_t rtcLatched_[5]{};
@@ -175,6 +183,8 @@ private:
     void hcopy(int n);
     void lineDMG(int y);
     void lineCGB(int y);
+    AudioFrameParams buildAudioParams(AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) const;
+    int runSlice(int targetCycles, bool skipRender, AudioEngine* audio, const AudioFrameParams& ap);
     void adv(int c, bool skipRender, AudioEngine* audio, const AudioFrameParams& ap);
     int swCalc();
     void trig(int c);

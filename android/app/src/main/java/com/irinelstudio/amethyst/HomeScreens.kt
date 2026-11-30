@@ -108,6 +108,7 @@ fun AmethystHomeScreen(
     games: List<GameMeta>,
     profile: ProfileData,
     settings: AppSettings,
+    storage: AmethystStorage,
     hubMode: Boolean,
     sysFilter: String,
     gridView: Boolean,
@@ -125,12 +126,15 @@ fun AmethystHomeScreen(
 ) {
     var search by remember { mutableStateOf("") }
     var favOnly by remember { mutableStateOf(false) }
+    var saveOnly by remember { mutableStateOf(false) }
     var sortMode by remember { mutableIntStateOf(0) } // 0=Recentes, 1=A-Z, 2=Mais jogados, 3=Nota
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+    var saveRefresh by remember { mutableIntStateOf(0) }
 
-    val filtered = remember(games, sysFilter, favOnly, search, sortMode) {
+    val filtered = remember(games, sysFilter, favOnly, saveOnly, search, sortMode, saveRefresh) {
         var l = if (sysFilter == "*") games else games.filter { it.sys == sysFilter }
         if (favOnly) l = l.filter { it.fav }
+        if (saveOnly) l = l.filter { storage.hasSram(it.sramKey) }
         if (search.isNotBlank()) {
             val q = search.trim().lowercase()
             l = l.filter { it.title.lowercase().contains(q) }
@@ -322,6 +326,21 @@ fun AmethystHomeScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
+                                        .background(if (saveOnly) Color(0xFF4FF08A) else Color(0xB8140F23))
+                                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(10.dp))
+                                        .clickable { saveOnly = !saveOnly }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        "Save",
+                                        color = if (saveOnly) Color(0xFF120D1F) else Color(0xFFCFC4F0),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(Color(0xB8140F23))
                                         .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(10.dp))
                                         .clickable { sortMode = (sortMode + 1) % 4 }
@@ -409,10 +428,12 @@ fun AmethystHomeScreen(
                                         )
                                     }
 
+                                    val savSz = remember(activeGame.sramKey, saveRefresh) { storage.sramSizeBytes(activeGame.sramKey) }
                                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                         if (activeGame.year.isNotEmpty()) MetaStat("ANO", activeGame.year)
                                         MetaStat("TEMPO", formatPlaytime(activeGame.playedMs))
-                                        MetaStat("TAMANHO", "${activeGame.size / 1024} KB")
+                                        MetaStat("ROM", "${activeGame.size / 1024} KB")
+                                        if (savSz > 0L) MetaStat("SAVE", "${(savSz / 1024).coerceAtLeast(1)} KB")
                                     }
 
                                     Row(
@@ -425,12 +446,18 @@ fun AmethystHomeScreen(
                                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                                             shape = RoundedCornerShape(999.dp)
                                         ) {
-                                            Text("▶ Jogar", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                                            Text("Jogar", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                                         }
-                                        ActionChipBtn(if (activeGame.fav) "★ Favorito" else "☆ Favoritar", activeGame.fav) {
+                                        ActionChipBtn(if (activeGame.fav) "Favorito" else "Favoritar", activeGame.fav) {
                                             onToggleFav(activeGame)
                                         }
-                                        ActionChipBtn("↻ Capa", false) { onRefreshMeta(activeGame) }
+                                        ActionChipBtn("Capa", false) { onRefreshMeta(activeGame) }
+                                        if (savSz > 0L) {
+                                            ActionChipBtn("Limpar Save", false) {
+                                                storage.deleteSram(activeGame.sramKey)
+                                                saveRefresh++
+                                            }
+                                        }
                                         val asking = confirmDeleteId == activeGame.id
                                         ActionChipBtn(if (asking) "Confirmar?" else "Apagar", false, asking) {
                                             if (asking) {
@@ -688,6 +715,10 @@ fun SettingsModal(
     fastForward: Boolean,
     slowMotion: Boolean,
     activeGame: GameMeta?,
+    games: List<GameMeta>,
+    linkActive: Boolean,
+    linkGame: GameMeta?,
+    activePlayer: Int,
     sessionDurationText: String,
     fpsText: Int,
     cartInfo: IntArray,
@@ -708,6 +739,10 @@ fun SettingsModal(
     onImportBackup: () -> Unit,
     onToggleFastForward: () -> Unit,
     onToggleSlowMotion: () -> Unit,
+    onStartLink: (GameMeta) -> Unit,
+    onStopLink: () -> Unit,
+    onSwitchPlayer: () -> Unit,
+    onResetP2: () -> Unit,
     onResetGame: () -> Unit,
     onExitToHome: () -> Unit,
     onEditLayout: () -> Unit,
@@ -722,9 +757,17 @@ fun SettingsModal(
     else listOf("Controles", "Vídeo", "Áudio", "Sistema")
     var tab by remember(inGame) { mutableStateOf(tabs.first()) }
     var confirmResetPending by remember { mutableStateOf(false) }
+    var showLinkPicker by remember { mutableStateOf(false) }
     var cheatInput by remember { mutableStateOf("") }
     var notesDraft by remember(activeGame?.id) { mutableStateOf(activeGame?.notes ?: "") }
     var slotRefresh by remember { mutableIntStateOf(0) }
+    var cacheRefresh by remember { mutableIntStateOf(0) }
+    val accentHex = when (settings.themeId) {
+        1 -> Color(0xFF6B7280)
+        2 -> Color(0xFF5468E7)
+        3 -> Color(0xFF2FA875)
+        else -> Color(0xFF9A78E6)
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -885,6 +928,8 @@ fun SettingsModal(
                         SetSectionHeader("AÇÕES RÁPIDAS")
                         SetSectionCard {
                             SetSwitchRow("Avanço rápido", "Acelerar velocidade do jogo", fastForward) { onToggleFastForward() }
+                            SetDivider()
+                            SetSwitchRow("Som ativado", "Mudo rápido para esta sessão", !settings.mute) { onUpdateSettings(settings.copy(mute = !it)) }
                             if (settings.slowMo) {
                                 SetDivider()
                                 SetSwitchRow("Slow Motion (0.5x)", "Reduzir velocidade pela metade", slowMotion) { onToggleSlowMotion() }
@@ -899,6 +944,39 @@ fun SettingsModal(
                             SetPrefButton("Alternar paleta DMG", "Trocar esquema de cores do Game Boy clássico", onClick = {
                                 onUpdateSettings(settings.copy(pal = (settings.pal + 1) % 5))
                             })
+                        }
+
+                        SetSectionHeader("LINK CABLE LOCAL (TRADE POKÉMON)")
+                        SetSectionCard {
+                            if (!linkActive) {
+                                SetPrefButton(
+                                    if (showLinkPicker) "Fechar lista de jogos" else "Conectar 2º jogo (Link Local)",
+                                    "Abre 2 consoles ligados via cabo serial (Red/Blue/GBC)",
+                                    onClick = { showLinkPicker = !showLinkPicker }
+                                )
+                                if (showLinkPicker) {
+                                    games.forEach { g2 ->
+                                        SetDivider()
+                                        SetPrefButton(g2.title, if (g2.sys == "gbc") "Game Boy Color" else "Game Boy") {
+                                            showLinkPicker = false
+                                            onStartLink(g2)
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    "Link ativo: P2 = ${linkGame?.title ?: "Jogo 2"} (Controlando P${activePlayer + 1})",
+                                    color = Color(0xFF4FF08A),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                )
+                                SetDivider()
+                                SetPrefButton("Alternar para Jogador ${if (activePlayer == 0) 2 else 1}", "Troca tela e controles entre P1 e P2", onClick = onSwitchPlayer)
+                                SetDivider()
+                                SetPrefButton("Reiniciar Jogador 2", "Reinicia só o console 2 sem fechar o P1", onClick = onResetP2)
+                                SetDivider()
+                                SetPrefButton("Desconectar Link Cable", "Salva o P2 e volta ao modo 1 jogador", danger = true, onClick = onStopLink)
+                            }
                         }
 
                         SetSectionHeader("MEMÓRIA E ARQUIVO .SAV")
@@ -1029,6 +1107,12 @@ fun SettingsModal(
 
                         SetSectionHeader("COMPORTAMENTO")
                         SetSectionCard {
+                            SetChoiceRow("Estilo dos botões", listOf("3D Clássico", "Simples (My Boy)"), settings.btnStyle) { onUpdateSettings(settings.copy(btnStyle = it)) }
+                            SetDivider()
+                            SetSwitchRow("Inverter botões A / B", "Troca a posição de A e B na tela", settings.swapAB) { onUpdateSettings(settings.copy(swapAB = it)) }
+                            SetDivider()
+                            SetSwitchRow("Botão Auto-Fire A", "Adiciona botão AF de disparo rápido na tela", settings.autoFireBtn) { onUpdateSettings(settings.copy(autoFireBtn = it)) }
+                            SetDivider()
                             SetSwitchRow("Exibir controles táteis", "Mostrar botões virtuais na tela", settings.pad) { onUpdateSettings(settings.copy(pad = it)) }
                             SetDivider()
                             SetSwitchRow("Ocultar com Gamepad", "Esconder toque ao usar controle físico", settings.hideOnPad) { onUpdateSettings(settings.copy(hideOnPad = it)) }
@@ -1036,6 +1120,8 @@ fun SettingsModal(
                             SetSwitchRow("Vibração tátil", "Resposta háptica curta ao pressionar", settings.hap) { onUpdateSettings(settings.copy(hap = it)) }
                             SetDivider()
                             SetChoiceRow("Botão Turbo", listOf("Alternar", "Segurar"), if (settings.ffHold) 1 else 0) { onUpdateSettings(settings.copy(ffHold = it == 1)) }
+                            SetDivider()
+                            SetSwitchRow("Miniatura P2 no Link Local", "Mostra tela flutuante do outro jogador", settings.linkPip) { onUpdateSettings(settings.copy(linkPip = it)) }
                             SetDivider()
                             SetSwitchRow("Botão Rewind na tela", "Atalho rápido no canto superior", settings.rwBtn) { onUpdateSettings(settings.copy(rwBtn = it)) }
                             SetDivider()
@@ -1161,9 +1247,11 @@ fun SettingsModal(
                             SetChoiceRow("Modelo de hardware", listOf("Auto", "DMG", "CGB"), settings.sysm) { onUpdateSettings(settings.copy(sysm = it)) }
                         }
 
-                        SetSectionHeader("SAVES E REWIND")
+                        SetSectionHeader("SAVES, LINK E REWIND")
                         SetSectionCard {
                             SetChoiceRow("Auto-save SRAM", listOf("Não", "15s", "Pausa"), settings.asv) { onUpdateSettings(settings.copy(asv = it)) }
+                            SetDivider()
+                            SetSwitchRow("Save separado (.sav2) para P2", "Protege seu save principal durante trocas no Link", settings.linkP2SeparateSav) { onUpdateSettings(settings.copy(linkP2SeparateSav = it)) }
                             SetDivider()
                             SetSwitchRow("Auto-Save / Auto-Load State", "Retoma do ponto exato ao reabrir o jogo", settings.autoState) { onUpdateSettings(settings.copy(autoState = it)) }
                             SetDivider()
@@ -1172,6 +1260,8 @@ fun SettingsModal(
 
                         SetSectionHeader("INTERFACE E INDICADORES")
                         SetSectionCard {
+                            SetChoiceRow("Tema de destaque", listOf("Ametista", "Grafite", "Índigo", "Esmeralda"), settings.themeId) { onUpdateSettings(settings.copy(themeId = it)) }
+                            SetDivider()
                             SetSwitchRow("Continuar último jogo no Hub", "Exibe atalho rápido na tela inicial", settings.quickResumeHub) { onUpdateSettings(settings.copy(quickResumeHub = it)) }
                             SetDivider()
                             SetSwitchRow("Mostrar contador de FPS", "Exibe taxa de quadros no canto superior", settings.sfps) { onUpdateSettings(settings.copy(sfps = it)) }
@@ -1183,13 +1273,31 @@ fun SettingsModal(
                             SetSwitchRow("Confirmar antes de reiniciar", "Evita reinício acidental no menu", settings.confirmReset) { onUpdateSettings(settings.copy(confirmReset = it)) }
                         }
 
-                        SetSectionHeader("BACKUP E MANUTENÇÃO")
+                        val (romB, savB, cacheB) = remember(cacheRefresh) { storage.storageSummary() }
+                        fun fmtSz(b: Long): String = if (b >= 1024 * 1024) String.format(Locale.US, "%.1f MB", b / 1048576f) else "${(b / 1024).coerceAtLeast(if (b > 0) 1 else 0)} KB"
+
+                        SetSectionHeader("BACKUP COMPLETO (.ZIP) E ARMAZENAMENTO")
                         SetSectionCard {
-                            SetPrefButton("Exportar backup completo", "Salva configurações, layouts, notas e perfil (.json)", onClick = onExportBackup)
+                            Text(
+                                "Uso: ROMs ${fmtSz(romB)} · Saves ${fmtSz(savB)} · States/Capas ${fmtSz(cacheB)}",
+                                color = Color(0xFF9C98AE),
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            )
                             SetDivider()
-                            SetPrefButton("Importar backup completo", "Restaura dados de um arquivo .json", onClick = onImportBackup)
+                            SetPrefButton("Exportar backup completo (.zip)", "Inclui todos os saves (.sav/.rtc), perfil, foto e configs", onClick = onExportBackup)
                             SetDivider()
-                            SetPrefButton("Limpar todos os save states", "Remove estados salvos mantendo a SRAM", onClick = onClearStates)
+                            SetPrefButton("Importar backup completo (.zip)", "Restaura todos os saves e configurações de um .zip", onClick = onImportBackup)
+                            SetDivider()
+                            SetPrefButton("Limpar cache de capas", "Remove apenas miniaturas sem apagar seus saves (.sav)", onClick = {
+                                storage.clearCoverCache()
+                                cacheRefresh++
+                            })
+                            SetDivider()
+                            SetPrefButton("Limpar todos os save states", "Remove estados salvos mantendo a SRAM", onClick = {
+                                onClearStates()
+                                cacheRefresh++
+                            })
                             SetDivider()
                             SetPrefButton("Restaurar padrões", "Volta todas as opções para o padrão original", danger = true, onClick = onResetDefaults)
                         }

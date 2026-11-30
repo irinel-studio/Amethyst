@@ -9,12 +9,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.text.Normalizer
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 data class GameMeta(
     val id: String,
@@ -79,6 +84,12 @@ data class AppSettings(
     val showFfBadge: Boolean = true,
     val confirmReset: Boolean = true,
     val quickResumeHub: Boolean = true,
+    val btnStyle: Int = 0,          // 0=3D Clássico, 1=Simples (My Boy)
+    val swapAB: Boolean = false,
+    val autoFireBtn: Boolean = false,
+    val themeId: Int = 0,           // 0=Ametista, 1=Grafite, 2=Índigo, 3=Esmeralda
+    val linkPip: Boolean = true,
+    val linkP2SeparateSav: Boolean = true,
     val lay: Map<String, LayoutItem> = emptyMap(),
     val layPort: Map<String, LayoutItem> = emptyMap(),
     val keymap: Map<String, Int> = emptyMap()
@@ -252,6 +263,40 @@ class AmethystStorage(private val ctx: Context) {
         return if (f.exists()) f.readBytes() else null
     }
 
+    fun hasSram(sramKey: String): Boolean =
+        sramKey.isNotEmpty() && File(sramDir, safeKey(sramKey) + ".sav").exists()
+
+    fun sramSizeBytes(sramKey: String): Long =
+        if (sramKey.isEmpty()) 0L else File(sramDir, safeKey(sramKey) + ".sav").takeIf { it.exists() }?.length() ?: 0L
+
+    fun deleteSram(sramKey: String) {
+        if (sramKey.isEmpty()) return
+        File(sramDir, safeKey(sramKey) + ".sav").delete()
+        File(sramDir, safeKey(sramKey) + ".rtc").delete()
+    }
+
+    fun saveSram2(sramKey: String, data: ByteArray) {
+        if (sramKey.isEmpty()) return
+        File(sramDir, safeKey(sramKey) + ".sav2").writeBytes(data)
+    }
+
+    fun loadSram2(sramKey: String): ByteArray? {
+        if (sramKey.isEmpty()) return null
+        val f = File(sramDir, safeKey(sramKey) + ".sav2")
+        return if (f.exists()) f.readBytes() else null
+    }
+
+    fun saveRtc2(sramKey: String, data: ByteArray) {
+        if (sramKey.isEmpty()) return
+        File(sramDir, safeKey(sramKey) + ".rtc2").writeBytes(data)
+    }
+
+    fun loadRtc2(sramKey: String): ByteArray? {
+        if (sramKey.isEmpty()) return null
+        val f = File(sramDir, safeKey(sramKey) + ".rtc2")
+        return if (f.exists()) f.readBytes() else null
+    }
+
     fun saveRtc(sramKey: String, data: ByteArray) {
         if (sramKey.isEmpty()) return
         File(sramDir, safeKey(sramKey) + ".rtc").writeBytes(data)
@@ -386,6 +431,12 @@ class AmethystStorage(private val ctx: Context) {
                 showFfBadge = o.optBoolean("showFfBadge", true),
                 confirmReset = o.optBoolean("confirmReset", true),
                 quickResumeHub = o.optBoolean("quickResumeHub", true),
+                btnStyle = o.optInt("btnStyle", 0),
+                swapAB = o.optBoolean("swapAB", false),
+                autoFireBtn = o.optBoolean("autoFireBtn", false),
+                themeId = o.optInt("themeId", 0),
+                linkPip = o.optBoolean("linkPip", true),
+                linkP2SeparateSav = o.optBoolean("linkP2SeparateSav", true),
                 lay = parseLayout(o.optJSONObject("lay")),
                 layPort = parseLayout(o.optJSONObject("layPort")),
                 keymap = keymap
@@ -438,11 +489,90 @@ class AmethystStorage(private val ctx: Context) {
             put("showFfBadge", s.showFfBadge)
             put("confirmReset", s.confirmReset)
             put("quickResumeHub", s.quickResumeHub)
+            put("btnStyle", s.btnStyle)
+            put("swapAB", s.swapAB)
+            put("autoFireBtn", s.autoFireBtn)
+            put("themeId", s.themeId)
+            put("linkPip", s.linkPip)
+            put("linkP2SeparateSav", s.linkP2SeparateSav)
             put("lay", layoutToJson(s.lay))
             put("layPort", layoutToJson(s.layPort))
             put("keymap", kmObj)
         }
         prefs.edit().putString("settings", o.toString()).apply()
+    }
+
+    fun storageSummary(): Triple<Long, Long, Long> {
+        val romsBytes = romDir.listFiles()?.sumOf { it.length() } ?: 0L
+        val savBytes = sramDir.listFiles()?.sumOf { it.length() } ?: 0L
+        val cacheBytes = (stateDir.listFiles()?.sumOf { it.length() } ?: 0L) +
+            (coverDir.listFiles()?.sumOf { it.length() } ?: 0L)
+        return Triple(romsBytes, savBytes, cacheBytes)
+    }
+
+    fun clearCoverCache() {
+        coverDir.listFiles()?.forEach {
+            if (it.name != "avatar_profile.png") it.delete()
+        }
+    }
+
+    fun exportFullBackupZip(outStream: OutputStream) {
+        ZipOutputStream(outStream).use { zos ->
+            zos.putNextEntry(ZipEntry("backup.json"))
+            zos.write(exportFullBackupJson().toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            sramDir.listFiles()?.forEach { f ->
+                if (f.isFile) {
+                    zos.putNextEntry(ZipEntry("sram/${f.name}"))
+                    zos.write(f.readBytes())
+                    zos.closeEntry()
+                }
+            }
+
+            val avatar = File(coverDir, "avatar_profile.png")
+            if (avatar.exists()) {
+                zos.putNextEntry(ZipEntry("avatar_profile.png"))
+                zos.write(avatar.readBytes())
+                zos.closeEntry()
+            }
+        }
+    }
+
+    fun importFullBackupZip(inStream: InputStream): Boolean {
+        return try {
+            var ok = false
+            ZipInputStream(inStream).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name
+                    if (!entry.isDirectory) {
+                        when {
+                            name == "backup.json" -> {
+                                val raw = zis.readBytes().toString(Charsets.UTF_8)
+                                ok = importFullBackupJson(raw) || ok
+                            }
+                            name.startsWith("sram/") -> {
+                                val safeName = File(name).name
+                                if (safeName.isNotEmpty()) {
+                                    File(sramDir, safeName).writeBytes(zis.readBytes())
+                                    ok = true
+                                }
+                            }
+                            name == "avatar_profile.png" -> {
+                                File(coverDir, "avatar_profile.png").writeBytes(zis.readBytes())
+                                ok = true
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            ok
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun exportFullBackupJson(): String {

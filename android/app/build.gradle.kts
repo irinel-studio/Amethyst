@@ -12,8 +12,8 @@ android {
         applicationId = "com.irinelstudio.amethyst"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0) + 10
+        versionName = "2.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -36,6 +36,18 @@ android {
         compose = true
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("AMETHYST_KEYSTORE")
+            if (!ksPath.isNullOrEmpty() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("AMETHYST_KEYSTORE_PASS") ?: ""
+                keyAlias = System.getenv("AMETHYST_KEY_ALIAS") ?: "amethyst"
+                keyPassword = System.getenv("AMETHYST_KEY_PASS") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -44,7 +56,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            val relCfg = signingConfigs.getByName("release")
+            signingConfig = if (relCfg.storeFile != null) relCfg else signingConfigs.getByName("debug")
         }
         debug {
             applicationIdSuffix = ".debug"

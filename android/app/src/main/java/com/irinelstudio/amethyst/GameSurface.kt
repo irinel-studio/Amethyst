@@ -34,7 +34,8 @@ class AmethystRenderer(
     private val getSlowMotion: () -> Boolean,
     private val rewindBuffer: RewindBuffer,
     private val onFpsUpdate: (Int) -> Unit,
-    private val onAutoSaveSram: () -> Unit
+    private val onAutoSaveSram: () -> Unit,
+    private val onPipTick: () -> Unit
 ) : GLSurfaceView.Renderer {
 
     private var accMs = 0.0
@@ -114,6 +115,7 @@ class AmethystRenderer(
         }
 
         NativeCore.glRender(s.lin == 1, s.fx, s.ghost, s.bright, s.contrast, s.sat)
+        if (running && (frameCount and 1) == 0) onPipTick()
 
         if (s.sfps && running && (now - fpsLastNs) >= 500_000_000L) {
             val fps = ((fpsCount * 1_000_000_000.0) / (now - fpsLastNs)).toInt()
@@ -134,6 +136,7 @@ fun GameGlSurface(
     rewindBuffer: RewindBuffer,
     onFpsUpdate: (Int) -> Unit,
     onAutoSaveSram: () -> Unit,
+    onPipTick: () -> Unit = {},
     onViewReady: (GLSurfaceView) -> Unit
 ) {
     AndroidView(
@@ -150,7 +153,8 @@ fun GameGlSurface(
                         getSlowMotion = getSlowMotion,
                         rewindBuffer = rewindBuffer,
                         onFpsUpdate = onFpsUpdate,
-                        onAutoSaveSram = onAutoSaveSram
+                        onAutoSaveSram = onAutoSaveSram,
+                        onPipTick = onPipTick
                     )
                 )
                 renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY

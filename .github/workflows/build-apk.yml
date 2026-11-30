@@ -26,7 +26,17 @@ jobs:
 
       - name: Build Release APK
         working-directory: android
-        run: gradle assembleRelease --no-daemon
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          AMETHYST_KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          AMETHYST_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          AMETHYST_KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > /tmp/amethyst.p12
+            export AMETHYST_KEYSTORE=/tmp/amethyst.p12
+          fi
+          gradle assembleRelease --no-daemon
 
       - name: Rename APK
         run: cp android/app/build/outputs/apk/release/app-release.apk Amethyst-release.apk

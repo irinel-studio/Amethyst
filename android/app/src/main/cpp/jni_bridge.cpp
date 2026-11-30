@@ -6,9 +6,12 @@
 
 namespace {
 GbCore gCore;
+GbCore gCore2;
 AudioEngine gAudio;
 GlRenderer gGl;
 std::mutex gMutex;
+bool gLinkActive = false;
+int gActivePlayer = 0;
 } // namespace
 
 extern "C" {
@@ -33,19 +36,125 @@ Java_com_irinelstudio_amethyst_NativeCore_reset(JNIEnv*, jclass) {
 
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_setInput(JNIEnv*, jclass, jint dirsMask, jint btnsMask) {
-    gCore.setInput(static_cast<uint8_t>(dirsMask), static_cast<uint8_t>(btnsMask));
+    if (gLinkActive && gActivePlayer == 1) {
+        gCore2.setInput(static_cast<uint8_t>(dirsMask), static_cast<uint8_t>(btnsMask));
+        gCore.setInput(15, 15);
+    } else {
+        gCore.setInput(static_cast<uint8_t>(dirsMask), static_cast<uint8_t>(btnsMask));
+        if (gLinkActive) gCore2.setInput(15, 15);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_startLink(JNIEnv* env, jclass, jbyteArray rom2Arr, jint forceModel) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    jsize len = env->GetArrayLength(rom2Arr);
+    jbyte* ptr = env->GetByteArrayElements(rom2Arr, nullptr);
+    if (ptr) {
+        gCore2.loadRom(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len), forceModel);
+        env->ReleaseByteArrayElements(rom2Arr, ptr, JNI_ABORT);
+    }
+    gCore.setLinkPeer(&gCore2);
+    gCore2.setLinkPeer(&gCore);
+    gLinkActive = true;
+    gActivePlayer = 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_stopLink(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    gCore.setLinkPeer(nullptr);
+    gCore2.setLinkPeer(nullptr);
+    gLinkActive = false;
+    gActivePlayer = 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_setActiveLinkPlayer(JNIEnv*, jclass, jint player) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    gActivePlayer = (player == 1) ? 1 : 0;
+    gCore.setInput(15, 15);
+    gCore2.setInput(15, 15);
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_reset2(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    gCore2.reset();
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_getSram2IfDirty(JNIEnv* env, jclass, jboolean force) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    if (!force && !gCore2.isEramDirty()) return nullptr;
+    size_t sz = gCore2.getSramSize();
+    if (!sz) return nullptr;
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(sz));
+    if (arr) {
+        env->SetByteArrayRegion(arr, 0, static_cast<jsize>(sz), reinterpret_cast<const jbyte*>(gCore2.getSramData()));
+        gCore2.clearEramDirty();
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_setSram2(JNIEnv* env, jclass, jbyteArray sramArr) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    jsize len = env->GetArrayLength(sramArr);
+    jbyte* ptr = env->GetByteArrayElements(sramArr, nullptr);
+    if (ptr) {
+        gCore2.setSramData(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+        env->ReleaseByteArrayElements(sramArr, ptr, JNI_ABORT);
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_getRtc2Data(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    if (!gCore2.hasRtc()) return nullptr;
+    auto rtc = gCore2.getRtcData();
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(rtc.size()));
+    if (arr) env->SetByteArrayRegion(arr, 0, static_cast<jsize>(rtc.size()), reinterpret_cast<const jbyte*>(rtc.data()));
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_setRtc2Data(JNIEnv* env, jclass, jbyteArray rtcArr) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    if (!rtcArr) return;
+    jsize len = env->GetArrayLength(rtcArr);
+    jbyte* ptr = env->GetByteArrayElements(rtcArr, nullptr);
+    if (ptr) {
+        gCore2.setRtcData(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+        env->ReleaseByteArrayElements(rtcArr, ptr, JNI_ABORT);
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_captureRgbaPip(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    if (!gLinkActive) return nullptr;
+    constexpr jsize sz = 160 * 144 * 4;
+    jbyteArray arr = env->NewByteArray(sz);
+    if (arr) {
+        const uint32_t* src = (gActivePlayer == 0) ? gCore2.framebuffer() : gCore.framebuffer();
+        env->SetByteArrayRegion(arr, 0, sz, reinterpret_cast<const jbyte*>(src));
+    }
+    return arr;
 }
 
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_setDmgPalette(JNIEnv*, jclass, jint idx) {
     std::lock_guard<std::mutex> lk(gMutex);
     gCore.setDmgPalette(idx);
+    gCore2.setDmgPalette(idx);
 }
 
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_setCustomDmgPalette(JNIEnv*, jclass, jint c0, jint c1, jint c2, jint c3) {
     std::lock_guard<std::mutex> lk(gMutex);
     gCore.setCustomDmgPalette(static_cast<uint32_t>(c0), static_cast<uint32_t>(c1), static_cast<uint32_t>(c2), static_cast<uint32_t>(c3));
+    gCore2.setCustomDmgPalette(static_cast<uint32_t>(c0), static_cast<uint32_t>(c1), static_cast<uint32_t>(c2), static_cast<uint32_t>(c3));
 }
 
 JNIEXPORT void JNICALL
@@ -112,7 +221,11 @@ JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_runFrame(
     JNIEnv*, jclass, jboolean skipRender, jboolean mute, jfloat vol, jint ffMul, jboolean lowAudioQ) {
     std::lock_guard<std::mutex> lk(gMutex);
-    gCore.runFrame(skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
+    if (gLinkActive) {
+        GbCore::runLinkFrame(gCore, gCore2, gActivePlayer, skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
+    } else {
+        gCore.runFrame(skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
+    }
 }
 
 JNIEXPORT jboolean JNICALL
@@ -207,8 +320,9 @@ Java_com_irinelstudio_amethyst_NativeCore_glRender(
     const uint32_t* fb = nullptr;
     {
         std::lock_guard<std::mutex> lk(gMutex);
-        if (gCore.consumeFrameDirty()) {
-            fb = gCore.framebuffer();
+        GbCore& active = (gLinkActive && gActivePlayer == 1) ? gCore2 : gCore;
+        if (active.consumeFrameDirty()) {
+            fb = active.framebuffer();
         }
     }
     gGl.render(fb, linearFilter, fxMask, ghost, bright, contrast, sat);

@@ -56,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -111,6 +113,10 @@ class MainActivity : ComponentActivity() {
 
     private val rewindBuffer = RewindBuffer(24)
     private var activeGame: GameMeta? = null
+    private var linkActive by mutableStateOf(false)
+    private var linkGame by mutableStateOf<GameMeta?>(null)
+    private var activePlayer by mutableIntStateOf(0)
+    private var pipBitmap by mutableStateOf<ImageBitmap?>(null)
     private var sessionStartMs = 0L
     private var sessionAccumMs = 0L
 
@@ -175,24 +181,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val exportBackupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+    private val exportBackupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
-            contentResolver.openOutputStream(uri)?.use { it.write(storage.exportFullBackupJson().toByteArray()) }
-            showToast("Backup completo exportado")
+            contentResolver.openOutputStream(uri)?.use { storage.exportFullBackupZip(it) }
+            showToast("Backup completo (.zip) exportado")
         }
     }
 
     private val importBackupLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            val raw = contentResolver.openInputStream(uri)?.use { String(it.readBytes()) }
-            if (raw != null && storage.importFullBackupJson(raw)) {
+            val ok = contentResolver.openInputStream(uri)?.use { storage.importFullBackupZip(it) } ?: false
+            if (ok) {
                 settings = storage.loadSettings()
                 profile = storage.loadProfile()
                 games = storage.loadGames()
                 applyPalette(settings)
-                showToast("Backup restaurado com sucesso")
+                showToast("Backup completo restaurado")
             } else {
-                showToast("Arquivo de backup inválido")
+                showToast("Arquivo .zip de backup inválido")
             }
         }
     }
@@ -326,6 +332,15 @@ class MainActivity : ComponentActivity() {
                                     rewindBuffer = rewindBuffer,
                                     onFpsUpdate = { fpsText = it },
                                     onAutoSaveSram = { persistSram(false) },
+                                    onPipTick = {
+                                        if (linkActive && settings.linkPip) {
+                                            NativeCore.captureRgbaPip()?.let { rgba ->
+                                                val bmp = Bitmap.createBitmap(160, 144, Bitmap.Config.ARGB_8888)
+                                                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+                                                pipBitmap = bmp.asImageBitmap()
+                                            }
+                                        }
+                                    },
                                     onViewReady = { glView = it }
                                 )
                             }
@@ -381,6 +396,10 @@ class MainActivity : ComponentActivity() {
                             gamepadActive = gamepadActive,
                             editMode = editMode,
                             fastForward = fastForward,
+                            linkActive = linkActive,
+                            activePlayer = activePlayer,
+                            pipBitmap = pipBitmap,
+                            onSwitchPlayer = { switchLinkPlayer() },
                             onDirChange = { mask ->
                                 gamepadActive = false
                                 val prev = touchDirs
@@ -419,6 +438,7 @@ class MainActivity : ComponentActivity() {
                         games = games,
                         profile = profile,
                         settings = settings,
+                        storage = storage,
                         hubMode = hubMode,
                         sysFilter = sysFilter,
                         gridView = gridView,
@@ -465,6 +485,10 @@ class MainActivity : ComponentActivity() {
                         fastForward = fastForward,
                         slowMotion = slowMotion,
                         activeGame = activeGame,
+                        games = games,
+                        linkActive = linkActive,
+                        linkGame = linkGame,
+                        activePlayer = activePlayer,
                         sessionDurationText = sessTxt,
                         fpsText = fpsText,
                         cartInfo = cartInfo,
@@ -492,10 +516,23 @@ class MainActivity : ComponentActivity() {
                             exportSavLauncher.launch(name)
                         },
                         onImportSav = { importSavLauncher.launch(arrayOf("*/*")) },
-                        onExportBackup = { exportBackupLauncher.launch("Amethyst-Backup.json") },
-                        onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                        onExportBackup = { exportBackupLauncher.launch("Amethyst-Backup-Completo.zip") },
+                        onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "*/*")) },
                         onToggleFastForward = { fastForward = !fastForward },
                         onToggleSlowMotion = { slowMotion = !slowMotion },
+                        onStartLink = { g2 -> startLinkSession(g2) },
+                        onStopLink = { stopLinkSession() },
+                        onSwitchPlayer = { switchLinkPlayer() },
+                        onResetP2 = {
+                            if (linkActive) {
+                                NativeCore.reset2()
+                                linkGame?.let { g2 ->
+                                    val s2 = if (settings.linkP2SeparateSav) storage.loadSram2(g2.sramKey) else storage.loadSram(g2.sramKey)
+                                    s2?.let { NativeCore.setSram2(it) }
+                                }
+                                showToast("Jogador 2 reiniciado")
+                            }
+                        },
                         onResetGame = {
                             NativeCore.reset()
                             activeGame?.let { g ->
@@ -725,6 +762,53 @@ class MainActivity : ComponentActivity() {
         running = true
     }
 
+    private fun startLinkSession(g2: GameMeta) {
+        val rom2 = storage.loadRomBytes(g2.id)
+        if (rom2 == null) {
+            showToast("ROM do Jogador 2 não encontrada")
+            return
+        }
+        NativeCore.startLink(rom2, settings.sysm)
+        val sram2 = if (settings.linkP2SeparateSav) storage.loadSram2(g2.sramKey) ?: storage.loadSram(g2.sramKey) else storage.loadSram(g2.sramKey)
+        sram2?.let { NativeCore.setSram2(it) }
+        val rtc2 = if (settings.linkP2SeparateSav) storage.loadRtc2(g2.sramKey) else storage.loadRtc(g2.sramKey)
+        rtc2?.let { NativeCore.setRtc2Data(it) }
+        applyPalette(settings)
+        linkGame = g2
+        linkActive = true
+        activePlayer = 0
+        NativeCore.setActiveLinkPlayer(0)
+        showToast("Link Cable conectado: ${g2.title}")
+        resumeFromMenu()
+    }
+
+    private fun stopLinkSession() {
+        persistLinkP2(true)
+        NativeCore.stopLink()
+        linkActive = false
+        linkGame = null
+        activePlayer = 0
+        pipBitmap = null
+        showToast("Link Cable desconectado")
+    }
+
+    private fun switchLinkPlayer() {
+        if (!linkActive) return
+        activePlayer = if (activePlayer == 0) 1 else 0
+        NativeCore.setActiveLinkPlayer(activePlayer)
+        showToast("Controlando Jogador ${activePlayer + 1}")
+    }
+
+    private fun persistLinkP2(force: Boolean) {
+        if (!linkActive) return
+        val g2 = linkGame ?: return
+        NativeCore.getRtc2Data()?.let {
+            if (settings.linkP2SeparateSav) storage.saveRtc2(g2.sramKey, it) else storage.saveRtc(g2.sramKey, it)
+        }
+        val s2 = NativeCore.getSram2IfDirty(force) ?: return
+        if (settings.linkP2SeparateSav) storage.saveSram2(g2.sramKey, s2) else storage.saveSram(g2.sramKey, s2)
+    }
+
     private fun exitToHome() {
         running = false
         NativeCore.setAudioPaused(true)
@@ -732,6 +816,7 @@ class MainActivity : ComponentActivity() {
         abandonFocus()
         persistPlaySession(captureCover = true)
         if (settings.asv != 0) persistSram(true)
+        if (linkActive) stopLinkSession()
         if (settings.autoState) {
             activeGame?.let { g ->
                 NativeCore.saveState()?.let { storage.saveState(g.sramKey, it, 99) }
@@ -748,6 +833,7 @@ class MainActivity : ComponentActivity() {
     private fun persistSram(force: Boolean) {
         val g = activeGame ?: return
         NativeCore.getRtcData()?.let { storage.saveRtc(g.sramKey, it) }
+        if (linkActive) persistLinkP2(force)
         val sram = NativeCore.getSramIfDirty(force) ?: return
         storage.saveSram(g.sramKey, sram)
     }

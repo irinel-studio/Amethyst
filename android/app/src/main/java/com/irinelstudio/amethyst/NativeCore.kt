@@ -7,6 +7,15 @@ object NativeCore {
 
     external fun loadRom(rom: ByteArray, forceModel: Int)
     external fun reset()
+    external fun startLink(rom2: ByteArray, forceModel: Int)
+    external fun stopLink()
+    external fun setActiveLinkPlayer(player: Int)
+    external fun reset2()
+    external fun getSram2IfDirty(force: Boolean): ByteArray?
+    external fun setSram2(sram: ByteArray)
+    external fun getRtc2Data(): ByteArray?
+    external fun setRtc2Data(rtc: ByteArray)
+    external fun captureRgbaPip(): ByteArray?
     external fun setInput(dirsMask: Int, btnsMask: Int)
     external fun setDmgPalette(idx: Int)
     external fun setCustomDmgPalette(c0: Int, c1: Int, c2: Int, c3: Int)

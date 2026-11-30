@@ -4,8 +4,10 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -25,6 +27,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,11 +43,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
@@ -52,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -62,6 +68,10 @@ fun ControlsAndEditorOverlay(
     gamepadActive: Boolean,
     editMode: Boolean,
     fastForward: Boolean,
+    linkActive: Boolean,
+    activePlayer: Int,
+    pipBitmap: ImageBitmap?,
+    onSwitchPlayer: () -> Unit,
     onDirChange: (Int) -> Unit, // bits 0..3: R,L,U,D (1=pressed here)
     onBtnChange: (Int, Boolean) -> Unit, // bit 0=A, 1=B, 2=Sel, 3=Start
     onSetFastForward: (Boolean) -> Unit,
@@ -77,6 +87,16 @@ fun ControlsAndEditorOverlay(
 ) {
     val density = LocalDensity.current
     val view = LocalView.current
+    val simpleStyle = settings.btnStyle == 1
+    var afHeld by remember { mutableStateOf(false) }
+    LaunchedEffect(afHeld) {
+        while (afHeld) {
+            onBtnChange(0, true)
+            delay(36)
+            onBtnChange(0, false)
+            delay(36)
+        }
+    }
     fun buzz() {
         if (settings.hap) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
@@ -151,6 +171,7 @@ fun ControlsAndEditorOverlay(
                             .size(dpSizeDp)
                     ),
                     deadzonePct = settings.dz,
+                    simpleStyle = simpleStyle,
                     editMode = editMode,
                     onDirMask = { m ->
                         if (m != 0) buzz()
@@ -158,14 +179,18 @@ fun ControlsAndEditorOverlay(
                     }
                 )
 
-                // B and A 3D Buttons
+                // B and A Buttons (respecting swapAB)
                 val btnSizeDp = with(density) { baseB.toDp() }
                 val bRight = with(density) { (baseB * 0.94f).toDp() } + 16.dp
                 val bBottom = with(density) { (baseB * 0.19f).toDp() } + (if (isLandscape) 0.dp else 68.dp)
                 val aBottom = with(density) { (baseB * 1.14f).toDp() } + (if (isLandscape) 0.dp else 68.dp)
+                val leftLabel = if (settings.swapAB) "A" else "B"
+                val leftBit = if (settings.swapAB) 0 else 1
+                val rightLabel = if (settings.swapAB) "B" else "A"
+                val rightBit = if (settings.swapAB) 1 else 0
 
                 ActionButton3D(
-                    label = "B",
+                    label = leftLabel,
                     modifier = edMod(
                         "b",
                         Modifier
@@ -173,15 +198,16 @@ fun ControlsAndEditorOverlay(
                             .padding(end = bRight, bottom = bBottom)
                             .size(btnSizeDp)
                     ),
+                    simpleStyle = simpleStyle,
                     editMode = editMode,
                     onPressChange = {
                         if (it) buzz()
-                        onBtnChange(1, it)
+                        onBtnChange(leftBit, it)
                     }
                 )
 
                 ActionButton3D(
-                    label = "A",
+                    label = rightLabel,
                     modifier = edMod(
                         "a",
                         Modifier
@@ -189,12 +215,37 @@ fun ControlsAndEditorOverlay(
                             .padding(end = 16.dp, bottom = aBottom)
                             .size(btnSizeDp)
                     ),
+                    simpleStyle = simpleStyle,
                     editMode = editMode,
                     onPressChange = {
                         if (it) buzz()
-                        onBtnChange(0, it)
+                        onBtnChange(rightBit, it)
                     }
                 )
+
+                if (settings.autoFireBtn || editMode) {
+                    TopIconButton3D(
+                        modifier = edMod(
+                            "af",
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = bRight + btnSizeDp * 0.25f, bottom = aBottom + btnSizeDp * 0.35f)
+                                .size(44.dp)
+                        ),
+                        active = afHeld,
+                        editMode = editMode,
+                        onPressChanged = { down ->
+                            if (editMode) {
+                                if (!down) onSelectEd("af")
+                            } else {
+                                if (down) buzz()
+                                afHeld = down
+                            }
+                        }
+                    ) {
+                        Text("AF", color = if (afHeld) Color(0xFFFFD23F) else Color(0xFFD5BEFF), fontWeight = FontWeight.Black, fontSize = 12.sp)
+                    }
+                }
 
                 // Select / Start (borda #555555 e botões movem juntos como um só)
                 var ssPressed by remember { mutableIntStateOf(0) } // 0=none, 1=select, 2=start
@@ -209,8 +260,12 @@ fun ControlsAndEditorOverlay(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xFF2B2437), RoundedCornerShape(999.dp))
-                            .border(2.dp, Color(0xFF555555), RoundedCornerShape(999.dp))
+                            .background(if (simpleStyle) Color(0x18FFFFFF) else Color(0xFF2B2437), RoundedCornerShape(999.dp))
+                            .border(
+                                if (simpleStyle) 1.5.dp else 2.dp,
+                                if (simpleStyle) Color(0x55FFFFFF) else Color(0xFF555555),
+                                RoundedCornerShape(999.dp)
+                            )
                             .then(
                                 if (!editMode) {
                                     Modifier.pointerInput(Unit) {
@@ -242,18 +297,64 @@ fun ControlsAndEditorOverlay(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        PillButton3D("SELECT", ssPressed == 1)
-                        PillButton3D("START", ssPressed == 2)
+                        PillButton3D("SELECT", ssPressed == 1, simpleStyle)
+                        PillButton3D("START", ssPressed == 2, simpleStyle)
                     }
                 }
 
-                // Top-Right Action Bar: Optional QuickSave/Load, Optional Rewind, Fast Forward (#ffb) & Menu (#mb)
+                // Link Local PiP Mini Screen (movable/resizable)
+                if (linkActive && settings.linkPip) {
+                    Box(
+                        modifier = edMod(
+                            "pip",
+                            Modifier
+                                .align(Alignment.TopStart)
+                                .padding(top = 56.dp, start = 14.dp)
+                                .size(96.dp, 86.dp)
+                        )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF0A0714))
+                            .border(1.5.dp, Color(0xFF9A78E6), RoundedCornerShape(8.dp))
+                            .clickable(enabled = !editMode) { buzz(); onSwitchPlayer() }
+                    ) {
+                        if (pipBitmap != null) {
+                            Image(pipBitmap, null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+                        }
+                        Text(
+                            if (activePlayer == 0) "P2" else "P1",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(4.dp)
+                                .background(Color(0xAA000000), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+
+                // Top-Right Action Bar: Link Switch, Optional QuickSave/Load, Optional Rewind, Fast Forward (#ffb) & Menu (#mb)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 14.dp, end = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (linkActive || editMode) {
+                        TopIconButton3D(
+                            modifier = edMod("sw", Modifier.size(44.dp)),
+                            active = activePlayer == 1,
+                            editMode = editMode,
+                            onPressChanged = { down ->
+                                if (!down) {
+                                    if (!editMode) { buzz(); onSwitchPlayer() } else onSelectEd("sw")
+                                }
+                            }
+                        ) {
+                            Text(if (activePlayer == 0) "P1" else "P2", color = Color(0xFF4FF08A), fontWeight = FontWeight.Black, fontSize = 13.sp)
+                        }
+                    }
                     if (settings.qslBtn || editMode) {
                         TopIconButton3D(
                             modifier = edMod("qs", Modifier.size(44.dp)),
@@ -356,6 +457,12 @@ fun ControlsAndEditorOverlay(
                 "a" to "Botão A",
                 "b" to "Botão B",
                 "ss" to "Select / Start",
+                "af" to "Auto-Fire A",
+                "sw" to "Trocar P1/P2",
+                "pip" to "Tela P2",
+                "qs" to "Quick Save",
+                "ql" to "Quick Load",
+                "rw" to "Rewind",
                 "ffb" to "Turbo",
                 "mb" to "Menu"
             )
@@ -403,6 +510,7 @@ fun ControlsAndEditorOverlay(
 private fun Dpad3D(
     modifier: Modifier,
     deadzonePct: Int,
+    simpleStyle: Boolean,
     editMode: Boolean,
     onDirMask: (Int) -> Unit
 ) {
@@ -452,6 +560,34 @@ private fun Dpad3D(
             } else Modifier
         )
     ) {
+        if (simpleStyle) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val arm = w / 3f
+                val r = arm * 0.25f
+                drawRoundRect(Color(0x22FFFFFF), Offset(w * 0.333f, 0f), Size(w * 0.334f, h), CornerRadius(r))
+                drawRoundRect(Color(0x22FFFFFF), Offset(0f, h * 0.333f), Size(w, h * 0.334f), CornerRadius(r))
+                drawRoundRect(Color(0x66FFFFFF), Offset(w * 0.333f, 0f), Size(w * 0.334f, h), CornerRadius(r), style = Stroke(width = 2.5f))
+                drawRoundRect(Color(0x66FFFFFF), Offset(0f, h * 0.333f), Size(w, h * 0.334f), CornerRadius(r), style = Stroke(width = 2.5f))
+                fun tri(cx: Float, cy: Float, active: Boolean, dir: Int) {
+                    val s = arm * 0.2f
+                    val p = Path()
+                    when (dir) {
+                        0 -> { p.moveTo(cx, cy - s); p.lineTo(cx + s, cy + s); p.lineTo(cx - s, cy + s) }
+                        1 -> { p.moveTo(cx, cy + s); p.lineTo(cx + s, cy - s); p.lineTo(cx - s, cy - s) }
+                        2 -> { p.moveTo(cx - s, cy); p.lineTo(cx + s, cy - s); p.lineTo(cx + s, cy + s) }
+                        else -> { p.moveTo(cx + s, cy); p.lineTo(cx - s, cy - s); p.lineTo(cx - s, cy + s) }
+                    }
+                    p.close()
+                    drawPath(p, if (active) Color(0xFFFFFFFF) else Color(0x88FFFFFF))
+                }
+                tri(w * 0.5f, arm * 0.5f, (mask and 4) != 0, 0)
+                tri(w * 0.5f, arm * 2.5f, (mask and 8) != 0, 1)
+                tri(arm * 0.5f, h * 0.5f, (mask and 2) != 0, 2)
+                tri(arm * 2.5f, h * 0.5f, (mask and 1) != 0, 3)
+            }
+        } else {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -520,6 +656,7 @@ private fun Dpad3D(
             tri(arm * 0.5f, h * 0.5f, (mask and 2) != 0, 2)
             tri(arm * 2.5f, h * 0.5f, (mask and 1) != 0, 3)
         }
+        }
     }
 }
 
@@ -527,36 +664,57 @@ private fun Dpad3D(
 private fun ActionButton3D(
     label: String,
     modifier: Modifier,
+    simpleStyle: Boolean,
     editMode: Boolean,
     onPressChange: (Boolean) -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
     val ty by animateFloatAsState(if (pressed) 0.05f else -0.08f, tween(60), label = "btn")
 
+    val baseTouchMod = if (!editMode) {
+        Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val d = awaitFirstDown(requireUnconsumed = false)
+                pressed = true
+                onPressChange(true)
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val ch = ev.changes.firstOrNull { it.id == d.id }
+                    if (ch == null || !ch.pressed) break
+                    ch.consume()
+                }
+                pressed = false
+                onPressChange(false)
+            }
+        }
+    } else Modifier
+
+    if (simpleStyle) {
+        Box(
+            modifier = modifier
+                .clip(CircleShape)
+                .background(if (pressed) Color(0x48FFFFFF) else Color(0x20FFFFFF))
+                .border(1.5.dp, Color(0x70FFFFFF), CircleShape)
+                .then(baseTouchMod),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                label,
+                color = Color(0xDDFFFFFF),
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 24.sp
+            )
+        }
+        return
+    }
+
     Box(
         modifier = modifier
             .clip(CircleShape)
             .background(Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))))
             .border(3.dp, Color(0xFF3B2D63), CircleShape)
-            .then(
-                if (!editMode) {
-                    Modifier.pointerInput(Unit) {
-                        awaitEachGesture {
-                            val d = awaitFirstDown(requireUnconsumed = false)
-                            pressed = true
-                            onPressChange(true)
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                val ch = ev.changes.firstOrNull { it.id == d.id }
-                                if (ch == null || !ch.pressed) break
-                                ch.consume()
-                            }
-                            pressed = false
-                            onPressChange(false)
-                        }
-                    }
-                } else Modifier
-            ),
+            .then(baseTouchMod),
         contentAlignment = Alignment.Center
     ) {
         // 3D base shadow rim
@@ -595,8 +753,22 @@ private fun ActionButton3D(
 @Composable
 private fun PillButton3D(
     label: String,
-    pressed: Boolean
+    pressed: Boolean,
+    simpleStyle: Boolean
 ) {
+    if (simpleStyle) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(if (pressed) Color(0x45FFFFFF) else Color(0x20FFFFFF))
+                .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(999.dp))
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(label, color = Color(0xDDFFFFFF), fontWeight = FontWeight.Bold, fontSize = 10.sp)
+        }
+        return
+    }
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))

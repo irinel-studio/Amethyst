@@ -264,6 +264,8 @@ void GbCore::reset() {
     std::memset(rtcLatched_, 0, sizeof(rtcLatched_));
     rtcLatchPrev_ = 0;
     rtcLastSec_ = static_cast<int64_t>(std::time(nullptr));
+    serialActive_ = false;
+    serialCycles_ = 0;
     ak_ = 0.0f; hp0_ = 0.0f; hp1_ = 0.0f;
     frameDirty_ = true;
     updatePages();
@@ -392,7 +394,15 @@ void GbCore::wb(uint16_t a, uint8_t v) {
             case 0xFF00: io_[0] = v & 0x30; return;
             case 0xFF04: div_ = 0; return;
             case 0xFF0F: if_ = v & 31; return;
-            case 0xFF02: if (v == 0x81) if_ |= 8; io_[2] = v; return;
+            case 0xFF02:
+                io_[2] = v;
+                if ((v & 0x81) == 0x81) {
+                    serialActive_ = true;
+                    serialCycles_ = (cgb_ && (v & 2)) ? 128 : 4096;
+                } else if (!(v & 0x80)) {
+                    serialActive_ = false;
+                }
+                return;
             case 0xFF44: return;
             case 0xFF46: {
                 uint16_t base = static_cast<uint16_t>(v) << 8;
@@ -1015,6 +1025,27 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
         }
     }
     div_ = static_cast<uint16_t>(div_ + c);
+    if (serialActive_) {
+        serialCycles_ -= cp;
+        if (serialCycles_ <= 0) {
+            serialActive_ = false;
+            if (linkPeer_ && (linkPeer_->io_[2] & 0x80)) {
+                uint8_t myB = io_[1];
+                uint8_t peerB = linkPeer_->io_[1];
+                io_[1] = peerB;
+                linkPeer_->io_[1] = myB;
+                io_[2] &= 0x7F;
+                linkPeer_->io_[2] &= 0x7F;
+                linkPeer_->serialActive_ = false;
+                if_ |= 8;
+                linkPeer_->if_ |= 8;
+            } else {
+                io_[1] = 0xFF;
+                io_[2] &= 0x7F;
+                if_ |= 8;
+            }
+        }
+    }
     uint8_t t = io_[7];
     if (t & 4) {
         tacc_ += c;
@@ -1057,9 +1088,7 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
     }
 }
 
-void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
-    tickRtc();
-    if (!cheats_.empty()) applySharkCheats();
+GbCore::AudioFrameParams GbCore::buildAudioParams(AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) const {
     AudioFrameParams ap;
     if (audio && !mute && vol > 0.0f) {
         ap.active = true;
@@ -1076,14 +1105,18 @@ void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol,
         ap.invS2 = 65536.0f / sr;
         ap.invS3 = 524288.0f / sr;
     }
+    return ap;
+}
+
+int GbCore::runSlice(int targetCycles, bool skipRender, AudioEngine* audio, const AudioFrameParams& ap) {
     int n = 0;
-    while (n < 70224) {
+    while (n < targetCycles) {
         if (halted_ && !(ie_ & if_ & 31)) {
-            int remFrame = (70224 - n) << dbl_;
+            int rem = (targetCycles - n) << dbl_;
             int toScanline = 456 - dot_;
             if (toScanline <= 0) toScanline = 4;
             int toEvent = toScanline << dbl_;
-            if (toEvent > remFrame) toEvent = remFrame;
+            if (toEvent > rem) toEvent = rem;
             if (io_[7] & 4) {
                 int toTimer = static_cast<int>(kTimerPeriods[io_[7] & 3]) - tacc_;
                 if (toTimer <= 0) toTimer = 4;
@@ -1103,7 +1136,41 @@ void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol,
         adv(c, skipRender, audio, ap);
         n += (c >> dbl_);
     }
+    return n;
+}
+
+void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
+    tickRtc();
+    if (!cheats_.empty()) applySharkCheats();
+    AudioFrameParams ap = buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
+    runSlice(70224, skipRender, audio, ap);
     if (!skipRender) frameDirty_ = true;
+}
+
+void GbCore::runLinkFrame(
+    GbCore& p1, GbCore& p2, int activePlayer,
+    bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
+    p1.tickRtc();
+    p2.tickRtc();
+    if (!p1.cheats_.empty()) p1.applySharkCheats();
+    if (!p2.cheats_.empty()) p2.applySharkCheats();
+    AudioFrameParams apActive = buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
+    AudioFrameParams apSilent;
+    int n1 = 0, n2 = 0;
+    while (n1 < 70224 || n2 < 70224) {
+        if (n1 < 70224) {
+            int slice = std::min(456, 70224 - n1);
+            n1 += p1.runSlice(slice, skipRender && activePlayer == 0, audio, activePlayer == 0 ? apActive : apSilent);
+        }
+        if (n2 < 70224) {
+            int slice = std::min(456, 70224 - n2);
+            n2 += p2.runSlice(slice, skipRender && activePlayer == 1, audio, activePlayer == 1 ? apActive : apSilent);
+        }
+    }
+    if (!skipRender) {
+        p1.frameDirty_ = true;
+        p2.frameDirty_ = true;
+    }
 }
 
 std::vector<uint8_t> GbCore::saveState() const {
