@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstring>
 #include <jni.h>
 #include <mutex>
 #include "gb_core.hpp"
@@ -8,7 +10,7 @@
 namespace {
 GbCore gCore;
 GbCore gCore2;
-GbaCore gGba;
+gba::GBA gGba;
 AudioEngine gAudio;
 GlRenderer gGl;
 std::mutex gMutex;
@@ -31,7 +33,9 @@ Java_com_irinelstudio_amethyst_NativeCore_loadRom(JNIEnv* env, jclass, jbyteArra
         bool isGba = (forceModel == 3) || (sz >= 0xC0 && bytes[0xB2] == 0x96 && (bytes[3] == 0xEA || sz > 0x400000));
         if (isGba) {
             gLinkActive = false;
-            gIsGba = gGba.loadRom(bytes, sz);
+            std::vector<gba::u8> romVec(bytes, bytes + sz);
+            gIsGba = gGba.load_rom(std::move(romVec));
+            if (gIsGba) gGba.reset();
             gGbaFrameDirty = true;
         } else {
             gIsGba = false;
@@ -59,7 +63,7 @@ Java_com_irinelstudio_amethyst_NativeCore_setInput(JNIEnv*, jclass, jint dirsMas
         uint16_t d = static_cast<uint16_t>((~dirsMask) & 0x0Fu);
         uint16_t b = static_cast<uint16_t>((~btnsMask) & 0x3Fu);
         uint16_t mask = static_cast<uint16_t>((b & 0x0Fu) | (d << 4) | ((b & 0x30u) << 4));
-        gGba.setInput(mask);
+        gGba.set_keys(mask);
         return;
     }
     if (gLinkActive && gActivePlayer == 1) {
@@ -232,11 +236,11 @@ JNIEXPORT jintArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_getCartInfo(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
     jint buf[5] = {
-        gIsGba ? gGba.getSaveType() : gCore.getMbc(),
+        gIsGba ? 1 : gCore.getMbc(),
         gIsGba ? 0 : (gCore.hasRtc() ? 1 : 0),
         gIsGba ? 2 : (gCore.isCgb() ? 1 : 0),
-        static_cast<jint>(gIsGba ? gGba.getRomSize() : gCore.getRomSize()),
-        static_cast<jint>(gIsGba ? gGba.getSaveSize() : gCore.getSramSize())
+        static_cast<jint>(gIsGba ? gGba.bus.rom.size() : gCore.getRomSize()),
+        static_cast<jint>(gIsGba ? gGba.bus.sram.size() : gCore.getSramSize())
     };
     jintArray arr = env->NewIntArray(5);
     if (arr) env->SetIntArrayRegion(arr, 0, 5, buf);
@@ -248,7 +252,7 @@ Java_com_irinelstudio_amethyst_NativeCore_runFrame(
     JNIEnv*, jclass, jboolean skipRender, jboolean mute, jfloat vol, jint ffMul, jboolean lowAudioQ) {
     std::lock_guard<std::mutex> lk(gMutex);
     if (gIsGba) {
-        gGba.runFrame(skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
+        gGba.run_frame();
         if (!skipRender) gGbaFrameDirty = true;
     } else if (gLinkActive) {
         GbCore::runLinkFrame(gCore, gCore2, gActivePlayer, skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
@@ -276,13 +280,11 @@ JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_getSramIfDirty(JNIEnv* env, jclass, jboolean force) {
     std::lock_guard<std::mutex> lk(gMutex);
     if (gIsGba) {
-        if (!force && !gGba.isSaveDirty()) return nullptr;
-        size_t sz = gGba.getSaveSize();
-        if (!sz) return nullptr;
+        if (!force) return nullptr;
+        size_t sz = gGba.bus.sram.size();
         jbyteArray arr = env->NewByteArray(static_cast<jsize>(sz));
         if (arr) {
-            env->SetByteArrayRegion(arr, 0, static_cast<jsize>(sz), reinterpret_cast<const jbyte*>(gGba.getSaveData()));
-            gGba.clearSaveDirty();
+            env->SetByteArrayRegion(arr, 0, static_cast<jsize>(sz), reinterpret_cast<const jbyte*>(gGba.bus.sram.data()));
         }
         return arr;
     }
@@ -303,8 +305,12 @@ Java_com_irinelstudio_amethyst_NativeCore_setSram(JNIEnv* env, jclass, jbyteArra
     jsize len = env->GetArrayLength(sramArr);
     jbyte* ptr = env->GetByteArrayElements(sramArr, nullptr);
     if (ptr) {
-        if (gIsGba) gGba.setSaveData(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
-        else gCore.setSramData(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+        if (gIsGba) {
+            size_t n = std::min(static_cast<size_t>(len), gGba.bus.sram.size());
+            std::memcpy(gGba.bus.sram.data(), ptr, n);
+        } else {
+            gCore.setSramData(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+        }
         env->ReleaseByteArrayElements(sramArr, ptr, JNI_ABORT);
     }
 }
@@ -312,7 +318,8 @@ Java_com_irinelstudio_amethyst_NativeCore_setSram(JNIEnv* env, jclass, jbyteArra
 JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_saveState(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    auto st = gIsGba ? gGba.saveState() : gCore.saveState();
+    if (gIsGba) return nullptr;
+    auto st = gCore.saveState();
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(st.size()));
     if (arr) {
         env->SetByteArrayRegion(arr, 0, static_cast<jsize>(st.size()), reinterpret_cast<const jbyte*>(st.data()));
@@ -323,24 +330,22 @@ Java_com_irinelstudio_amethyst_NativeCore_saveState(JNIEnv* env, jclass) {
 JNIEXPORT jboolean JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_loadState(JNIEnv* env, jclass, jbyteArray stateArr) {
     std::lock_guard<std::mutex> lk(gMutex);
+    if (gIsGba) return JNI_FALSE;
     jsize len = env->GetArrayLength(stateArr);
     jbyte* ptr = env->GetByteArrayElements(stateArr, nullptr);
     bool ok = false;
     if (ptr) {
-        ok = gIsGba
-            ? gGba.loadState(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len))
-            : gCore.loadState(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+        ok = gCore.loadState(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
         env->ReleaseByteArrayElements(stateArr, ptr, JNI_ABORT);
     }
     gAudio.clear();
-    gGbaFrameDirty = true;
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_captureRgba(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    const jsize sz = gIsGba ? (240 * 160 * 4) : (160 * 144 * 4);
+    const jsize sz = gIsGba ? (gba::kScreenW * gba::kScreenH * 4) : (160 * 144 * 4);
     const uint32_t* src = gIsGba ? gGba.framebuffer() : gCore.framebuffer();
     jbyteArray arr = env->NewByteArray(sz);
     if (arr) {
@@ -368,8 +373,8 @@ Java_com_irinelstudio_amethyst_NativeCore_glRender(
     {
         std::lock_guard<std::mutex> lk(gMutex);
         if (gIsGba) {
-            fbW = GbaCore::kWidth;
-            fbH = GbaCore::kHeight;
+            fbW = gba::kScreenW;
+            fbH = gba::kScreenH;
             if (gGbaFrameDirty) {
                 gGbaFrameDirty = false;
                 fb = gGba.framebuffer();

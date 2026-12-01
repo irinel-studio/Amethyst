@@ -1,156 +1,166 @@
 #pragma once
-#include <cstdint>
-#include <cstddef>
-#include <vector>
+// ============================================================================
+//  gba_core - núcleo mínimo de emulador de Game Boy Advance (C++17)
+//
+//  Inclui: CPU ARM7TDMI (ARM + Thumb), barramento/mapa de memória, interrupções,
+//          timers, DMA, temporização de vídeo e PPU básica (modos 0, 3, 4, 5).
+//  Não inclui (ainda): sprites, modos 1/2, janelas, blend, áudio, save/flash.
+//  Assume host little-endian.
+// ============================================================================
 #include <array>
+#include <cstdint>
 #include <string>
+#include <vector>
 
-class AudioEngine;
+namespace gba {
 
-class GbaCore {
+using u8 = std::uint8_t;   using s8 = std::int8_t;
+using u16 = std::uint16_t; using s16 = std::int16_t;
+using u32 = std::uint32_t; using s32 = std::int32_t;
+using u64 = std::uint64_t; using s64 = std::int64_t;
+
+constexpr int kScreenW = 240, kScreenH = 160;
+constexpr int kCyclesPerLine = 1232;   // 960 desenho + 272 HBlank
+constexpr int kLinesPerFrame = 228;    // 160 visíveis + 68 VBlank
+
+// Botões (use com GBA::set_keys, 1 = pressionado)
+namespace Key {
+enum : u16 { A = 1, B = 2, Select = 4, Start = 8, Right = 16, Left = 32,
+             Up = 64, Down = 128, R = 256, L = 512 };
+}
+// Bits de IE/IF
+namespace Irq {
+enum : u16 { VBlank = 1, HBlank = 2, VCount = 4, Timer0 = 8, Dma0 = 1 << 8, Keypad = 1 << 12 };
+}
+
+// Offsets de registradores de I/O (a partir de 0x04000000)
+constexpr u32 kDISPCNT = 0x000, kDISPSTAT = 0x004, kVCOUNT = 0x006, kKEYINPUT = 0x130,
+              kIE = 0x200, kIF = 0x202, kIME = 0x208;
+
+// ----------------------------------------------------------------------------
+class Bus {
 public:
-    GbaCore();
-    ~GbaCore() = default;
+    Bus() { reset(); }
+    void reset();                                  // limpa RAM/IO (mantém ROM/BIOS)
+    bool load_rom(std::vector<u8> data);
+    bool load_bios(const std::vector<u8>& data);   // opcional; sem BIOS usa HLE
 
-    bool loadRom(const uint8_t* data, size_t size);
-    void reset();
-    void runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQ);
+    u8  read8(u32 a);   u16 read16(u32 a);   u32 read32(u32 a);
+    void write8(u32 a, u8 v);  void write16(u32 a, u16 v);  void write32(u32 a, u32 v);
 
-    // Bitmask: bits 0..9 = A, B, Select, Start, Right, Left, Up, Down, R, L (active-high or active-low handled inside)
-    void setInput(uint16_t keyMaskActiveHigh);
+    void request_irq(u16 mask) { io[kIF >> 1] |= mask; }
+    bool irq_pending() const { return (io[kIE >> 1] & io[kIF >> 1] & 0x3FFF) != 0; }
+    bool ime() const { return (io[kIME >> 1] & 1) != 0; }
 
-    const uint32_t* framebuffer() const { return fb_.data(); }
-    static constexpr int kWidth = 240;
-    static constexpr int kHeight = 160;
+    void tick_timers(int cycles);
+    void trigger_dma(int timing);                  // 1 = VBlank, 2 = HBlank
 
-    bool isSaveDirty() const { return saveDirty_; }
-    void clearSaveDirty() { saveDirty_ = false; }
-    const uint8_t* getSaveData() const { return saveMem_.data(); }
-    size_t getSaveSize() const { return saveMem_.size(); }
-    void setSaveData(const uint8_t* data, size_t size);
+    // Memória
+    std::array<u8, 0x4000>  bios{};
+    std::array<u8, 0x40000> ewram{};
+    std::array<u8, 0x8000>  iwram{};
+    std::array<u8, 0x400>   pal{};
+    std::array<u8, 0x18000> vram{};
+    std::array<u8, 0x400>   oam{};
+    std::array<u8, 0x10000> sram{};
+    std::vector<u8>         rom;
+    std::array<u16, 0x200>  io{};                  // 0x400 bytes de I/O
 
-    std::vector<uint8_t> saveState() const;
-    bool loadState(const uint8_t* data, size_t size);
-
-    int getSaveType() const { return static_cast<int>(saveType_); }
-    uint32_t getRomSize() const { return static_cast<uint32_t>(rom_.size()); }
+    u16  keyinput = 0x3FF;                         // ativo em 0
+    bool halted = false;
+    bool bios_loaded = false;
 
 private:
-    enum class SaveType : uint8_t { None = 0, Sram32K = 1, Flash64K = 2, Flash128K = 3, Eeprom512 = 4, Eeprom8K = 5 };
-    enum class CpuMode : uint32_t {
-        USR = 0x10, FIQ = 0x11, IRQ = 0x12, SVC = 0x13, ABT = 0x17, UND = 0x1B, SYS = 0x1F
-    };
+    template <class T> T    read(u32 a);
+    template <class T> void write(u32 a, T v);
+    template <class T> T    io_read(u32 a);
+    template <class T> void io_write(u32 a, T v);
+    u16  io_read16(u32 off);
+    void io_write16(u32 off, u16 v);
+    void install_stub_bios();
+    void timer_inc(int i);
+    void latch_dma_src_dst(int i);
+    void latch_dma_count(int i);
+    void run_dma(int i);
 
-    // CPU State
-    uint32_t r_[16]{};
-    uint32_t cpsr_ = 0x1F;
-    uint32_t spsr_ = 0;
-    // Banked registers: [0]=USR/SYS, [1]=FIQ, [2]=IRQ, [3]=SVC, [4]=ABT, [5]=UND
-    uint32_t bankR13_[6]{};
-    uint32_t bankR14_[6]{};
-    uint32_t bankSpsr_[6]{};
-    uint32_t fiqR8_12_[5]{};
-    uint32_t usrR8_12_[5]{};
-
-    bool halted_ = false;
-    bool intrWaitWaiting_ = false;
-    bool ime_ = false;
-    uint16_t ie_ = 0;
-    uint16_t if_ = 0;
-    uint16_t keyInput_ = 0x03FF; // active-low in GBA REG_KEYINPUT
-
-    // Memory
-    std::vector<uint8_t> rom_;
-    std::array<uint8_t, 256 * 1024> ewram_{};
-    std::array<uint8_t, 32 * 1024> iwram_{};
-    std::array<uint8_t, 1024> pal_{};
-    std::array<uint8_t, 96 * 1024> vram_{};
-    std::array<uint8_t, 1024> oam_{};
-    std::array<uint8_t, 1024> io_{};
-    std::vector<uint8_t> saveMem_;
-    SaveType saveType_ = SaveType::Sram32K;
-    bool saveDirty_ = false;
-
-    // Flash state
-    uint8_t flashState_ = 0;
-    uint8_t flashBank_ = 0;
-    bool flashIdMode_ = false;
-
-    // EEPROM state
-    uint8_t eepromState_ = 0;
-    uint64_t eepromShift_ = 0;
-    int eepromBits_ = 0;
-    uint16_t eepromAddr_ = 0;
-    uint64_t eepromReadBuf_ = 0;
-    int eepromReadBits_ = 0;
-
-    // PPU / Framebuffer
-    std::array<uint32_t, kWidth * kHeight> fb_{};
-    std::array<uint32_t, 32768> rgb555Lut_{};
-    uint16_t vcount_ = 0;
-    int32_t bg2RefX_ = 0, bg2RefY_ = 0;
-    int32_t bg3RefX_ = 0, bg3RefY_ = 0;
-
-    // Timers (4)
-    uint16_t tmReload_[4]{};
-    uint16_t tmCnt_[4]{};
-    uint32_t tmAcc_[4]{};
-    uint16_t tmVal_[4]{};
-
-    // DMA (4)
-    uint32_t dmaSrc_[4]{};
-    uint32_t dmaDst_[4]{};
-    uint32_t dmaCntVal_[4]{};
-    uint16_t dmaCtrl_[4]{};
-    uint32_t dmaIntSrc_[4]{};
-    uint32_t dmaIntDst_[4]{};
-    uint32_t dmaIntCnt_[4]{};
-
-    // Direct Sound FIFOs (A & B)
-    int8_t fifoA_[32]{};
-    int8_t fifoB_[32]{};
-    uint8_t fifoARd_ = 0, fifoAWr_ = 0, fifoACnt_ = 0;
-    uint8_t fifoBRd_ = 0, fifoBWr_ = 0, fifoBCnt_ = 0;
-    int8_t dsSampleA_ = 0, dsSampleB_ = 0;
-    float audioAccum_ = 0.0f;
-    std::vector<float> audioBuf_;
-
-    // Helpers
-    void detectSaveType();
-    static int modeIndex(uint32_t m);
-    void switchMode(uint32_t newMode);
-    void raiseIrq(uint16_t bit);
-    void checkIrq();
-
-    // Fast Memory Bus
-    uint8_t r8(uint32_t addr);
-    uint16_t r16(uint32_t addr);
-    uint32_t r32(uint32_t addr);
-    void w8(uint32_t addr, uint8_t val);
-    void w16(uint32_t addr, uint16_t val);
-    void w32(uint32_t addr, uint32_t val);
-
-    uint16_t fetch16(uint32_t addr) const;
-    uint32_t fetch32(uint32_t addr) const;
-
-    // CPU Execution
-    int stepArm();
-    int stepThumb();
-    bool checkCond(uint32_t cond) const;
-    void execSwi(uint8_t num);
-    void setNZ(uint32_t res);
-    void setAddFlags(uint32_t a, uint32_t b, uint32_t res);
-    void setSubFlags(uint32_t a, uint32_t b, uint32_t res);
-    uint32_t barrelShift(uint32_t val, uint32_t shiftType, uint32_t amount, bool regShift, bool& carryOut);
-
-    // DMA & Timers
-    void triggerDma(int timing);
-    void runDmaChannel(int ch);
-    void tickTimers(int cycles);
-    void onTimerOverflow(int ch);
-
-    // PPU
-    void renderScanline(int y);
-    void renderBgMode012(int y, int bg, uint16_t bgcnt, uint32_t* line, uint8_t* prio, bool affine);
-    void renderSprites(int y, uint32_t* line, uint8_t* prio, uint8_t* objMask);
+    struct Timer { u16 counter = 0; u32 acc = 0; } timers_[4];
+    struct Dma { u32 src = 0, dst = 0, count = 0; } dma_[4];
 };
+
+// ----------------------------------------------------------------------------
+class CPU {
+public:
+    explicit CPU(Bus& b) : bus(b) {}
+    void reset(bool skip_bios = true);
+    int  step();                                   // executa 1 instrução, devolve ciclos
+
+    u32 r[16] = {};                                // r15 = endereço da PRÓXIMA instrução durante a execução
+    u32 cpsr = 0x1F;
+    Bus& bus;
+
+private:
+    bool thumb() const { return cpsr & 0x20; }
+    u32  get(int i) const { return i == 15 ? r[15] + (thumb() ? 2 : 4) : r[i]; }
+    void set_pc(u32 v) { r[15] = v & (thumb() ? ~1u : ~3u); }
+    bool check_cond(u32 c) const;
+    void set_nz(u32 v);
+    void set_c(bool c) { cpsr = (cpsr & ~(1u << 29)) | ((u32)c << 29); }
+    bool flag_c() const { return (cpsr >> 29) & 1; }
+    u32  alu_add(u32 a, u32 b, u32 c, bool s);
+    u32  shift(u32 type, u32 v, u32 amt, bool& c, bool imm);
+    void bx(u32 t);
+
+    static int bank_of(u32 mode);
+    void switch_mode(u32 mode);
+    u32& user_reg(int i);
+    u32  cur_spsr() const;
+    void restore_spsr();
+    void msr(u32 op, u32 val);
+    void enter_exception(u32 mode, u32 vector, u32 ret);
+    void do_swi(u32 n);
+    bool swi_hle(u32 n);
+
+    void exec_arm(u32 op);
+    void exec_thumb(u16 op);
+    void data_proc(u32 op);
+    void psr_transfer(u32 op);
+    void mul(u32 op);
+    void mul_long(u32 op);
+    void swp(u32 op);
+    void halfword_transfer(u32 op);
+    void single_transfer(u32 op);
+    void block_transfer(u32 op);
+    void undefined();
+
+    u32 bank_sp_[6] = {}, bank_lr_[6] = {}, spsr_[6] = {};
+    u32 fiq_hi_[5] = {}, usr_hi_[5] = {};
+    u16 wait_mask_ = 0;                            // IntrWait / VBlankIntrWait (HLE)
+    int cycles_ = 1;
+};
+
+// ----------------------------------------------------------------------------
+class GBA {
+public:
+    GBA() : cpu(bus) {}
+    bool load_rom_file(const std::string& path);
+    bool load_bios_file(const std::string& path);
+    bool load_rom(std::vector<u8> data) { return bus.load_rom(std::move(data)); }
+    void reset();
+    void run_frame();                              // ~280896 ciclos
+    void set_keys(u16 pressed_mask) { bus.keyinput = (u16)(~pressed_mask & 0x3FF); }
+    const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
+
+    Bus bus;
+    CPU cpu;
+
+private:
+    void advance_video(int cycles);
+    void render_scanline(int y);
+    void draw_text_bg(int bg, int y, u32* out);
+
+    std::array<u32, kScreenW * kScreenH> fb_{};
+    int line_cycles_ = 0, vcount_ = 0, frame_cycles_ = 0;
+    bool in_hblank_ = false;
+};
+
+}  // namespace gba
