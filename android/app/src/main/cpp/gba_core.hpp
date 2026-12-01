@@ -185,18 +185,16 @@ inline void Bus::write8(u32 a, u8 v) {
 }
 
 inline void Bus::write16(u32 a, u16 v) {
-    a &= ~1u;
     const u32 region = a >> 24;
-    if (region == 3) { std::memcpy(&iwram[a & 0x7FFFu], &v, 2); return; }
-    if (region == 2) { std::memcpy(&ewram[a & 0x3FFFFu], &v, 2); return; }
+    if (region == 3) { std::memcpy(&iwram[a & 0x7FFEu], &v, 2); return; }
+    if (region == 2) { std::memcpy(&ewram[a & 0x3FFFEu], &v, 2); return; }
     write_slow16(a, v);
 }
 
 inline void Bus::write32(u32 a, u32 v) {
-    a &= ~3u;
     const u32 region = a >> 24;
-    if (region == 3) { std::memcpy(&iwram[a & 0x7FFFu], &v, 4); return; }
-    if (region == 2) { std::memcpy(&ewram[a & 0x3FFFFu], &v, 4); return; }
+    if (region == 3) { std::memcpy(&iwram[a & 0x7FFCu], &v, 4); return; }
+    if (region == 2) { std::memcpy(&ewram[a & 0x3FFFCu], &v, 4); return; }
     write_slow32(a, v);
 }
 

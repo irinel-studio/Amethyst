@@ -149,6 +149,7 @@ template <class T> T Bus::read_slow(u32 a) {
 }
 
 template <class T> void Bus::write_slow(u32 a, T v) {
+    const u32 orig_a = a;
     const u32 region = a >> 24;
     if constexpr (sizeof(T) > 1) a &= ~(u32)(sizeof(T) - 1);
     switch (region) {
@@ -214,8 +215,8 @@ template <class T> void Bus::write_slow(u32 a, T v) {
             break;
         }
         case 0xE: case 0xF: {
-            u32 off = a & 0xFFFF;
-            u8 b = (u8)v;
+            u32 off = orig_a & 0xFFFF;
+            u8 b = (u8)((u32)v >> ((orig_a & (sizeof(T) - 1)) * 8));
             if (save_kind != 0 && !flash.empty()) {
                 if (flash_state == 0xA0) {
                     u32 full = ((u32)flash_bank << 16) | off;
@@ -1345,7 +1346,7 @@ void CPU::halfword_transfer(u32 op) {
         if (rd == 15) set_pc(v); else r[rd] = v;
         cycles_ += 2;
     } else {
-        bus.write16(addr & ~1u, (u16)(get(rd) + (rd == 15 ? 4 : 0)));
+        bus.write16(addr, (u16)(get(rd) + (rd == 15 ? 4 : 0)));
         if (w || !p) r[rn] = nb;
         cycles_ += 1;
     }
@@ -1366,7 +1367,7 @@ void CPU::single_transfer(u32 op) {
         cycles_ += 2;
     } else {
         u32 v = get(rd) + (rd == 15 ? 4 : 0);
-        if (b) bus.write8(addr, (u8)v); else bus.write32(addr & ~3u, v);
+        if (b) bus.write8(addr, (u8)v); else bus.write32(addr, v);
         if (!p || w) r[rn] = nb;
         cycles_ += 1;
     }
@@ -1470,10 +1471,10 @@ void CPU::exec_thumb(u16 op) {
                     bool l = op & 0x800, b = op & 0x400;
                     if (l) r[rd] = b ? bus.read8(addr) : ror32(bus.read32(addr & ~3u), (addr & 3) * 8);
                     else if (b) bus.write8(addr, (u8)r[rd]);
-                    else bus.write32(addr & ~3u, r[rd]);
+                    else bus.write32(addr, r[rd]);
                 } else {
                     switch ((op >> 10) & 3) {
-                        case 0: bus.write16(addr & ~1u, (u16)r[rd]); break;
+                        case 0: bus.write16(addr, (u16)r[rd]); break;
                         case 1: r[rd] = (u32)(s32)(s8)bus.read8(addr); break;
                         case 2: r[rd] = ror32(bus.read16(addr & ~1u), (addr & 1) * 8); break;
                         default: r[rd] = (addr & 1) ? (u32)(s32)(s8)bus.read8(addr)
@@ -1489,7 +1490,7 @@ void CPU::exec_thumb(u16 op) {
             int rd = op & 7; bool b = op & 0x1000, l = op & 0x800;
             if (b) { u32 a = rb + off; if (l) r[rd] = bus.read8(a); else bus.write8(a, (u8)r[rd]); }
             else { u32 a = rb + off * 4;
-                   if (l) r[rd] = ror32(bus.read32(a & ~3u), (a & 3) * 8); else bus.write32(a & ~3u, r[rd]); }
+                   if (l) r[rd] = ror32(bus.read32(a & ~3u), (a & 3) * 8); else bus.write32(a, r[rd]); }
             cycles_ += 1;
             return;
         }
@@ -1497,11 +1498,11 @@ void CPU::exec_thumb(u16 op) {
             if (!(op & 0x1000)) {                              // LDRH/STRH imm
                 u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 2; int rd = op & 7;
                 if (op & 0x800) r[rd] = ror32(bus.read16(a & ~1u), (a & 1) * 8);
-                else bus.write16(a & ~1u, (u16)r[rd]);
+                else bus.write16(a, (u16)r[rd]);
             } else {                                           // LDR/STR sp-relative
                 int rd = (op >> 8) & 7; u32 a = r[13] + (u32)(op & 0xFF) * 4;
                 if (op & 0x800) r[rd] = ror32(bus.read32(a & ~3u), (a & 3) * 8);
-                else bus.write32(a & ~3u, r[rd]);
+                else bus.write32(a, r[rd]);
             }
             cycles_ += 1;
             return;
