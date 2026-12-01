@@ -1319,28 +1319,35 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio,
     const u32 hofs = bus.io[(0x10 >> 1) + bg * 2] & 0x1FF, vofs = bus.io[(0x12 >> 1) + bg * 2] & 0x1FF;
     const u32 w = (size & 1) ? 512 : 256, h = (size & 2) ? 512 : 256;
     const u32 sy = (y + vofs) & (h - 1);
+    const u32 ty = sy >> 3, py0 = sy & 7;
+    const u32 yblk = (size >= 2) ? ((ty >> 5) << (size == 3 ? 1 : 0)) : 0;
+    const u32 rowBase = scrbase + yblk * 0x800 + (ty & 31) * 64;
     const u8 lbit = (u8)(1u << bg);
-    auto v8 = [&](u32 off) -> u32 { return off < 0x18000 ? bus.vram[off] : 0; };
+    const u8* vram = bus.vram.data();
+    const u8* pal = bus.pal.data();
     for (int x = 0; x < kScreenW; ++x) {
         if (!(win_mask[x] & lbit)) continue;
         if (prio[x] <= bg_prio) continue;
         u32 sx = (x + hofs) & (w - 1);
-        u32 tx = sx >> 3, ty = sy >> 3;
-        u32 blk = size == 0 ? 0 : size == 1 ? (tx >> 5) : size == 2 ? (ty >> 5) : (tx >> 5) + ((ty >> 5) << 1);
-        u32 eoff = scrbase + blk * 0x800 + (((ty & 31) * 32 + (tx & 31)) * 2);
+        u32 tx = sx >> 3;
+        u32 eoff = rowBase + ((size & 1) ? (tx >> 5) * 0x800 : 0) + (tx & 31) * 2;
         if (eoff + 1 >= 0x18000) continue;
-        u16 e = rd<u16>(&bus.vram[eoff]);
-        u32 tile = e & 0x3FF, px = sx & 7, py = sy & 7;
+        u16 e = rd<u16>(&vram[eoff]);
+        u32 tile = e & 0x3FF, px = sx & 7, py = py0;
         if (e & 0x400) px = 7 - px;
         if (e & 0x800) py = 7 - py;
         u32 idx, pidx;
-        if (bpp8) { idx = v8(charbase + tile * 64 + py * 8 + px); pidx = idx; }
-        else {
-            u32 byte = v8(charbase + tile * 32 + py * 4 + (px >> 1));
+        if (bpp8) {
+            u32 addr = charbase + tile * 64 + py * 8 + px;
+            idx = addr < 0x18000 ? vram[addr] : 0;
+            pidx = idx;
+        } else {
+            u32 addr = charbase + tile * 32 + py * 4 + (px >> 1);
+            u32 byte = addr < 0x18000 ? vram[addr] : 0;
             idx = (px & 1) ? byte >> 4 : byte & 15;
             pidx = (u32)(e >> 12) * 16 + idx;
         }
-        if (idx) { out[x] = rgb555_lut_[rd<u16>(&bus.pal[pidx * 2]) & 0x7FFFu]; prio[x] = bg_prio; layer[x] = lbit; }
+        if (idx) { out[x] = rgb555_lut_[rd<u16>(&pal[pidx * 2]) & 0x7FFFu]; prio[x] = bg_prio; layer[x] = lbit; }
     }
 }
 

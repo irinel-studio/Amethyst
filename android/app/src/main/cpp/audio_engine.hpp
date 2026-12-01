@@ -34,4 +34,6 @@ private:
     float lpL_ = 0.0f;
     float lpR_ = 0.0f;
     float gain_ = 0.0f;
+    bool primed_ = false;
+    uint32_t prebufferFrames_ = 1536;
 };

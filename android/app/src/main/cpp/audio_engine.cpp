@@ -33,6 +33,7 @@ bool AudioEngine::start(int bufferMode) {
     sampleRate_ = AAudioStream_getSampleRate(stream_);
     int32_t burst = AAudioStream_getFramesPerBurst(stream_);
     int mult = (bufferMode == 0) ? 3 : (bufferMode == 2) ? 8 : 5;
+    prebufferFrames_ = (bufferMode == 0) ? 1024u : (bufferMode == 2) ? 2400u : 1600u;
     if (burst > 0) {
         AAudioStream_setBufferSizeInFrames(stream_, std::max(burst * mult, 1536));
     }
@@ -61,6 +62,7 @@ void AudioEngine::clear() {
     readIdx_.store(writeIdx_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     lastL_ = 0.0f;
     lastR_ = 0.0f;
+    primed_ = false;
 }
 
 int AudioEngine::available() const {
@@ -101,9 +103,20 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
     uint32_t w = writeIdx_.load(std::memory_order_acquire);
     uint32_t r = readIdx_.load(std::memory_order_relaxed);
     uint32_t av = (w - r) & kBufMask;
+    if (!primed_) {
+        if (av < prebufferFrames_) {
+            std::fill(out, out + numFrames * 2, 0.0f);
+            gain_ = 0.0f;
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
+        primed_ = true;
+    }
     if (av > 6144) {
-        r = w - 2048;
-        av = 2048;
+        r = w - prebufferFrames_ - 512u;
+        av = prebufferFrames_ + 512u;
+    }
+    if (av == 0) {
+        primed_ = false;
     }
     for (int32_t i = 0; i < numFrames; ++i) {
         if (av > 0) {
