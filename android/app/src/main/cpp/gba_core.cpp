@@ -549,22 +549,23 @@ void Bus::step_apu_32768(float& outL, float& outR) {
 
     const u16 sndL = io[0x80 >> 1], sndH = io[0x82 >> 1];
     const float psgScale = ((sndH & 3) == 0) ? 0.25f : ((sndH & 3) == 1) ? 0.5f : 1.0f;
+    chS[3] *= 0.50f; // atenua ruído branco Ch4 para não encobrir música DirectSound
     float pL = 0.0f, pR = 0.0f;
     for (int c = 0; c < 4; ++c) {
         if (sndL & (0x1000 << c)) pL += chS[c];
         if (sndL & (0x0100 << c)) pR += chS[c];
     }
-    pL *= ((float)((sndL >> 4) & 7) / 7.0f) * 0.055f * psgScale;
-    pR *= ((float)(sndL & 7) / 7.0f) * 0.055f * psgScale;
+    pL *= ((float)((sndL >> 4) & 7) / 7.0f) * 0.06f * psgScale;
+    pR *= ((float)(sndL & 7) / 7.0f) * 0.06f * psgScale;
 
     float dsL = 0.0f, dsR = 0.0f;
     if (sndH & 0x0300) {
-        float a = (sndH & 0x0004) ? (ds_a * (0.45f / 128.0f)) : (ds_a * (0.225f / 128.0f));
+        float a = (sndH & 0x0004) ? (ds_a * (0.85f / 128.0f)) : (ds_a * (0.425f / 128.0f));
         if (sndH & 0x0200) dsL += a;
         if (sndH & 0x0100) dsR += a;
     }
     if (sndH & 0x3000) {
-        float b = (sndH & 0x0008) ? (ds_b * (0.45f / 128.0f)) : (ds_b * (0.225f / 128.0f));
+        float b = (sndH & 0x0008) ? (ds_b * (0.85f / 128.0f)) : (ds_b * (0.425f / 128.0f));
         if (sndH & 0x2000) dsL += b;
         if (sndH & 0x1000) dsR += b;
     }
@@ -1584,6 +1585,7 @@ void GBA::reset() {
     apu_wr_ = apu_rd_ = 0;
     apu_cyc_acc_ = 0;
     apu_prev_l_ = apu_prev_r_ = apu_curr_l_ = apu_curr_r_ = 0.0f;
+    apu_lp_l_ = apu_lp_r_ = 0.0f;
     resamp_pos_ = pull_pos_ = 0.0;
     pull_prev_l_ = pull_prev_r_ = 0;
     dc_in_l_ = dc_in_r_ = dc_out_l_ = dc_out_r_ = 0.0f;
@@ -1652,10 +1654,14 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
             float sL = 0.0f, sR = 0.0f;
             bus.step_apu_32768(sL, sR);
 
+            // Filtro passa-baixa de reconstrução (~8 kHz @ 32768 Hz) para remover chiado de aliasing DirectSound/Ch4
+            apu_lp_l_ += (sL - apu_lp_l_) * 0.38f;
+            apu_lp_r_ += (sR - apu_lp_r_) * 0.38f;
+
             apu_prev_l_ = apu_curr_l_;
             apu_prev_r_ = apu_curr_r_;
-            apu_curr_l_ = sL;
-            apu_curr_r_ = sR;
+            apu_curr_l_ = apu_lp_l_;
+            apu_curr_r_ = apu_lp_r_;
 
             if (((apu_wr_ - apu_rd_) & kApuRingMask) < (u32)(kApuRingSize - 2)) {
                 const u32 idx = (apu_wr_ & kApuRingMask) * 2u;

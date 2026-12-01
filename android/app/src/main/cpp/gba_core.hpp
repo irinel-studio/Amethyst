@@ -283,6 +283,7 @@ private:
     int apu_cyc_acc_ = 0;
     float apu_prev_l_ = 0.0f, apu_prev_r_ = 0.0f;
     float apu_curr_l_ = 0.0f, apu_curr_r_ = 0.0f;
+    float apu_lp_l_ = 0.0f, apu_lp_r_ = 0.0f;
     double resamp_pos_ = 0.0;
     double pull_pos_ = 0.0;
     int16_t pull_prev_l_ = 0, pull_prev_r_ = 0;
