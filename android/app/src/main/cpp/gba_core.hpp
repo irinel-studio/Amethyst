@@ -129,7 +129,14 @@ private:
     void run_dma(int i);
 
     struct Timer { u16 counter = 0; u32 acc = 0; } timers_[4];
-    struct Dma { u32 src = 0, dst = 0, count = 0; } dma_[4];
+    struct Dma { u32 src = 0, dst = 0, count = 0; bool dirty_src = false; } dma_[4];
+    std::vector<u8> eeprom_;
+    u8 eeprom_state_ = 0;
+    u16 eeprom_addr_ = 0;
+    u8 eeprom_bits_ = 0;
+    u64 eeprom_shift_ = 0;
+    bool eeprom_is_14bit_ = false;
+    bool has_eeprom_ = false;
 };
 
 inline u8 Bus::read8(u32 a) {

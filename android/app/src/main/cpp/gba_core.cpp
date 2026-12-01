@@ -68,6 +68,8 @@ void Bus::reset() {
     active_timers_mask = 0;
     for (auto& t : timers_) t = Timer{};
     for (auto& d : dma_) d = Dma{};
+    if (!eeprom_.empty()) std::fill(eeprom_.begin(), eeprom_.end(), 0xFF);
+    eeprom_state_ = 0; eeprom_addr_ = 0; eeprom_bits_ = 0; eeprom_shift_ = 0;
     if (!bios_loaded) install_stub_bios();
 }
 
@@ -84,6 +86,9 @@ bool Bus::load_rom(std::vector<u8> data) {
     if (has_tag("FLASH1M_V")) { save_kind = 2; flash.assign(128 * 1024, 0xFF); }
     else if (has_tag("FLASH512_V") || has_tag("FLASH_V")) { save_kind = 1; flash.assign(64 * 1024, 0xFF); }
     else flash.clear();
+    has_eeprom_ = has_tag("EEPROM_V");
+    if (has_eeprom_) { eeprom_.assign(8192, 0xFF); eeprom_is_14bit_ = false; }
+    else eeprom_.clear();
     return true;
 }
 
@@ -98,6 +103,19 @@ template <class T> T Bus::read_slow(u32 a) {
     const u32 region = a >> 24;
     if constexpr (sizeof(T) > 1) a &= ~(u32)(sizeof(T) - 1);
     if (region >= 0x8 && region <= 0xD) {
+        if (region == 0xD && has_eeprom_ && (rom.size() <= 0x1000000u || a >= 0x0DFFFF00u)) {
+            if (eeprom_state_ == 3) {
+                u16 bit = 0;
+                if (eeprom_bits_ >= 4 && eeprom_bits_ < 68) {
+                    int di = eeprom_bits_ - 4;
+                    u32 byteOff = ((u32)eeprom_addr_ * 8u + (u32)(di >> 3)) & 0x1FFFu;
+                    bit = (eeprom_[byteOff] >> (7 - (di & 7))) & 1u;
+                }
+                if (++eeprom_bits_ >= 68) { eeprom_state_ = 0; eeprom_bits_ = 0; }
+                return (T)bit;
+            }
+            return (T)1;
+        }
         u32 o = a & 0x1FFFFFF;
         if (o + sizeof(T) <= rom.size()) return rd<T>(&rom[o]);
         u32 v = ((a >> 1) & 0xFFFF) | ((((a + 2) >> 1) & 0xFFFF) << 16);  // open bus da ROM
@@ -152,6 +170,49 @@ template <class T> void Bus::write_slow(u32 a, T v) {
         case 0x7:
             if constexpr (sizeof(T) > 1) wr<T>(&oam[a & 0x3FF], v);
             break;
+        case 0xD: {
+            if (has_eeprom_ && (rom.size() <= 0x1000000u || a >= 0x0DFFFF00u)) {
+                u8 bit = (u8)(v & 1);
+                if (eeprom_state_ == 0) {
+                    if (bit == 1) { eeprom_state_ = 1; eeprom_bits_ = 0; eeprom_shift_ = 0; }
+                } else if (eeprom_state_ == 1) {
+                    eeprom_state_ = (bit == 1) ? 2 : 4; // 2=read, 4=write
+                    eeprom_bits_ = 0; eeprom_shift_ = 0;
+                } else if (eeprom_state_ == 2) { // read addr + stop
+                    int addrBits = eeprom_is_14bit_ ? 14 : 6;
+                    if (eeprom_bits_ < addrBits) {
+                        eeprom_shift_ = (eeprom_shift_ << 1) | bit;
+                        ++eeprom_bits_;
+                    } else {
+                        eeprom_addr_ = (u16)(eeprom_shift_ & 0x3FFu);
+                        eeprom_state_ = 3;
+                        eeprom_bits_ = 0;
+                    }
+                } else if (eeprom_state_ == 4) { // write addr (6/14) + 64 data + stop
+                    int addrBits = eeprom_is_14bit_ ? 14 : 6;
+                    if (eeprom_bits_ < addrBits) {
+                        eeprom_shift_ = (eeprom_shift_ << 1) | bit;
+                        ++eeprom_bits_;
+                        if (eeprom_bits_ == addrBits) {
+                            eeprom_addr_ = (u16)(eeprom_shift_ & 0x3FFu);
+                            eeprom_shift_ = 0;
+                        }
+                    } else if (eeprom_bits_ < addrBits + 64) {
+                        eeprom_shift_ = (eeprom_shift_ << 1) | bit;
+                        ++eeprom_bits_;
+                        if (eeprom_bits_ == addrBits + 64) {
+                            u32 base = ((u32)eeprom_addr_ * 8u) & 0x1FF8u;
+                            for (int b = 0; b < 8; ++b)
+                                eeprom_[base + b] = (u8)((eeprom_shift_ >> ((7 - b) * 8)) & 0xFFu);
+                        }
+                    } else {
+                        eeprom_state_ = 0;
+                        eeprom_bits_ = 0;
+                    }
+                }
+            }
+            break;
+        }
         case 0xE: case 0xF: {
             u32 off = a & 0xFFFF;
             u8 b = (u8)v;
@@ -301,10 +362,13 @@ void Bus::io_write16(u32 off, u16 v) {
     if (off >= 0xB0 && off < 0xE0) {                        // DMA
         bool was = io[idx] & 0x8000;
         io[idx] = v;
-        if ((off - 0xB0) % 12 == 10) {
-            int i = (off - 0xB0) / 12;
-            if (!was && (v & 0x8000)) {
+        int i = (off - 0xB0) / 12;
+        int reg = (off - 0xB0) % 12;
+        if (reg < 4) dma_[i].dirty_src = true;
+        if (reg == 10) {
+            if ((!was || dma_[i].dirty_src) && (v & 0x8000)) {
                 latch_dma_src_dst(i); latch_dma_count(i);
+                dma_[i].dirty_src = false;
                 if (((v >> 12) & 3) == 0) run_dma(i);       // imediato
             }
         }
@@ -676,6 +740,10 @@ void Bus::latch_dma_count(int i) {
 
 void Bus::run_dma(int i) {
     Dma& d = dma_[i];
+    if (i == 3 && has_eeprom_ && (d.dst >> 24) == 0xD) {
+        if (d.count == 17 || d.count == 81) eeprom_is_14bit_ = true;
+        else if (d.count == 9 || d.count == 73) eeprom_is_14bit_ = false;
+    }
     const u32 cidx = ((0xB0 + 12 * i) >> 1) + 5;
     u16 ctl = io[cidx];
     bool w32 = ctl & 0x400;
@@ -867,6 +935,17 @@ bool CPU::swi_hle(u32 n) {
             if (f & 0x04) bus.pal.fill(0);
             if (f & 0x08) bus.vram.fill(0);
             if (f & 0x10) bus.oam.fill(0);
+            if (f & 0x40) {
+                for (u32 a = 0x60; a < 0x88; a += 2) bus.io[a >> 1] = 0;
+                bus.io[0x88 >> 1] = 0x0200;
+                for (auto& c : bus.psg) c = Bus::PsgCh{};
+                bus.fifo_a_rd = bus.fifo_a_wr = bus.fifo_a_cnt = 0;
+                bus.fifo_b_rd = bus.fifo_b_wr = bus.fifo_b_cnt = 0;
+                bus.ds_a = bus.ds_b = 0;
+            }
+            if (f & 0x80) {
+                for (u32 a = 0; a < 0x60; a += 2) bus.io[a >> 1] = 0;
+            }
             return true;
         }
         case 0x02: bus.halted = true; return true;                       // Halt
