@@ -99,7 +99,8 @@ public:
     int frame_seq_acc = 0, frame_seq_step = 0;
     u8 active_timers_mask = 0;
     void psg_write(u32 off, u16 v, bool can_trigger = true);
-    void psg_step_sample(float& outL, float& outR, float sr);
+    void step_apu_32768(float& outL, float& outR);
+    void push_fifo8(int ch, u8 val);
     void push_fifo(int ch, u32 val);
     void push_fifo16(int ch, u16 val);
     void trigger_fifo_dma_for(u32 fifo_addr, int fallback_ch);
@@ -252,6 +253,7 @@ public:
     bool load_rom(std::vector<u8> data) { return bus.load_rom(std::move(data)); }
     void reset();
     void run_frame(AudioEngine* audio = nullptr, bool mute = false, float vol = 1.0f, int ffMul = 1, bool skipRender = false);
+    int  pull_audio(int16_t* stereo, int frames, int out_sample_rate = 48000);
     void set_keys(u16 pressed_mask) { bus.keyinput = (u16)(~pressed_mask & 0x3FF); }
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
 
@@ -265,10 +267,18 @@ private:
     void draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask);
     void draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* obj_win, const u8* win_mask, bool check_win, bool* has_semi = nullptr);
 
+    static constexpr int kApuRingSize = 4096;
+    static constexpr int kApuRingMask = kApuRingSize - 1;
     std::array<u32, kScreenW * kScreenH> fb_{};
     std::array<u32, 32768> rgb555_lut_{};
-    double audio_acc_ = 0.0;
-    float ds_lp_l_ = 0.0f, ds_lp_r_ = 0.0f;
+    std::array<int16_t, kApuRingSize * 2> apu_ring_{};
+    u32 apu_wr_ = 0, apu_rd_ = 0;
+    int apu_cyc_acc_ = 0;
+    float apu_prev_l_ = 0.0f, apu_prev_r_ = 0.0f;
+    float apu_curr_l_ = 0.0f, apu_curr_r_ = 0.0f;
+    double resamp_pos_ = 0.0;
+    double pull_pos_ = 0.0;
+    int16_t pull_prev_l_ = 0, pull_prev_r_ = 0;
     float dc_in_l_ = 0.0f, dc_in_r_ = 0.0f, dc_out_l_ = 0.0f, dc_out_r_ = 0.0f;
     int line_cycles_ = 0, vcount_ = 0, frame_cycles_ = 0;
     bool in_hblank_ = false;

@@ -208,9 +208,17 @@ template <class T> void Bus::io_write(u32 a, T v) {
     else if constexpr (sizeof(T) == 2) io_write16(off, (u16)v);
     else {
         if (off == 0x301) { halted = true; return; }       // HALTCNT
+        if (off >= 0x0A0 && off < 0x0A4) { push_fifo8(0, (u8)v); return; }
+        if (off >= 0x0A4 && off < 0x0A8) { push_fifo8(1, (u8)v); return; }
         u32 base = off & ~1u;
         u16 cur = (base == kIF) ? 0 : io[base >> 1];       // IF: só o byte escrito confirma
         cur = (off & 1) ? (u16)((cur & 0x00FF) | ((u32)v << 8)) : (u16)((cur & 0xFF00) | v);
+        if (base >= 0x60 && base < 0x80) {
+            io[base >> 1] = cur;
+            bool can_trig = (off & 1) != 0;
+            psg_write(base, cur, can_trig);
+            return;
+        }
         io_write16(base, cur);
     }
 }
@@ -222,6 +230,10 @@ u16 Bus::io_read16(u32 off) {
         return (u16)((io[0x84 >> 1] & 0x80u)
             | (psg[0].on ? 1u : 0u) | (psg[1].on ? 2u : 0u)
             | (psg[2].on ? 4u : 0u) | (psg[3].on ? 8u : 0u));
+    }
+    if (off >= 0x90 && off < 0xA0) {
+        u32 base = (off - 0x90) + ((io[0x70 >> 1] & 0x40) ? 0 : 16);
+        return (u16)(wave_ram[base] | ((u16)wave_ram[base + 1] << 8));
     }
     if (off >= 0x100 && off < 0x110 && !(off & 2)) return timers_[(off - 0x100) >> 2].counter;
     return io[off >> 1];
@@ -252,6 +264,7 @@ void Bus::io_write16(u32 off, u16 v) {
         io[idx] = (io[idx] & 0x0F) | (v & 0x80);
         return;
     }
+    if (off == 0x88) { io[idx] = v & 0xC3FEu; return; }      // SOUNDBIAS
     if (off >= 0x60 && off < 0x80) { io[idx] = v; psg_write(off, v); return; }
     if (off >= 0x90 && off < 0xA0) {
         u32 base = (off - 0x90) + ((io[0x70 >> 1] & 0x40) ? 0 : 16);
@@ -367,11 +380,15 @@ void Bus::psg_write(u32 off, u16 v, bool can_trigger) {
     }
 }
 
-void Bus::psg_step_sample(float& outL, float& outR, float sr) {
-    static constexpr float kDuty[4] = {0.125f, 0.25f, 0.5f, 0.75f};
-    frame_seq_acc += (int)(16777216.0f / sr);
-    while (frame_seq_acc >= 32768) {
-        frame_seq_acc -= 32768;
+void Bus::step_apu_32768(float& outL, float& outR) {
+    if (!(io[0x84 >> 1] & 0x80)) {
+        outL = outR = 0.0f;
+        return;
+    }
+
+    // Sequenciador de frames a 512 Hz: 32768 Hz / 64 = 512 Hz exatos
+    if (++frame_seq_acc >= 64) {
+        frame_seq_acc -= 64;
         if ((frame_seq_step & 1) == 0) {
             for (int c = 0; c < 4; ++c) {
                 u16 ctrl = io[(c == 0 ? 0x64 : c == 1 ? 0x6C : c == 2 ? 0x74 : 0x7C) >> 1];
@@ -409,39 +426,50 @@ void Bus::psg_step_sample(float& outL, float& outR, float sr) {
         frame_seq_step = (frame_seq_step + 1) & 7;
     }
 
+    static constexpr float kDuty[4] = {0.125f, 0.25f, 0.5f, 0.75f};
+    static constexpr float kInv32768 = 1.0f / 32768.0f;
     float chS[4]{};
-    const float invSr = 1.0f / sr;
+
     for (int c = 0; c < 2; ++c) {
         if (!psg[c].on || psg[c].env_vol == 0) continue;
         u16 fraw = io[(c == 0 ? 0x64 : 0x6C) >> 1] & 0x7FF;
-        if (fraw >= 2044) continue;  // guarda contra aliasing ultrassonico (>32kHz)
+        if (fraw >= 2040) continue;
         float freq = 131072.0f / (float)(2048 - (int)fraw);
-        psg[c].phase += freq * invSr;
+        psg[c].phase += freq * kInv32768;
         if (psg[c].phase >= 1.0f) psg[c].phase -= (int)psg[c].phase;
         int duty = (io[(c == 0 ? 0x62 : 0x68) >> 1] >> 6) & 3;
         float s = (psg[c].phase < kDuty[duty]) ? 1.0f : -1.0f;
         chS[c] = s * ((float)psg[c].env_vol / 15.0f);
     }
+
     if (psg[2].on && (io[0x70 >> 1] & 0x80)) {
+        u16 s3l = io[0x70 >> 1];
         u16 fraw = io[0x74 >> 1] & 0x7FF;
         float freq = 2097152.0f / (float)(2048 - (int)fraw);
-        psg[2].phase += freq * invSr;
-        if (psg[2].phase >= 32.0f) psg[2].phase -= 32.0f * (int)(psg[2].phase * (1.0f / 32.0f));
-        int idx = (int)psg[2].phase & 31;
-        int bank = (io[0x70 >> 1] & 0x40) ? 16 : 0;
-        u8 b = wave_ram[bank + (idx >> 1)];
-        int nib = (idx & 1) ? (b & 15) : (b >> 4);
-        int vbits = (io[0x72 >> 1] >> 13) & 3;
-        float sc = (vbits == 0) ? 0.0f : (vbits == 1) ? 1.0f : (vbits == 2) ? 0.5f : 0.25f;
+        bool dim64 = (s3l & 0x20) != 0;
+        float wrapLen = dim64 ? 64.0f : 32.0f;
+        psg[2].phase += freq * kInv32768;
+        if (psg[2].phase >= wrapLen) psg[2].phase -= wrapLen * (int)(psg[2].phase / wrapLen);
+        int idx = (int)psg[2].phase & (dim64 ? 63 : 31);
+        int bank = dim64 ? ((idx >= 32) ? 16 : 0) : ((s3l & 0x40) ? 16 : 0);
+        int bidx = idx & 31;
+        u8 b = wave_ram[bank + (bidx >> 1)];
+        int nib = (bidx & 1) ? (b & 15) : (b >> 4);
+        u16 s3h = io[0x72 >> 1];
+        float sc = (s3h & 0x8000) ? 0.75f
+            : (((s3h >> 13) & 3) == 1) ? 1.0f
+            : (((s3h >> 13) & 3) == 2) ? 0.5f
+            : (((s3h >> 13) & 3) == 3) ? 0.25f : 0.0f;
         chS[2] = ((nib / 7.5f) - 1.0f) * sc;
     }
+
     if (psg[3].on && psg[3].env_vol > 0) {
         u16 nreg = io[0x7C >> 1];
         u32 shift = (nreg >> 4) & 15;
         if (shift < 14) {
             static constexpr int kDiv[8] = {8, 16, 32, 48, 64, 80, 96, 112};
             float freq = 4194304.0f / (float)(kDiv[nreg & 7] << shift);
-            psg[3].phase += freq * invSr;
+            psg[3].phase += freq * kInv32768;
             int steps = 0;
             while (psg[3].phase >= 1.0f && steps < 16) {
                 psg[3].phase -= 1.0f;
@@ -455,18 +483,59 @@ void Bus::psg_step_sample(float& outL, float& outR, float sr) {
         }
     }
 
-    u16 sndL = io[0x80 >> 1], sndH = io[0x82 >> 1];
-    float psgScale = ((sndH & 3) == 0) ? 0.25f : ((sndH & 3) == 1) ? 0.5f : 1.0f;
-    float l = 0.0f, r = 0.0f;
+    const u16 sndL = io[0x80 >> 1], sndH = io[0x82 >> 1];
+    const float psgScale = ((sndH & 3) == 0) ? 0.25f : ((sndH & 3) == 1) ? 0.5f : 1.0f;
+    float pL = 0.0f, pR = 0.0f;
     for (int c = 0; c < 4; ++c) {
-        if (sndL & (0x1000 << c)) l += chS[c];
-        if (sndL & (0x0100 << c)) r += chS[c];
+        if (sndL & (0x1000 << c)) pL += chS[c];
+        if (sndL & (0x0100 << c)) pR += chS[c];
     }
-    outL = l * ((float)((sndL >> 4) & 7) / 7.0f) * 0.045f * psgScale;
-    outR = r * ((float)(sndL & 7) / 7.0f) * 0.045f * psgScale;
+    pL *= ((float)((sndL >> 4) & 7) / 7.0f) * 0.055f * psgScale;
+    pR *= ((float)(sndL & 7) / 7.0f) * 0.055f * psgScale;
+
+    float dsL = 0.0f, dsR = 0.0f;
+    if (sndH & 0x0300) {
+        float a = (sndH & 0x0004) ? (ds_a * (0.45f / 128.0f)) : (ds_a * (0.225f / 128.0f));
+        if (sndH & 0x0200) dsL += a;
+        if (sndH & 0x0100) dsR += a;
+    }
+    if (sndH & 0x3000) {
+        float b = (sndH & 0x0008) ? (ds_b * (0.45f / 128.0f)) : (ds_b * (0.225f / 128.0f));
+        if (sndH & 0x2000) dsL += b;
+        if (sndH & 0x1000) dsR += b;
+    }
+
+    // SOUNDBIAS (0x04000088): centraliza em 0x200 (512 em 10 bits 0..1023), aplica clamp [0..1023] e remove bias
+    const float bias = (float)(io[0x88 >> 1] & 0x3FEu);
+    auto applyBias = [bias](float s) -> float {
+        float dac = bias + s * 512.0f;
+        if (dac < 0.0f) dac = 0.0f;
+        else if (dac > 1023.0f) dac = 1023.0f;
+        float norm = (dac - bias) * (1.0f / 512.0f);
+        if (norm > 0.98f) norm = 0.98f;
+        else if (norm < -0.98f) norm = -0.98f;
+        return norm;
+    };
+    outL = applyBias(pL + dsL);
+    outR = applyBias(pR + dsR);
 }
 
 // ---- Audio FIFO & Timers ---------------------------------------------------
+void Bus::push_fifo8(int ch, u8 val) {
+    if (ch == 0) {
+        if (fifo_a_cnt < 32) {
+            fifo_a[fifo_a_wr] = (s8)val;
+            fifo_a_wr = (u8)((fifo_a_wr + 1) & 31);
+            ++fifo_a_cnt;
+        }
+    } else {
+        if (fifo_b_cnt < 32) {
+            fifo_b[fifo_b_wr] = (s8)val;
+            fifo_b_wr = (u8)((fifo_b_wr + 1) & 31);
+            ++fifo_b_cnt;
+        }
+    }
+}
 void Bus::push_fifo16(int ch, u16 val) {
     if (ch == 0) {
         for (int i = 0; i < 2; ++i) {
@@ -1437,29 +1506,59 @@ void GBA::reset() {
     bus.reset();
     cpu.reset(true);
     fb_.fill(0xFF000000u);
-    audio_acc_ = 0.0;
-    ds_lp_l_ = ds_lp_r_ = 0.0f;
+    apu_wr_ = apu_rd_ = 0;
+    apu_cyc_acc_ = 0;
+    apu_prev_l_ = apu_prev_r_ = apu_curr_l_ = apu_curr_r_ = 0.0f;
+    resamp_pos_ = pull_pos_ = 0.0;
+    pull_prev_l_ = pull_prev_r_ = 0;
     dc_in_l_ = dc_in_r_ = dc_out_l_ = dc_out_r_ = 0.0f;
     line_cycles_ = vcount_ = frame_cycles_ = 0;
     in_hblank_ = false;
 }
 
+int GBA::pull_audio(int16_t* stereo, int frames, int out_sample_rate) {
+    if (!stereo || frames <= 0 || out_sample_rate <= 0) return 0;
+    const double step = 32768.0 / (double)out_sample_rate;
+    int produced = 0;
+    while (produced < frames) {
+        while (pull_pos_ >= 1.0) {
+            if (((apu_wr_ - apu_rd_) & kApuRingMask) == 0) {
+                return produced;
+            }
+            const u32 idx = (apu_rd_ & kApuRingMask) * 2u;
+            pull_prev_l_ = apu_ring_[idx];
+            pull_prev_r_ = apu_ring_[idx + 1];
+            ++apu_rd_;
+            pull_pos_ -= 1.0;
+        }
+        if (((apu_wr_ - apu_rd_) & kApuRingMask) == 0) {
+            break;
+        }
+        const u32 nextIdx = (apu_rd_ & kApuRingMask) * 2u;
+        const int16_t nL = apu_ring_[nextIdx];
+        const int16_t nR = apu_ring_[nextIdx + 1];
+        const float t = (float)pull_pos_;
+        stereo[produced * 2] = (int16_t)((float)pull_prev_l_ + ((float)nL - (float)pull_prev_l_) * t);
+        stereo[produced * 2 + 1] = (int16_t)((float)pull_prev_r_ + ((float)nR - (float)pull_prev_r_) * t);
+        ++produced;
+        pull_pos_ += step;
+    }
+    return produced;
+}
+
 void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool skipRender) {
     constexpr int kFrame = kCyclesPerLine * kLinesPerFrame;
-    const int sr = audio ? audio->sampleRate() : 44100;
-    const double cycPerSample = (16777216.0 * (double)(ffMul > 0 ? ffMul : 1)) / (double)sr;
+    const int sr = audio ? audio->sampleRate() : 48000;
+    const double resampStep = (32768.0 * (double)(ffMul > 0 ? ffMul : 1)) / (double)sr;
     const bool emitAudio = (audio && !mute);
-    const float fsr = (float)sr;
 
     while (frame_cycles_ < kFrame) {
         int c;
         if (bus.halted && !(bus.io[kIE >> 1] & bus.io[kIF >> 1] & 0x3FFF)) {
             int next_vid = (!in_hblank_ && line_cycles_ < 960) ? (960 - line_cycles_) : (kCyclesPerLine - line_cycles_);
             int limit = bus.next_timer_event(next_vid);
-            if (emitAudio) {
-                int next_aud = std::max(4, (int)std::ceil(cycPerSample - audio_acc_));
-                if (next_aud < limit) limit = next_aud;
-            }
+            int next_apu = std::max(4, 512 - apu_cyc_acc_);
+            if (next_apu < limit) limit = next_apu;
             c = std::max(4, limit);
         } else {
             c = 0;
@@ -1470,31 +1569,31 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
         if (bus.active_timers_mask) bus.tick_timers(c);
         advance_video(c, skipRender);
         frame_cycles_ += c;
-        if (emitAudio) {
-            audio_acc_ += (double)c;
-            while (audio_acc_ >= cycPerSample) {
-                audio_acc_ -= cycPerSample;
-                if (bus.io[0x84 >> 1] & 0x80) {
-                    const u16 sndH = bus.io[0x82 >> 1];
-                    float dsL = 0.0f, dsR = 0.0f;
-                    if (sndH & 0x0300) {
-                        float a = (sndH & 0x0004) ? (bus.ds_a * (0.45f / 128.0f)) : (bus.ds_a * (0.225f / 128.0f));
-                        if (sndH & 0x0200) dsL += a;
-                        if (sndH & 0x0100) dsR += a;
-                    }
-                    if (sndH & 0x3000) {
-                        float b = (sndH & 0x0008) ? (bus.ds_b * (0.45f / 128.0f)) : (bus.ds_b * (0.225f / 128.0f));
-                        if (sndH & 0x2000) dsL += b;
-                        if (sndH & 0x1000) dsR += b;
-                    }
-                    float psgL = 0.0f, psgR = 0.0f;
-                    if (bus.psg[0].on || bus.psg[1].on || bus.psg[2].on || bus.psg[3].on) {
-                        bus.psg_step_sample(psgL, psgR, fsr);
-                    }
-                    ds_lp_l_ += ((dsL + psgL) - ds_lp_l_) * 0.48f;
-                    ds_lp_r_ += ((dsR + psgR) - ds_lp_r_) * 0.48f;
-                    float inL = ds_lp_l_ * vol;
-                    float inR = ds_lp_r_ * vol;
+
+        // APU 32768 Hz exata: 16777216 Hz / 512 ciclos = 32768 Hz
+        apu_cyc_acc_ += c;
+        while (apu_cyc_acc_ >= 512) {
+            apu_cyc_acc_ -= 512;
+            float sL = 0.0f, sR = 0.0f;
+            bus.step_apu_32768(sL, sR);
+
+            apu_prev_l_ = apu_curr_l_;
+            apu_prev_r_ = apu_curr_r_;
+            apu_curr_l_ = sL;
+            apu_curr_r_ = sR;
+
+            if (((apu_wr_ - apu_rd_) & kApuRingMask) < (u32)(kApuRingSize - 2)) {
+                const u32 idx = (apu_wr_ & kApuRingMask) * 2u;
+                apu_ring_[idx] = (int16_t)(sL * 32767.0f);
+                apu_ring_[idx + 1] = (int16_t)(sR * 32767.0f);
+                ++apu_wr_;
+            }
+
+            if (emitAudio) {
+                while (resamp_pos_ < 1.0) {
+                    const float t = (float)resamp_pos_;
+                    const float inL = (apu_prev_l_ + (apu_curr_l_ - apu_prev_l_) * t) * vol;
+                    const float inR = (apu_prev_r_ + (apu_curr_r_ - apu_prev_r_) * t) * vol;
                     float l = inL - dc_in_l_ + 0.9985f * dc_out_l_;
                     float r = inR - dc_in_r_ + 0.9985f * dc_out_r_;
                     dc_in_l_ = inL; dc_out_l_ = l;
@@ -1502,14 +1601,9 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
                     if (l > 0.98f) l = 0.98f; else if (l < -0.98f) l = -0.98f;
                     if (r > 0.98f) r = 0.98f; else if (r < -0.98f) r = -0.98f;
                     audio->pushSample(l, r);
-                } else {
-                    ds_lp_l_ *= 0.96f;
-                    ds_lp_r_ *= 0.96f;
-                    dc_in_l_ = dc_in_r_ = 0.0f;
-                    dc_out_l_ *= 0.96f;
-                    dc_out_r_ *= 0.96f;
-                    audio->pushSample(dc_out_l_, dc_out_r_);
+                    resamp_pos_ += resampStep;
                 }
+                resamp_pos_ -= 1.0;
             }
         }
     }
