@@ -53,6 +53,7 @@ private:
     uint32_t usrR8_12_[5]{};
 
     bool halted_ = false;
+    bool intrWaitWaiting_ = false;
     bool ime_ = false;
     uint16_t ie_ = 0;
     uint16_t if_ = 0;

@@ -122,6 +122,7 @@ void GbaCore::reset() {
     r_[15] = 0x08000000u;
 
     halted_ = false;
+    intrWaitWaiting_ = false;
     ime_ = false;
     ie_ = 0;
     if_ = 0;
@@ -892,21 +893,22 @@ void GbaCore::execSwi(uint8_t num) {
         case 0x04: // IntrWait
         case 0x05: { // VBlankIntrWait
             uint16_t flags = (num == 0x05) ? kIrqVBlank : static_cast<uint16_t>(r_[1]);
-            bool discard = (num == 0x05) || (r_[0] != 0);
+            bool discard = !intrWaitWaiting_ && ((num == 0x05) || (r_[0] != 0));
             uint16_t biosIf = rd16(&iwram_[0x7FF8]);
             if (discard) {
                 biosIf &= ~flags;
                 wr16(&iwram_[0x7FF8], biosIf);
-                r_[0] = 0; // Only discard on the first iteration
             }
             ime_ = true;
             if ((biosIf & flags) == 0) {
+                intrWaitWaiting_ = true;
                 halted_ = true;
                 // Rewind PC to re-check BIOS_IF after any IRQ wakes CPU
                 r_[15] -= (cpsr_ & kCpsrT) ? 2u : 4u;
             } else {
                 biosIf &= ~flags;
                 wr16(&iwram_[0x7FF8], biosIf);
+                intrWaitWaiting_ = false;
             }
             return;
         }
@@ -1885,9 +1887,14 @@ void GbaCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol
             }
 
             if (emitFrameAudio) {
+                bool masterOn = (rd16(&io_[0x84]) & 0x0080u) != 0;
                 audioAccum_ += static_cast<float>(kCyclesPerScanline);
                 while (audioAccum_ >= cyclesPerSample) {
                     audioAccum_ -= cyclesPerSample;
+                    if (!masterOn) {
+                        audio->pushSample(0.0f, 0.0f);
+                        continue;
+                    }
                     uint16_t sndCntH = rd16(&io_[0x82]);
                     float a = (sndCntH & 0x0004u) ? (dsSampleA_ / 128.0f) : (dsSampleA_ / 256.0f);
                     float b = (sndCntH & 0x0008u) ? (dsSampleB_ / 128.0f) : (dsSampleB_ / 256.0f);
@@ -1896,7 +1903,9 @@ void GbaCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol
                     if (sndCntH & 0x0100u) r += a;
                     if (sndCntH & 0x2000u) l += b;
                     if (sndCntH & 0x1000u) r += b;
-                    audio->pushSample(l * vol * 0.7f, r * vol * 0.7f);
+                    l = std::max(-1.0f, std::min(1.0f, l * vol * 0.7f));
+                    r = std::max(-1.0f, std::min(1.0f, r * vol * 0.7f));
+                    audio->pushSample(l, r);
                 }
             }
         }
