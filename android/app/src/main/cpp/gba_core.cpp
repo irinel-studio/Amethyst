@@ -462,8 +462,8 @@ void Bus::psg_step_sample(float& outL, float& outR, float sr) {
         if (sndL & (0x1000 << c)) l += chS[c];
         if (sndL & (0x0100 << c)) r += chS[c];
     }
-    outL = l * ((float)((sndL >> 4) & 7) / 7.0f) * 0.055f * psgScale;
-    outR = r * ((float)(sndL & 7) / 7.0f) * 0.055f * psgScale;
+    outL = l * ((float)((sndL >> 4) & 7) / 7.0f) * 0.045f * psgScale;
+    outR = r * ((float)(sndL & 7) / 7.0f) * 0.045f * psgScale;
 }
 
 // ---- Audio FIFO & Timers ---------------------------------------------------
@@ -818,6 +818,18 @@ bool CPU::swi_hle(u32 n) {
             return true;
         }
         case 0x08: r[0] = (u32)std::sqrt((double)r[0]); return true;     // Sqrt
+        case 0x09: {                                                     // ArcTan
+            double x = (double)(s16)r[0] / 16384.0;
+            r[0] = (u32)(s32)(std::atan(x) * (16384.0 / 1.5707963267948966));
+            return true;
+        }
+        case 0x0A: {                                                     // ArcTan2
+            s16 x = (s16)r[0], y = (s16)r[1];
+            double ang = std::atan2((double)y, (double)x);
+            if (ang < 0.0) ang += 6.283185307179586;
+            r[0] = (u32)(ang * (65536.0 / 6.283185307179586)) & 0xFFFFu;
+            return true;
+        }
         case 0x0B: {                                                     // CpuSet
             u32 src = r[0], dst = r[1], len = r[2] & 0x1FFFFF;
             bool fill = r[2] & (1u << 24), w32 = r[2] & (1u << 26);
@@ -892,10 +904,14 @@ bool CPU::swi_hle(u32 n) {
         }
         case 0x11: case 0x12: {                                          // LZ77UnCompWram / Vram
             u32 src = r[0], dst = r[1];
-            u32 rem = bus.read32(src) >> 8; src += 4;
+            u32 hdr = (u32)bus.read8(src) | ((u32)bus.read8(src + 1) << 8)
+                    | ((u32)bus.read8(src + 2) << 16) | ((u32)bus.read8(src + 3) << 24);
+            u32 rem = hdr >> 8; src += 4;
             bool is16 = (n == 0x12);
+            u8 win[4096]{};
             u32 pos = 0; u8 half = 0;
             auto emit = [&](u8 b) {
+                win[pos & 4095u] = b;
                 if (!is16) bus.write8(dst + pos, b);
                 else { if (!(pos & 1)) half = b; else bus.write16(dst + pos - 1, (u16)(half | (b << 8))); }
                 ++pos;
@@ -906,15 +922,18 @@ bool CPU::swi_hle(u32 n) {
                     if (fl & (1u << b)) {
                         u8 b1 = bus.read8(src++), b2 = bus.read8(src++);
                         u32 len = (b1 >> 4) + 3, disp = (((b1 & 0xF) << 8) | b2) + 1;
-                        for (u32 k = 0; k < len && pos < rem; ++k) emit(bus.read8(dst + pos - disp));
+                        for (u32 k = 0; k < len && pos < rem; ++k) emit(win[(pos - disp) & 4095u]);
                     } else emit(bus.read8(src++));
                 }
             }
+            if (is16 && (pos & 1)) bus.write16(dst + pos - 1, (u16)half);
             return true;
         }
         case 0x14: case 0x15: {                                          // RLUnCompWram / Vram
             u32 src = r[0], dst = r[1];
-            u32 rem = bus.read32(src) >> 8; src += 4;
+            u32 hdr = (u32)bus.read8(src) | ((u32)bus.read8(src + 1) << 8)
+                    | ((u32)bus.read8(src + 2) << 16) | ((u32)bus.read8(src + 3) << 24);
+            u32 rem = hdr >> 8; src += 4;
             bool is16 = (n == 0x15);
             u32 pos = 0; u8 half = 0;
             auto emit = [&](u8 b) {
@@ -932,6 +951,41 @@ bool CPU::swi_hle(u32 n) {
                     for (u32 k = 0; k < len && pos < rem; ++k) emit(bus.read8(src++));
                 }
             }
+            if (is16 && (pos & 1)) bus.write16(dst + pos - 1, (u16)half);
+            return true;
+        }
+        case 0x16: case 0x17: {                                          // Diff8bitUnFilterWram / Vram
+            u32 src = r[0], dst = r[1];
+            u32 hdr = (u32)bus.read8(src) | ((u32)bus.read8(src + 1) << 8)
+                    | ((u32)bus.read8(src + 2) << 16) | ((u32)bus.read8(src + 3) << 24);
+            u32 rem = hdr >> 8; src += 4;
+            bool is16 = (n == 0x17);
+            u8 prev = 0, half = 0;
+            for (u32 pos = 0; pos < rem; ++pos) {
+                prev = (u8)(prev + bus.read8(src++));
+                if (!is16) bus.write8(dst + pos, prev);
+                else { if (!(pos & 1)) half = prev; else bus.write16(dst + pos - 1, (u16)(half | (prev << 8))); }
+            }
+            return true;
+        }
+        case 0x18: {                                                     // Diff16bitUnFilter
+            u32 src = r[0], dst = r[1];
+            u32 rem = bus.read32(src) >> 8; src += 4;
+            u16 prev = 0;
+            for (u32 pos = 0; pos + 1 < rem; pos += 2) {
+                prev = (u16)(prev + bus.read16(src));
+                bus.write16(dst + pos, prev);
+                src += 2;
+            }
+            return true;
+        }
+        case 0x1F: {                                                     // MidiKey2Freq
+            u32 wa = r[0];
+            u8 mk = (u8)(r[1] & 0xFF);
+            u8 fp = (u8)(r[2] & 0xFF);
+            u32 baseFreq = bus.read32(wa + 4);
+            double semi = ((double)(180 - mk) - ((double)fp / 256.0)) / 12.0;
+            r[0] = (u32)((double)baseFreq * std::pow(2.0, -semi));
             return true;
         }
         default: return false;   // vira exceção SVC -> "movs pc, lr" na BIOS stub
@@ -1392,15 +1446,14 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
                         if (sndH & 0x2000) dsL += b;
                         if (sndH & 0x1000) dsR += b;
                     }
-                    ds_lp_l_ += (dsL - ds_lp_l_) * 0.55f;
-                    ds_lp_r_ += (dsR - ds_lp_r_) * 0.55f;
-
                     float psgL = 0.0f, psgR = 0.0f;
                     if (bus.psg[0].on || bus.psg[1].on || bus.psg[2].on || bus.psg[3].on) {
                         bus.psg_step_sample(psgL, psgR, fsr);
                     }
-                    float inL = (ds_lp_l_ + psgL) * vol;
-                    float inR = (ds_lp_r_ + psgR) * vol;
+                    ds_lp_l_ += ((dsL + psgL) - ds_lp_l_) * 0.48f;
+                    ds_lp_r_ += ((dsR + psgR) - ds_lp_r_) * 0.48f;
+                    float inL = ds_lp_l_ * vol;
+                    float inR = ds_lp_r_ * vol;
                     float l = inL - dc_in_l_ + 0.9985f * dc_out_l_;
                     float r = inR - dc_in_r_ + 0.9985f * dc_out_r_;
                     dc_in_l_ = inL; dc_out_l_ = l;
@@ -1660,7 +1713,7 @@ void GBA::render_scanline(int y) {
     const u32 backdrop = rgb555_lut_[rd<u16>(&bus.pal[0]) & 0x7FFFu];
     if (dc & 0x80) { for (int x = 0; x < kScreenW; ++x) out[x] = 0xFFFFFFFFu; return; }  // forced blank
 
-    std::array<u8, kScreenW> prio, layer, obj_semi{}, obj_win{}, win_mask;
+    std::array<u8, kScreenW> prio, layer, bg_under_layer{}, obj_semi{}, obj_win{}, win_mask;
     std::array<u32, kScreenW> bg_under{};
     prio.fill(4);
     layer.fill(0x20); // bit 5 = backdrop
@@ -1730,7 +1783,10 @@ void GBA::render_scanline(int y) {
 
     const u16 bldcnt = bus.io[0x50 >> 1];
     const u8 bmode = (u8)((bldcnt >> 6) & 3);
-    if (bmode == 1 || (dc & 0x1000)) std::memcpy(bg_under.data(), out, kScreenW * 4);
+    if (bmode == 1 || (dc & 0x1000)) {
+        std::memcpy(bg_under.data(), out, kScreenW * 4);
+        std::memcpy(bg_under_layer.data(), layer.data(), kScreenW);
+    }
     bool any_semi = false;
     if (dc & 0x1000) draw_sprites(y, out, prio.data(), layer.data(), obj_semi.data(), obj_win.data(), win_mask.data(), any_win, &any_semi);
 
@@ -1739,11 +1795,13 @@ void GBA::render_scanline(int y) {
         const int eva = std::min(16, (int)(bldalpha & 0x1F));
         const int evb = std::min(16, (int)((bldalpha >> 8) & 0x1F));
         const int evy = std::min(16, (int)(bus.io[0x54 >> 1] & 0x1F));
+        const u8 target2 = (u8)(bldcnt >> 8);
         for (int x = 0; x < kScreenW; ++x) {
             if (!(win_mask[x] & 0x20)) continue;
             const bool semi = obj_semi[x] != 0;
             const bool is1st = (bldcnt & layer[x]) != 0;
-            const u8 eff = semi ? 1 : (is1st ? bmode : 0);
+            const bool is2nd = (target2 & bg_under_layer[x]) != 0;
+            const u8 eff = (semi && is2nd) ? 1 : (is1st ? ((bmode == 1 && !is2nd) ? 0 : bmode) : 0);
             if (eff == 0) continue;
             const u32 c1 = out[x];
             const u32 r1 = c1 & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = (c1 >> 16) & 0xFF;
