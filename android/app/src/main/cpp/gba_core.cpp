@@ -929,6 +929,47 @@ bool CPU::swi_hle(u32 n) {
             if (is16 && (pos & 1)) bus.write16(dst + pos - 1, (u16)half);
             return true;
         }
+        case 0x13: {                                                     // HuffUnComp
+            u32 src = r[0], dst = r[1];
+            u32 hdr = (u32)bus.read8(src) | ((u32)bus.read8(src + 1) << 8)
+                    | ((u32)bus.read8(src + 2) << 16) | ((u32)bus.read8(src + 3) << 24);
+            u32 bitSize = hdr & 0xF;
+            u32 rem = hdr >> 8;
+            if (bitSize != 4 && bitSize != 8) return true;
+            u32 treeSize = ((u32)bus.read8(src + 4) + 1) * 2;
+            u32 treeBase = src + 5;
+            u32 dataPos = src + 4 + treeSize;
+            u32 nodeOff = 0, outWord = 0;
+            int outBits = 0;
+            u32 written = 0;
+            while (written < rem) {
+                u32 w = (u32)bus.read8(dataPos) | ((u32)bus.read8(dataPos + 1) << 8)
+                      | ((u32)bus.read8(dataPos + 2) << 16) | ((u32)bus.read8(dataPos + 3) << 24);
+                dataPos += 4;
+                for (int b = 31; b >= 0 && written < rem; --b) {
+                    u8 node = bus.read8(treeBase + nodeOff);
+                    u32 dir = (w >> b) & 1u;
+                    bool leaf = dir ? ((node & 0x40) != 0) : ((node & 0x80) != 0);
+                    u32 nextOff = (nodeOff & ~1u) + (((u32)(node & 0x3F) + 1u) * 2u) + dir;
+                    if (leaf) {
+                        u8 val = bus.read8(treeBase + nextOff);
+                        outWord |= (u32)val << outBits;
+                        outBits += (int)bitSize;
+                        if (outBits >= 32) {
+                            bus.write32(dst + written, outWord);
+                            written += 4;
+                            outWord = 0;
+                            outBits = 0;
+                        }
+                        nodeOff = 0;
+                    } else {
+                        nodeOff = nextOff;
+                    }
+                }
+            }
+            if (outBits > 0) bus.write32(dst + written, outWord);
+            return true;
+        }
         case 0x14: case 0x15: {                                          // RLUnCompWram / Vram
             u32 src = r[0], dst = r[1];
             u32 hdr = (u32)bus.read8(src) | ((u32)bus.read8(src + 1) << 8)
@@ -1637,7 +1678,7 @@ void GBA::draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* o
         const int bw = (aff && dbl) ? w * 2 : w, bh = (aff && dbl) ? h * 2 : h;
         int sy = a0 & 0xFF; if (sy >= 160) sy -= 256;
         if (y < sy || y >= sy + bh) continue;
-        int sx = a1 & 0x1FF; if (sx >= 240) sx -= 512;
+        int sx = a1 & 0x1FF; if (sx >= 256) sx -= 512;
         const int lx0 = std::max(0, -sx), lx1 = std::min(bw, kScreenW - sx);
         if (lx0 >= lx1) continue;
 
