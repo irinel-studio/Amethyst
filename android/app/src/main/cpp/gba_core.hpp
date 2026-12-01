@@ -78,6 +78,18 @@ public:
     u8                      fifo_a_rd = 0, fifo_a_wr = 0, fifo_a_cnt = 0;
     u8                      fifo_b_rd = 0, fifo_b_wr = 0, fifo_b_cnt = 0;
     s8                      ds_a = 0, ds_b = 0;
+    u8                      wave_ram[32]{};
+    struct PsgCh {
+        bool on = false;
+        int len = 0;
+        int env_vol = 0, env_period = 0, env_cnt = 0;
+        bool env_up = false;
+        float phase = 0.0f;
+        u16 lfsr = 0x7FFF;
+    } psg[4]{};
+    int frame_seq_acc = 0, frame_seq_step = 0;
+    void psg_write(u32 off, u16 v);
+    void psg_step_sample(float& outL, float& outR, float sr);
     void push_fifo(int ch, u32 val);
     void trigger_fifo_dma(int ch);
 

@@ -61,6 +61,9 @@ void Bus::reset() {
     fifo_a_rd = fifo_a_wr = fifo_a_cnt = 0;
     fifo_b_rd = fifo_b_wr = fifo_b_cnt = 0;
     ds_a = ds_b = 0;
+    std::memset(wave_ram, 0, sizeof(wave_ram));
+    for (auto& c : psg) c = PsgCh{};
+    frame_seq_acc = frame_seq_step = 0;
     keyinput = 0x3FF; halted = false;
     for (auto& t : timers_) t = Timer{};
     for (auto& d : dma_) d = Dma{};
@@ -225,6 +228,20 @@ void Bus::io_write16(u32 off, u16 v) {
     if (off == kVCOUNT || off == kKEYINPUT) return;
     if (off == kIF) { io[idx] &= (u16)~v; return; }
     if (off == kIME) { io[idx] = v & 1; return; }
+    if (off == 0x82) {                                       // SOUNDCNT_H + FIFO reset
+        if (v & 0x0800) { fifo_a_rd = fifo_a_wr = fifo_a_cnt = 0; ds_a = 0; }
+        if (v & 0x8000) { fifo_b_rd = fifo_b_wr = fifo_b_cnt = 0; ds_b = 0; }
+        io[idx] = v & 0x770Fu;
+        return;
+    }
+    if (off >= 0x60 && off < 0x80) { io[idx] = v; psg_write(off, v); return; }
+    if (off >= 0x90 && off < 0xA0) {
+        u32 base = (off - 0x90) + ((io[0x70 >> 1] & 0x40) ? 0 : 16);
+        wave_ram[base] = (u8)(v & 0xFF);
+        wave_ram[base + 1] = (u8)(v >> 8);
+        io[idx] = v;
+        return;
+    }
     if (off >= 0x28 && off < 0x30) {
         io[idx] = v;
         u32 raw = io[0x28 >> 1] | ((u32)io[0x2A >> 1] << 16);
@@ -269,6 +286,89 @@ u32 Bus::read32(u32 a) { return read<u32>(a); }
 void Bus::write8(u32 a, u8 v)   { write<u8>(a, v); }
 void Bus::write16(u32 a, u16 v) { write<u16>(a, v); }
 void Bus::write32(u32 a, u32 v) { write<u32>(a, v); }
+
+void Bus::psg_write(u32 off, u16 v) {
+    if (off == 0x62) { psg[0].len = 64 - (v & 63); psg[0].env_vol = (v >> 12) & 15; psg[0].env_up = (v & 0x0800) != 0; psg[0].env_period = (v >> 8) & 7; }
+    else if (off == 0x64 && (v & 0x8000)) { psg[0].on = true; if (!psg[0].len) psg[0].len = 64; psg[0].env_vol = (io[0x62 >> 1] >> 12) & 15; psg[0].env_cnt = psg[0].env_period; }
+    else if (off == 0x68) { psg[1].len = 64 - (v & 63); psg[1].env_vol = (v >> 12) & 15; psg[1].env_up = (v & 0x0800) != 0; psg[1].env_period = (v >> 8) & 7; }
+    else if (off == 0x6C && (v & 0x8000)) { psg[1].on = true; if (!psg[1].len) psg[1].len = 64; psg[1].env_vol = (io[0x68 >> 1] >> 12) & 15; psg[1].env_cnt = psg[1].env_period; }
+    else if (off == 0x72) { psg[2].len = 256 - (v & 255); }
+    else if (off == 0x74 && (v & 0x8000)) { psg[2].on = (io[0x70 >> 1] & 0x80) != 0; if (!psg[2].len) psg[2].len = 256; psg[2].phase = 0.0f; }
+    else if (off == 0x78) { psg[3].len = 64 - (v & 63); psg[3].env_vol = (v >> 12) & 15; psg[3].env_up = (v & 0x0800) != 0; psg[3].env_period = (v >> 8) & 7; }
+    else if (off == 0x7C && (v & 0x8000)) { psg[3].on = true; if (!psg[3].len) psg[3].len = 64; psg[3].env_vol = (io[0x78 >> 1] >> 12) & 15; psg[3].env_cnt = psg[3].env_period; psg[3].lfsr = 0x7FFF; }
+}
+
+void Bus::psg_step_sample(float& outL, float& outR, float sr) {
+    static constexpr float kDuty[4] = {0.125f, 0.25f, 0.5f, 0.75f};
+    frame_seq_acc += (int)(16777216.0f / sr);
+    while (frame_seq_acc >= 32768) {
+        frame_seq_acc -= 32768;
+        if ((frame_seq_step & 1) == 0) {
+            for (int c = 0; c < 4; ++c) {
+                u16 ctrl = io[(c == 0 ? 0x64 : c == 1 ? 0x6C : c == 2 ? 0x74 : 0x7C) >> 1];
+                if (psg[c].on && (ctrl & 0x4000) && psg[c].len > 0 && --psg[c].len == 0) psg[c].on = false;
+            }
+        }
+        if (frame_seq_step == 7) {
+            for (int c : {0, 1, 3}) {
+                if (psg[c].on && psg[c].env_period > 0 && --psg[c].env_cnt <= 0) {
+                    psg[c].env_cnt = psg[c].env_period;
+                    if (psg[c].env_up && psg[c].env_vol < 15) ++psg[c].env_vol;
+                    else if (!psg[c].env_up && psg[c].env_vol > 0) --psg[c].env_vol;
+                }
+            }
+        }
+        frame_seq_step = (frame_seq_step + 1) & 7;
+    }
+
+    float chS[4]{};
+    for (int c = 0; c < 2; ++c) {
+        if (!psg[c].on || psg[c].env_vol == 0) continue;
+        u16 fraw = io[(c == 0 ? 0x64 : 0x6C) >> 1] & 0x7FF;
+        float freq = 131072.0f / (float)(2048 - (int)fraw);
+        psg[c].phase += freq / sr;
+        if (psg[c].phase >= 1.0f) psg[c].phase -= (int)psg[c].phase;
+        int duty = (io[(c == 0 ? 0x62 : 0x68) >> 1] >> 6) & 3;
+        float s = (psg[c].phase < kDuty[duty]) ? 1.0f : -1.0f;
+        chS[c] = s * (psg[c].env_vol / 15.0f);
+    }
+    if (psg[2].on && (io[0x70 >> 1] & 0x80)) {
+        u16 fraw = io[0x74 >> 1] & 0x7FF;
+        float freq = 2097152.0f / (float)(2048 - (int)fraw);
+        psg[2].phase += freq / sr;
+        while (psg[2].phase >= 32.0f) psg[2].phase -= 32.0f;
+        int idx = (int)psg[2].phase & 31;
+        int bank = (io[0x70 >> 1] & 0x40) ? 16 : 0;
+        u8 b = wave_ram[bank + (idx >> 1)];
+        int nib = (idx & 1) ? (b & 15) : (b >> 4);
+        int vbits = (io[0x72 >> 1] >> 13) & 3;
+        float sc = (vbits == 0) ? 0.0f : (vbits == 1) ? 1.0f : (vbits == 2) ? 0.5f : 0.25f;
+        chS[2] = ((nib / 7.5f) - 1.0f) * sc;
+    }
+    if (psg[3].on && psg[3].env_vol > 0) {
+        u16 nreg = io[0x7C >> 1];
+        static constexpr int kDiv[8] = {8, 16, 32, 48, 64, 80, 96, 112};
+        float freq = 524288.0f / (float)(kDiv[nreg & 7] << ((nreg >> 4) & 15));
+        psg[3].phase += freq / sr;
+        while (psg[3].phase >= 1.0f) {
+            psg[3].phase -= 1.0f;
+            u16 xr = (psg[3].lfsr ^ (psg[3].lfsr >> 1)) & 1;
+            psg[3].lfsr = (u16)((psg[3].lfsr >> 1) | (xr << 14));
+            if (nreg & 8) psg[3].lfsr = (u16)((psg[3].lfsr & ~0x40u) | (xr << 6));
+        }
+        chS[3] = ((psg[3].lfsr & 1) ? -1.0f : 1.0f) * (psg[3].env_vol / 15.0f);
+    }
+
+    u16 sndL = io[0x80 >> 1], sndH = io[0x82 >> 1];
+    float psgScale = ((sndH & 3) == 0) ? 0.25f : ((sndH & 3) == 1) ? 0.5f : 1.0f;
+    float l = 0.0f, r = 0.0f;
+    for (int c = 0; c < 4; ++c) {
+        if (sndL & (0x1000 << c)) l += chS[c];
+        if (sndL & (0x0100 << c)) r += chS[c];
+    }
+    outL = l * ((float)((sndL >> 4) & 7) / 7.0f) * 0.15f * psgScale;
+    outR = r * ((float)(sndL & 7) / 7.0f) * 0.15f * psgScale;
+}
 
 // ---- Audio FIFO & Timers ---------------------------------------------------
 void Bus::push_fifo(int ch, u32 val) {
@@ -1115,12 +1215,13 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul) {
                     float a = (sndH & 0x0004) ? (bus.ds_a / 128.0f) : (bus.ds_a / 256.0f);
                     float b = (sndH & 0x0008) ? (bus.ds_b / 128.0f) : (bus.ds_b / 256.0f);
                     float l = 0.0f, r = 0.0f;
-                    if (sndH & 0x0200) l += a;
-                    if (sndH & 0x0100) r += a;
-                    if (sndH & 0x2000) l += b;
-                    if (sndH & 0x1000) r += b;
-                    l = std::max(-1.0f, std::min(1.0f, l * vol * 0.75f));
-                    r = std::max(-1.0f, std::min(1.0f, r * vol * 0.75f));
+                    bus.psg_step_sample(l, r, (float)sr);
+                    if (sndH & 0x0200) l += a * 0.65f;
+                    if (sndH & 0x0100) r += a * 0.65f;
+                    if (sndH & 0x2000) l += b * 0.65f;
+                    if (sndH & 0x1000) r += b * 0.65f;
+                    l = std::max(-1.0f, std::min(1.0f, l * vol));
+                    r = std::max(-1.0f, std::min(1.0f, r * vol));
                     audio->pushSample(l, r);
                 } else {
                     audio->pushSample(0.0f, 0.0f);

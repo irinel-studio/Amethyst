@@ -307,6 +307,10 @@ fun ControlsAndEditorOverlay(
                 if (isGba || editMode) {
                     var lPressed by remember { mutableStateOf(false) }
                     var rPressed by remember { mutableStateOf(false) }
+                    val trigW = (86f * settings.sc).coerceIn(68f, 118f).dp
+                    val trigH = (40f * settings.sc).coerceIn(32f, 54f).dp
+                    val lBotPad = dpadBottom + dpadSizeDp + 16.dp
+                    val rBotPad = aBottom + btnSizeDp + 16.dp
                     Box(
                         modifier = edMod(
                             "l",
@@ -314,8 +318,8 @@ fun ControlsAndEditorOverlay(
                                 .align(if (isLandscape) Alignment.TopStart else Alignment.BottomStart)
                                 .padding(
                                     start = 14.dp,
-                                    top = if (isLandscape) 56.dp else 0.dp,
-                                    bottom = if (isLandscape) 0.dp else 210.dp
+                                    top = if (isLandscape) 54.dp else 0.dp,
+                                    bottom = if (isLandscape) 0.dp else lBotPad
                                 )
                         )
                             .then(
@@ -337,7 +341,7 @@ fun ControlsAndEditorOverlay(
                                 } else Modifier
                             )
                     ) {
-                        ShoulderButton3D("L", true, lPressed, simpleStyle)
+                        ShoulderButton3D("L", true, lPressed, simpleStyle, trigW, trigH)
                     }
                     Box(
                         modifier = edMod(
@@ -346,8 +350,8 @@ fun ControlsAndEditorOverlay(
                                 .align(if (isLandscape) Alignment.TopEnd else Alignment.BottomEnd)
                                 .padding(
                                     end = 14.dp,
-                                    top = if (isLandscape) 56.dp else 0.dp,
-                                    bottom = if (isLandscape) 0.dp else 210.dp
+                                    top = if (isLandscape) 58.dp else 0.dp,
+                                    bottom = if (isLandscape) 0.dp else rBotPad
                                 )
                         )
                             .then(
@@ -369,7 +373,7 @@ fun ControlsAndEditorOverlay(
                                 } else Modifier
                             )
                     ) {
-                        ShoulderButton3D("R", false, rPressed, simpleStyle)
+                        ShoulderButton3D("R", false, rPressed, simpleStyle, trigW, trigH)
                     }
                 }
 
@@ -828,42 +832,44 @@ private fun ShoulderButton3D(
     label: String,
     isLeft: Boolean,
     pressed: Boolean,
-    simpleStyle: Boolean
+    simpleStyle: Boolean,
+    width: androidx.compose.ui.unit.Dp = 86.dp,
+    height: androidx.compose.ui.unit.Dp = 40.dp
 ) {
     val shape = RoundedCornerShape(
-        topStart = if (isLeft) 18.dp else 10.dp,
-        topEnd = if (isLeft) 10.dp else 18.dp,
-        bottomStart = 10.dp,
-        bottomEnd = 10.dp
+        topStart = if (isLeft) 22.dp else 10.dp,
+        topEnd = if (isLeft) 10.dp else 22.dp,
+        bottomStart = 12.dp,
+        bottomEnd = 12.dp
     )
     if (simpleStyle) {
         Box(
             modifier = Modifier
-                .size(width = 76.dp, height = 36.dp)
+                .size(width = width, height = height)
                 .clip(shape)
-                .background(if (pressed) Color(0x48FFFFFF) else Color(0x20FFFFFF))
-                .border(1.5.dp, Color(0x70FFFFFF), shape),
+                .background(if (pressed) Color(0x52FFFFFF) else Color(0x22FFFFFF))
+                .border(1.5.dp, if (pressed) Color(0xCCFFFFFF) else Color(0x78FFFFFF), shape),
             contentAlignment = Alignment.Center
         ) {
-            Text(label, color = Color(0xDDFFFFFF), fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+            Text(label, color = Color(0xEEFFFFFF), fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, fontSize = 15.sp)
         }
         return
     }
     Box(
         modifier = Modifier
-            .size(width = 76.dp, height = 36.dp)
-            .graphicsLayer { translationY = if (pressed) 2f else 0f }
+            .size(width = width, height = height)
+            .graphicsLayer { translationY = if (pressed) 2.5f else 0f }
             .clip(shape)
             .background(
                 Brush.verticalGradient(
-                    if (pressed) listOf(Color(0xFF5D3F9E), Color(0xFF422B75))
-                    else listOf(Color(0xFF8C6AD0), Color(0xFF6341A3))
+                    if (pressed) listOf(Color(0xFF5D3F9E), Color(0xFF3E2870))
+                    else listOf(Color(0xFFA07EE6), Color(0xFF6B47B5), Color(0xFF533694))
                 )
             )
-            .border(1.5.dp, Color(0xFF3E2D66), shape),
+            .border(1.5.dp, if (pressed) Color(0xFFBFA8FF) else Color(0xFF3E2D66), shape),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = Color.White, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+        Text(label, color = Color.White, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace, fontSize = 15.sp)
     }
 }
 
