@@ -105,8 +105,22 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
     uint32_t av = (w - r) & kBufMask;
     if (!primed_) {
         if (av < prebufferFrames_) {
-            std::fill(out, out + numFrames * 2, 0.0f);
-            gain_ = 0.0f;
+            if (gain_ < 0.0005f) {
+                std::fill(out, out + numFrames * 2, 0.0f);
+                lastL_ = 0.0f;
+                lastR_ = 0.0f;
+                lpL_ = 0.0f;
+                lpR_ = 0.0f;
+                gain_ = 0.0f;
+            } else {
+                for (int32_t i = 0; i < numFrames; ++i) {
+                    gain_ *= 0.96f;
+                    lpL_ *= 0.96f;
+                    lpR_ *= 0.96f;
+                    out[i * 2] = lpL_ * gain_;
+                    out[i * 2 + 1] = lpR_ * gain_;
+                }
+            }
             return AAUDIO_CALLBACK_RESULT_CONTINUE;
         }
         primed_ = true;

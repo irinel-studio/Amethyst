@@ -9,6 +9,7 @@
 // ============================================================================
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -47,14 +48,19 @@ public:
     bool load_rom(std::vector<u8> data);
     bool load_bios(const std::vector<u8>& data);   // opcional; sem BIOS usa HLE
 
-    u8  read8(u32 a);   u16 read16(u32 a);   u32 read32(u32 a);
-    void write8(u32 a, u8 v);  void write16(u32 a, u16 v);  void write32(u32 a, u32 v);
+    inline u8  read8(u32 a);
+    inline u16 read16(u32 a);
+    inline u32 read32(u32 a);
+    inline void write8(u32 a, u8 v);
+    inline void write16(u32 a, u16 v);
+    inline void write32(u32 a, u32 v);
 
     void request_irq(u16 mask) { io[kIF >> 1] |= mask; }
     bool irq_pending() const { return (io[kIE >> 1] & io[kIF >> 1] & 0x3FFF) != 0; }
     bool ime() const { return (io[kIME >> 1] & 1) != 0; }
 
     void tick_timers(int cycles);
+    int  next_timer_event(int limit) const;
     void trigger_dma(int timing);                  // 1 = VBlank, 2 = HBlank
 
     // Memória
@@ -84,22 +90,33 @@ public:
         int len = 0;
         int env_vol = 0, env_period = 0, env_cnt = 0;
         bool env_up = false;
+        u16 sweep_shadow = 0;
+        u8 sweep_cnt = 0;
+        bool sweep_on = false;
         float phase = 0.0f;
         u16 lfsr = 0x7FFF;
     } psg[4]{};
     int frame_seq_acc = 0, frame_seq_step = 0;
-    void psg_write(u32 off, u16 v);
+    u8 active_timers_mask = 0;
+    void psg_write(u32 off, u16 v, bool can_trigger = true);
     void psg_step_sample(float& outL, float& outR, float sr);
     void push_fifo(int ch, u32 val);
-    void trigger_fifo_dma(int ch);
+    void push_fifo16(int ch, u16 val);
+    void trigger_fifo_dma_for(u32 fifo_addr, int fallback_ch);
 
     u16  keyinput = 0x3FF;                         // ativo em 0
     bool halted = false;
     bool bios_loaded = false;
 
 private:
-    template <class T> T    read(u32 a);
-    template <class T> void write(u32 a, T v);
+    u8  read_slow8(u32 a);
+    u16 read_slow16(u32 a);
+    u32 read_slow32(u32 a);
+    void write_slow8(u32 a, u8 v);
+    void write_slow16(u32 a, u16 v);
+    void write_slow32(u32 a, u32 v);
+    template <class T> T    read_slow(u32 a);
+    template <class T> void write_slow(u32 a, T v);
     template <class T> T    io_read(u32 a);
     template <class T> void io_write(u32 a, T v);
     u16  io_read16(u32 off);
@@ -113,6 +130,67 @@ private:
     struct Timer { u16 counter = 0; u32 acc = 0; } timers_[4];
     struct Dma { u32 src = 0, dst = 0, count = 0; } dma_[4];
 };
+
+inline u8 Bus::read8(u32 a) {
+    const u32 region = a >> 24;
+    if (region >= 0x8 && region <= 0xD) {
+        const u32 o = a & 0x1FFFFFFu;
+        if (o < rom.size()) return rom[o];
+        return read_slow8(a);
+    }
+    if (region == 3) return iwram[a & 0x7FFFu];
+    if (region == 2) return ewram[a & 0x3FFFFu];
+    return read_slow8(a);
+}
+
+inline u16 Bus::read16(u32 a) {
+    a &= ~1u;
+    const u32 region = a >> 24;
+    if (region >= 0x8 && region <= 0xD) {
+        const u32 o = a & 0x1FFFFFFu;
+        if (o + 2 <= rom.size()) { u16 v; std::memcpy(&v, &rom[o], 2); return v; }
+        return read_slow16(a);
+    }
+    if (region == 3) { u16 v; std::memcpy(&v, &iwram[a & 0x7FFFu], 2); return v; }
+    if (region == 2) { u16 v; std::memcpy(&v, &ewram[a & 0x3FFFFu], 2); return v; }
+    return read_slow16(a);
+}
+
+inline u32 Bus::read32(u32 a) {
+    a &= ~3u;
+    const u32 region = a >> 24;
+    if (region >= 0x8 && region <= 0xD) {
+        const u32 o = a & 0x1FFFFFFu;
+        if (o + 4 <= rom.size()) { u32 v; std::memcpy(&v, &rom[o], 4); return v; }
+        return read_slow32(a);
+    }
+    if (region == 3) { u32 v; std::memcpy(&v, &iwram[a & 0x7FFFu], 4); return v; }
+    if (region == 2) { u32 v; std::memcpy(&v, &ewram[a & 0x3FFFFu], 4); return v; }
+    return read_slow32(a);
+}
+
+inline void Bus::write8(u32 a, u8 v) {
+    const u32 region = a >> 24;
+    if (region == 3) { iwram[a & 0x7FFFu] = v; return; }
+    if (region == 2) { ewram[a & 0x3FFFFu] = v; return; }
+    write_slow8(a, v);
+}
+
+inline void Bus::write16(u32 a, u16 v) {
+    a &= ~1u;
+    const u32 region = a >> 24;
+    if (region == 3) { std::memcpy(&iwram[a & 0x7FFFu], &v, 2); return; }
+    if (region == 2) { std::memcpy(&ewram[a & 0x3FFFFu], &v, 2); return; }
+    write_slow16(a, v);
+}
+
+inline void Bus::write32(u32 a, u32 v) {
+    a &= ~3u;
+    const u32 region = a >> 24;
+    if (region == 3) { std::memcpy(&iwram[a & 0x7FFFu], &v, 4); return; }
+    if (region == 2) { std::memcpy(&ewram[a & 0x3FFFFu], &v, 4); return; }
+    write_slow32(a, v);
+}
 
 // ----------------------------------------------------------------------------
 class CPU {
@@ -173,7 +251,7 @@ public:
     bool load_bios_file(const std::string& path);
     bool load_rom(std::vector<u8> data) { return bus.load_rom(std::move(data)); }
     void reset();
-    void run_frame(AudioEngine* audio = nullptr, bool mute = false, float vol = 1.0f, int ffMul = 1);
+    void run_frame(AudioEngine* audio = nullptr, bool mute = false, float vol = 1.0f, int ffMul = 1, bool skipRender = false);
     void set_keys(u16 pressed_mask) { bus.keyinput = (u16)(~pressed_mask & 0x3FF); }
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
 
@@ -181,15 +259,17 @@ public:
     CPU cpu;
 
 private:
-    void advance_video(int cycles);
+    void advance_video(int cycles, bool skipRender);
     void render_scanline(int y);
     void draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask);
     void draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask);
-    void draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* obj_win, const u8* win_mask, bool check_win);
+    void draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* obj_win, const u8* win_mask, bool check_win, bool* has_semi = nullptr);
 
     std::array<u32, kScreenW * kScreenH> fb_{};
     std::array<u32, 32768> rgb555_lut_{};
-    float audio_acc_ = 0.0f;
+    double audio_acc_ = 0.0;
+    float ds_lp_l_ = 0.0f, ds_lp_r_ = 0.0f;
+    float dc_in_l_ = 0.0f, dc_in_r_ = 0.0f, dc_out_l_ = 0.0f, dc_out_r_ = 0.0f;
     int line_cycles_ = 0, vcount_ = 0, frame_cycles_ = 0;
     bool in_hblank_ = false;
 };

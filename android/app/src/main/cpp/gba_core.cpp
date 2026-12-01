@@ -65,6 +65,7 @@ void Bus::reset() {
     for (auto& c : psg) c = PsgCh{};
     frame_seq_acc = frame_seq_step = 0;
     keyinput = 0x3FF; halted = false;
+    active_timers_mask = 0;
     for (auto& t : timers_) t = Timer{};
     for (auto& d : dma_) d = Dma{};
     if (!bios_loaded) install_stub_bios();
@@ -93,7 +94,7 @@ bool Bus::load_bios(const std::vector<u8>& data) {
     return true;
 }
 
-template <class T> T Bus::read(u32 a) {
+template <class T> T Bus::read_slow(u32 a) {
     const u32 region = a >> 24;
     if constexpr (sizeof(T) > 1) a &= ~(u32)(sizeof(T) - 1);
     if (region >= 0x8 && region <= 0xD) {
@@ -129,7 +130,7 @@ template <class T> T Bus::read(u32 a) {
     }
 }
 
-template <class T> void Bus::write(u32 a, T v) {
+template <class T> void Bus::write_slow(u32 a, T v) {
     const u32 region = a >> 24;
     if constexpr (sizeof(T) > 1) a &= ~(u32)(sizeof(T) - 1);
     switch (region) {
@@ -217,6 +218,11 @@ template <class T> void Bus::io_write(u32 a, T v) {
 u16 Bus::io_read16(u32 off) {
     off &= 0x3FE;
     if (off == kKEYINPUT) return keyinput;
+    if (off == 0x84) {
+        return (u16)((io[0x84 >> 1] & 0x80u)
+            | (psg[0].on ? 1u : 0u) | (psg[1].on ? 2u : 0u)
+            | (psg[2].on ? 4u : 0u) | (psg[3].on ? 8u : 0u));
+    }
     if (off >= 0x100 && off < 0x110 && !(off & 2)) return timers_[(off - 0x100) >> 2].counter;
     return io[off >> 1];
 }
@@ -228,6 +234,8 @@ void Bus::io_write16(u32 off, u16 v) {
     if (off == kVCOUNT || off == kKEYINPUT) return;
     if (off == kIF) { io[idx] &= (u16)~v; return; }
     if (off == kIME) { io[idx] = v & 1; return; }
+    if (off == 0xA0 || off == 0xA2) { push_fifo16(0, v); return; }
+    if (off == 0xA4 || off == 0xA6) { push_fifo16(1, v); return; }
     if (off == 0x82) {                                       // SOUNDCNT_H + FIFO reset
         if (v & 0x0800) { fifo_a_rd = fifo_a_wr = fifo_a_cnt = 0; ds_a = 0; }
         if (v & 0x8000) { fifo_b_rd = fifo_b_wr = fifo_b_cnt = 0; ds_b = 0; }
@@ -272,6 +280,8 @@ void Bus::io_write16(u32 off, u16 v) {
             bool was = io[idx] & 0x80;
             io[idx] = v;
             if (!was && (v & 0x80)) { timers_[i].counter = io[(0x100 >> 1) + 2 * i]; timers_[i].acc = 0; }
+            if ((v & 0x80) && !(i > 0 && (v & 4))) active_timers_mask |= (u8)(1u << i);
+            else active_timers_mask &= (u8)~(1u << i);
         } else io[idx] = v;
         return;
     }
@@ -290,40 +300,70 @@ void Bus::io_write16(u32 off, u16 v) {
     io[idx] = v;
 }
 
-u8  Bus::read8(u32 a)  { return read<u8>(a); }
-u16 Bus::read16(u32 a) { return read<u16>(a); }
-u32 Bus::read32(u32 a) { return read<u32>(a); }
-void Bus::write8(u32 a, u8 v)   { write<u8>(a, v); }
-void Bus::write16(u32 a, u16 v) { write<u16>(a, v); }
-void Bus::write32(u32 a, u32 v) { write<u32>(a, v); }
+u8  Bus::read_slow8(u32 a)  { return read_slow<u8>(a); }
+u16 Bus::read_slow16(u32 a) { return read_slow<u16>(a); }
+u32 Bus::read_slow32(u32 a) { return read_slow<u32>(a); }
+void Bus::write_slow8(u32 a, u8 v)   { write_slow<u8>(a, v); }
+void Bus::write_slow16(u32 a, u16 v) { write_slow<u16>(a, v); }
+void Bus::write_slow32(u32 a, u32 v) { write_slow<u32>(a, v); }
 
-void Bus::psg_write(u32 off, u16 v) {
+void Bus::psg_write(u32 off, u16 v, bool can_trigger) {
     if (off == 0x62) {
         psg[0].len = 64 - (v & 63); psg[0].env_vol = (v >> 12) & 15; psg[0].env_up = (v & 0x0800) != 0; psg[0].env_period = (v >> 8) & 7;
         if ((v & 0xF800) == 0) psg[0].on = false;
     }
-    else if (off == 0x64 && (v & 0x8000)) {
-        bool dac = (io[0x62 >> 1] & 0xF800) != 0;
-        psg[0].on = dac; if (!psg[0].len) psg[0].len = 64; psg[0].env_vol = (io[0x62 >> 1] >> 12) & 15; psg[0].env_cnt = psg[0].env_period;
+    else if (off == 0x64) {
+        if (can_trigger && (v & 0x8000)) {
+            bool dac = (io[0x62 >> 1] & 0xF800) != 0 && (io[0x84 >> 1] & 0x80) != 0;
+            psg[0].on = dac; if (!psg[0].len) psg[0].len = 64;
+            psg[0].env_vol = (io[0x62 >> 1] >> 12) & 15; psg[0].env_cnt = psg[0].env_period;
+            psg[0].sweep_shadow = v & 0x7FFu;
+            u16 sw = io[0x60 >> 1];
+            int sp = (sw >> 4) & 7, sh = sw & 7;
+            psg[0].sweep_cnt = (u8)(sp ? sp : 8);
+            psg[0].sweep_on = (sp != 0 || sh != 0);
+            if (sh != 0) {
+                int delta = (int)(psg[0].sweep_shadow >> sh);
+                int nf = (sw & 8) ? ((int)psg[0].sweep_shadow - delta) : ((int)psg[0].sweep_shadow + delta);
+                if (nf > 2047) psg[0].on = false;
+            }
+        }
+        io[0x64 >> 1] &= 0x7FFFu;
     }
     else if (off == 0x68) {
         psg[1].len = 64 - (v & 63); psg[1].env_vol = (v >> 12) & 15; psg[1].env_up = (v & 0x0800) != 0; psg[1].env_period = (v >> 8) & 7;
         if ((v & 0xF800) == 0) psg[1].on = false;
     }
-    else if (off == 0x6C && (v & 0x8000)) {
-        bool dac = (io[0x68 >> 1] & 0xF800) != 0;
-        psg[1].on = dac; if (!psg[1].len) psg[1].len = 64; psg[1].env_vol = (io[0x68 >> 1] >> 12) & 15; psg[1].env_cnt = psg[1].env_period;
+    else if (off == 0x6C) {
+        if (can_trigger && (v & 0x8000)) {
+            bool dac = (io[0x68 >> 1] & 0xF800) != 0 && (io[0x84 >> 1] & 0x80) != 0;
+            psg[1].on = dac; if (!psg[1].len) psg[1].len = 64;
+            psg[1].env_vol = (io[0x68 >> 1] >> 12) & 15; psg[1].env_cnt = psg[1].env_period;
+        }
+        io[0x6C >> 1] &= 0x7FFFu;
     }
     else if (off == 0x70 && !(v & 0x80)) { psg[2].on = false; }
     else if (off == 0x72) { psg[2].len = 256 - (v & 255); }
-    else if (off == 0x74 && (v & 0x8000)) { psg[2].on = (io[0x70 >> 1] & 0x80) != 0; if (!psg[2].len) psg[2].len = 256; psg[2].phase = 0.0f; }
+    else if (off == 0x74) {
+        if (can_trigger && (v & 0x8000)) {
+            psg[2].on = ((io[0x70 >> 1] & 0x80) != 0) && ((io[0x84 >> 1] & 0x80) != 0);
+            if (!psg[2].len) psg[2].len = 256;
+            psg[2].phase = 0.0f;
+        }
+        io[0x74 >> 1] &= 0x7FFFu;
+    }
     else if (off == 0x78) {
         psg[3].len = 64 - (v & 63); psg[3].env_vol = (v >> 12) & 15; psg[3].env_up = (v & 0x0800) != 0; psg[3].env_period = (v >> 8) & 7;
         if ((v & 0xF800) == 0) psg[3].on = false;
     }
-    else if (off == 0x7C && (v & 0x8000)) {
-        bool dac = (io[0x78 >> 1] & 0xF800) != 0;
-        psg[3].on = dac; if (!psg[3].len) psg[3].len = 64; psg[3].env_vol = (io[0x78 >> 1] >> 12) & 15; psg[3].env_cnt = psg[3].env_period; psg[3].lfsr = 0x7FFF;
+    else if (off == 0x7C) {
+        if (can_trigger && (v & 0x8000)) {
+            bool dac = (io[0x78 >> 1] & 0xF800) != 0 && (io[0x84 >> 1] & 0x80) != 0;
+            psg[3].on = dac; if (!psg[3].len) psg[3].len = 64;
+            psg[3].env_vol = (io[0x78 >> 1] >> 12) & 15; psg[3].env_cnt = psg[3].env_period;
+            psg[3].lfsr = 0x7FFF;
+        }
+        io[0x7C >> 1] &= 0x7FFFu;
     }
 }
 
@@ -336,6 +376,25 @@ void Bus::psg_step_sample(float& outL, float& outR, float sr) {
             for (int c = 0; c < 4; ++c) {
                 u16 ctrl = io[(c == 0 ? 0x64 : c == 1 ? 0x6C : c == 2 ? 0x74 : 0x7C) >> 1];
                 if (psg[c].on && (ctrl & 0x4000) && psg[c].len > 0 && --psg[c].len == 0) psg[c].on = false;
+            }
+        }
+        if ((frame_seq_step == 2 || frame_seq_step == 6) && psg[0].on && psg[0].sweep_on) {
+            if (--psg[0].sweep_cnt == 0) {
+                u16 sw = io[0x60 >> 1];
+                int sp = (sw >> 4) & 7, sh = sw & 7;
+                psg[0].sweep_cnt = (u8)(sp ? sp : 8);
+                if (sp != 0) {
+                    int delta = (int)(psg[0].sweep_shadow >> sh);
+                    int nf = (sw & 8) ? ((int)psg[0].sweep_shadow - delta) : ((int)psg[0].sweep_shadow + delta);
+                    if (nf > 2047) {
+                        psg[0].on = false;
+                    } else if (sh != 0 && nf >= 0) {
+                        psg[0].sweep_shadow = (u16)nf;
+                        io[0x64 >> 1] = (u16)((io[0x64 >> 1] & ~0x7FFu) | (u16)nf);
+                        int nf2 = (sw & 8) ? (nf - (nf >> sh)) : (nf + (nf >> sh));
+                        if (nf2 > 2047) psg[0].on = false;
+                    }
+                }
             }
         }
         if (frame_seq_step == 7) {
@@ -351,21 +410,23 @@ void Bus::psg_step_sample(float& outL, float& outR, float sr) {
     }
 
     float chS[4]{};
+    const float invSr = 1.0f / sr;
     for (int c = 0; c < 2; ++c) {
         if (!psg[c].on || psg[c].env_vol == 0) continue;
         u16 fraw = io[(c == 0 ? 0x64 : 0x6C) >> 1] & 0x7FF;
+        if (fraw >= 2044) continue;  // guarda contra aliasing ultrassonico (>32kHz)
         float freq = 131072.0f / (float)(2048 - (int)fraw);
-        psg[c].phase += freq / sr;
+        psg[c].phase += freq * invSr;
         if (psg[c].phase >= 1.0f) psg[c].phase -= (int)psg[c].phase;
         int duty = (io[(c == 0 ? 0x62 : 0x68) >> 1] >> 6) & 3;
         float s = (psg[c].phase < kDuty[duty]) ? 1.0f : -1.0f;
-        chS[c] = s * (psg[c].env_vol / 15.0f);
+        chS[c] = s * ((float)psg[c].env_vol / 15.0f);
     }
     if (psg[2].on && (io[0x70 >> 1] & 0x80)) {
         u16 fraw = io[0x74 >> 1] & 0x7FF;
         float freq = 2097152.0f / (float)(2048 - (int)fraw);
-        psg[2].phase += freq / sr;
-        while (psg[2].phase >= 32.0f) psg[2].phase -= 32.0f;
+        psg[2].phase += freq * invSr;
+        if (psg[2].phase >= 32.0f) psg[2].phase -= 32.0f * (int)(psg[2].phase * (1.0f / 32.0f));
         int idx = (int)psg[2].phase & 31;
         int bank = (io[0x70 >> 1] & 0x40) ? 16 : 0;
         u8 b = wave_ram[bank + (idx >> 1)];
@@ -376,16 +437,22 @@ void Bus::psg_step_sample(float& outL, float& outR, float sr) {
     }
     if (psg[3].on && psg[3].env_vol > 0) {
         u16 nreg = io[0x7C >> 1];
-        static constexpr int kDiv[8] = {8, 16, 32, 48, 64, 80, 96, 112};
-        float freq = 524288.0f / (float)(kDiv[nreg & 7] << ((nreg >> 4) & 15));
-        psg[3].phase += freq / sr;
-        while (psg[3].phase >= 1.0f) {
-            psg[3].phase -= 1.0f;
-            u16 xr = (psg[3].lfsr ^ (psg[3].lfsr >> 1)) & 1;
-            psg[3].lfsr = (u16)((psg[3].lfsr >> 1) | (xr << 14));
-            if (nreg & 8) psg[3].lfsr = (u16)((psg[3].lfsr & ~0x40u) | (xr << 6));
+        u32 shift = (nreg >> 4) & 15;
+        if (shift < 14) {
+            static constexpr int kDiv[8] = {8, 16, 32, 48, 64, 80, 96, 112};
+            float freq = 4194304.0f / (float)(kDiv[nreg & 7] << shift);
+            psg[3].phase += freq * invSr;
+            int steps = 0;
+            while (psg[3].phase >= 1.0f && steps < 16) {
+                psg[3].phase -= 1.0f;
+                u16 xr = (psg[3].lfsr ^ (psg[3].lfsr >> 1)) & 1;
+                psg[3].lfsr = (u16)((psg[3].lfsr >> 1) | (xr << 14));
+                if (nreg & 8) psg[3].lfsr = (u16)((psg[3].lfsr & ~0x40u) | (xr << 6));
+                ++steps;
+            }
+            if (psg[3].phase >= 1.0f) psg[3].phase -= (int)psg[3].phase;
+            chS[3] = ((psg[3].lfsr & 1) ? -1.0f : 1.0f) * ((float)psg[3].env_vol / 15.0f);
         }
-        chS[3] = ((psg[3].lfsr & 1) ? -1.0f : 1.0f) * (psg[3].env_vol / 15.0f);
     }
 
     u16 sndL = io[0x80 >> 1], sndH = io[0x82 >> 1];
@@ -395,11 +462,31 @@ void Bus::psg_step_sample(float& outL, float& outR, float sr) {
         if (sndL & (0x1000 << c)) l += chS[c];
         if (sndL & (0x0100 << c)) r += chS[c];
     }
-    outL = l * ((float)((sndL >> 4) & 7) / 7.0f) * 0.15f * psgScale;
-    outR = r * ((float)(sndL & 7) / 7.0f) * 0.15f * psgScale;
+    outL = l * ((float)((sndL >> 4) & 7) / 7.0f) * 0.14f * psgScale;
+    outR = r * ((float)(sndL & 7) / 7.0f) * 0.14f * psgScale;
 }
 
 // ---- Audio FIFO & Timers ---------------------------------------------------
+void Bus::push_fifo16(int ch, u16 val) {
+    if (ch == 0) {
+        for (int i = 0; i < 2; ++i) {
+            if (fifo_a_cnt < 32) {
+                fifo_a[fifo_a_wr] = (s8)((val >> (i * 8)) & 0xFF);
+                fifo_a_wr = (u8)((fifo_a_wr + 1) & 31);
+                ++fifo_a_cnt;
+            }
+        }
+    } else {
+        for (int i = 0; i < 2; ++i) {
+            if (fifo_b_cnt < 32) {
+                fifo_b[fifo_b_wr] = (s8)((val >> (i * 8)) & 0xFF);
+                fifo_b_wr = (u8)((fifo_b_wr + 1) & 31);
+                ++fifo_b_cnt;
+            }
+        }
+    }
+}
+
 void Bus::push_fifo(int ch, u32 val) {
     if (ch == 0) {
         for (int i = 0; i < 4; ++i) {
@@ -420,22 +507,28 @@ void Bus::push_fifo(int ch, u32 val) {
     }
 }
 
-void Bus::trigger_fifo_dma(int ch) {
-    u16 ctl = io[((0xB0 + 12 * ch + 10) >> 1)];
-    if ((ctl & 0x8000) && (((ctl >> 12) & 3) == 3)) {
-        u32& src = dma_[ch].src;
-        u32 dst = dma_[ch].dst;
-        if (dst != 0x040000A0u && dst != 0x040000A4u) {
-            dst = (ch == 1) ? 0x040000A0u : 0x040000A4u;
+void Bus::trigger_fifo_dma_for(u32 fifo_addr, int fallback_ch) {
+    int chosen = -1;
+    for (int ch = 1; ch <= 2; ++ch) {
+        u16 ctl = io[((0xB0 + 12 * ch + 10) >> 1)];
+        if ((ctl & 0x8000) && (((ctl >> 12) & 3) == 3)) {
+            if (dma_[ch].dst == fifo_addr) { chosen = ch; break; }
+            if (chosen < 0 && ch == fallback_ch && dma_[ch].dst != 0x040000A0u && dma_[ch].dst != 0x040000A4u)
+                chosen = ch;
         }
-        int src_inc = (ctl >> 7) & 3;
-        s32 step = (src_inc == 2) ? 0 : (src_inc == 1) ? -4 : 4;
-        for (int k = 0; k < 4; ++k) {
-            write32(dst, read32(src));
-            src += (u32)step;
-        }
-        if (ctl & 0x4000) request_irq((u16)(Irq::Dma0 << ch));
     }
+    if (chosen < 0) return;
+    u32 cidx = (0xB0 + 12 * chosen + 10) >> 1;
+    u16 ctl = io[cidx];
+    u32& src = dma_[chosen].src;
+    int src_inc = (ctl >> 7) & 3;
+    s32 step = (src_inc == 2) ? 0 : (src_inc == 1) ? -4 : 4;
+    for (int k = 0; k < 4; ++k) {
+        write32(fifo_addr, read32(src));
+        src += (u32)step;
+    }
+    if (ctl & 0x4000) request_irq((u16)(Irq::Dma0 << chosen));
+    if (!(ctl & 0x200)) io[cidx] &= (u16)~0x8000;
 }
 
 void Bus::timer_inc(int i) {
@@ -450,16 +543,20 @@ void Bus::timer_inc(int i) {
                     ds_a = fifo_a[fifo_a_rd];
                     fifo_a_rd = (u8)((fifo_a_rd + 1) & 31);
                     --fifo_a_cnt;
+                } else {
+                    ds_a = 0;
                 }
-                if (fifo_a_cnt <= 16) trigger_fifo_dma(1);
+                if (fifo_a_cnt <= 16) trigger_fifo_dma_for(0x040000A0u, 1);
             }
             if ((sndH & 0x3000) && ((sndH >> 14) & 1) == i) {
                 if (fifo_b_cnt > 0) {
                     ds_b = fifo_b[fifo_b_rd];
                     fifo_b_rd = (u8)((fifo_b_rd + 1) & 31);
                     --fifo_b_cnt;
+                } else {
+                    ds_b = 0;
                 }
-                if (fifo_b_cnt <= 16) trigger_fifo_dma(2);
+                if (fifo_b_cnt <= 16) trigger_fifo_dma_for(0x040000A4u, 2);
             }
         }
         if (i < 3 && (io[(0x102 >> 1) + 2 * (i + 1)] & 0x84) == 0x84) timer_inc(i + 1);  // cascata
@@ -467,15 +564,33 @@ void Bus::timer_inc(int i) {
 }
 
 void Bus::tick_timers(int cycles) {
-    static const u32 period[4] = {1, 64, 256, 1024};
-    for (int i = 0; i < 4; ++i) {
+    u8 mask = active_timers_mask;
+    if (!mask) return;
+    static constexpr u32 period[4] = {1, 64, 256, 1024};
+    for (int i = 0; mask; ++i, mask >>= 1) {
+        if (!(mask & 1u)) continue;
         u16 ctl = io[(0x102 >> 1) + 2 * i];
-        if (!(ctl & 0x80) || (i > 0 && (ctl & 4))) continue;
         Timer& t = timers_[i];
-        t.acc += cycles;
+        t.acc += (u32)cycles;
         u32 p = period[ctl & 3];
         while (t.acc >= p) { t.acc -= p; timer_inc(i); }
     }
+}
+
+int Bus::next_timer_event(int limit) const {
+    u8 mask = active_timers_mask;
+    if (!mask) return limit;
+    static constexpr u32 period[4] = {1, 64, 256, 1024};
+    int best = limit;
+    for (int i = 0; mask; ++i, mask >>= 1) {
+        if (!(mask & 1u)) continue;
+        u16 ctl = io[(0x102 >> 1) + 2 * i];
+        u32 p = period[ctl & 3];
+        u32 rem_ticks = 0x10000u - timers_[i].counter;
+        u64 rem_cyc = (u64)rem_ticks * p - timers_[i].acc;
+        if (rem_cyc < (u64)best) best = std::max(1, (int)rem_cyc);
+    }
+    return best;
 }
 
 // ---- DMA -------------------------------------------------------------------
@@ -691,6 +806,7 @@ bool CPU::swi_hle(u32 n) {
             bool discard = n == 5 ? true : r[0] != 0;
             if (discard) bus.write16(0x03007FF8, bus.read16(0x03007FF8) & ~flags);
             bus.io[kIME >> 1] = 1;
+            cpsr &= ~0x80u;
             wait_mask_ = (u16)flags;
             return true;
         }
@@ -1225,49 +1341,76 @@ void GBA::reset() {
     bus.reset();
     cpu.reset(true);
     fb_.fill(0xFF000000u);
-    audio_acc_ = 0.0f;
+    audio_acc_ = 0.0;
+    ds_lp_l_ = ds_lp_r_ = 0.0f;
+    dc_in_l_ = dc_in_r_ = dc_out_l_ = dc_out_r_ = 0.0f;
     line_cycles_ = vcount_ = frame_cycles_ = 0;
     in_hblank_ = false;
 }
 
-void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul) {
+void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool skipRender) {
     constexpr int kFrame = kCyclesPerLine * kLinesPerFrame;
     const int sr = audio ? audio->sampleRate() : 44100;
-    const float cycPerSample = (16777216.0f * (float)(ffMul > 0 ? ffMul : 1)) / (float)sr;
+    const double cycPerSample = (16777216.0 * (double)(ffMul > 0 ? ffMul : 1)) / (double)sr;
     const bool emitAudio = (audio && !mute);
+    const float fsr = (float)sr;
 
     while (frame_cycles_ < kFrame) {
         int c;
         if (bus.halted && !(bus.io[kIE >> 1] & bus.io[kIF >> 1] & 0x3FFF)) {
             int next_vid = (!in_hblank_ && line_cycles_ < 960) ? (960 - line_cycles_) : (kCyclesPerLine - line_cycles_);
-            c = std::max(4, std::min(next_vid, 64));
+            int limit = bus.next_timer_event(next_vid);
+            if (emitAudio) {
+                int next_aud = std::max(4, (int)std::ceil(cycPerSample - audio_acc_));
+                if (next_aud < limit) limit = next_aud;
+            }
+            c = std::max(4, limit);
         } else {
             c = cpu.step();
         }
-        bus.tick_timers(c);
-        advance_video(c);
+        if (bus.active_timers_mask) bus.tick_timers(c);
+        advance_video(c, skipRender);
         frame_cycles_ += c;
         if (emitAudio) {
-            audio_acc_ += (float)c;
+            audio_acc_ += (double)c;
             while (audio_acc_ >= cycPerSample) {
                 audio_acc_ -= cycPerSample;
                 if (bus.io[0x84 >> 1] & 0x80) {
-                    u16 sndH = bus.io[0x82 >> 1];
-                    float a = (sndH & 0x0004) ? (bus.ds_a / 128.0f) : (bus.ds_a / 256.0f);
-                    float b = (sndH & 0x0008) ? (bus.ds_b / 128.0f) : (bus.ds_b / 256.0f);
-                    float l = 0.0f, r = 0.0f;
-                    if (bus.psg[0].on || bus.psg[1].on || bus.psg[2].on || bus.psg[3].on) {
-                        bus.psg_step_sample(l, r, (float)sr);
+                    const u16 sndH = bus.io[0x82 >> 1];
+                    float dsL = 0.0f, dsR = 0.0f;
+                    if (sndH & 0x0300) {
+                        float a = (sndH & 0x0004) ? (bus.ds_a * (0.45f / 128.0f)) : (bus.ds_a * (0.225f / 128.0f));
+                        if (sndH & 0x0200) dsL += a;
+                        if (sndH & 0x0100) dsR += a;
                     }
-                    if (sndH & 0x0200) l += a * 0.75f;
-                    if (sndH & 0x0100) r += a * 0.75f;
-                    if (sndH & 0x2000) l += b * 0.75f;
-                    if (sndH & 0x1000) r += b * 0.75f;
-                    l = std::max(-1.0f, std::min(1.0f, l * vol));
-                    r = std::max(-1.0f, std::min(1.0f, r * vol));
+                    if (sndH & 0x3000) {
+                        float b = (sndH & 0x0008) ? (bus.ds_b * (0.45f / 128.0f)) : (bus.ds_b * (0.225f / 128.0f));
+                        if (sndH & 0x2000) dsL += b;
+                        if (sndH & 0x1000) dsR += b;
+                    }
+                    ds_lp_l_ += (dsL - ds_lp_l_) * 0.55f;
+                    ds_lp_r_ += (dsR - ds_lp_r_) * 0.55f;
+
+                    float psgL = 0.0f, psgR = 0.0f;
+                    if (bus.psg[0].on || bus.psg[1].on || bus.psg[2].on || bus.psg[3].on) {
+                        bus.psg_step_sample(psgL, psgR, fsr);
+                    }
+                    float inL = (ds_lp_l_ + psgL) * vol;
+                    float inR = (ds_lp_r_ + psgR) * vol;
+                    float l = inL - dc_in_l_ + 0.9985f * dc_out_l_;
+                    float r = inR - dc_in_r_ + 0.9985f * dc_out_r_;
+                    dc_in_l_ = inL; dc_out_l_ = l;
+                    dc_in_r_ = inR; dc_out_r_ = r;
+                    if (l > 0.98f) l = 0.98f; else if (l < -0.98f) l = -0.98f;
+                    if (r > 0.98f) r = 0.98f; else if (r < -0.98f) r = -0.98f;
                     audio->pushSample(l, r);
                 } else {
-                    audio->pushSample(0.0f, 0.0f);
+                    ds_lp_l_ *= 0.96f;
+                    ds_lp_r_ *= 0.96f;
+                    dc_in_l_ = dc_in_r_ = 0.0f;
+                    dc_out_l_ *= 0.96f;
+                    dc_out_r_ *= 0.96f;
+                    audio->pushSample(dc_out_l_, dc_out_r_);
                 }
             }
         }
@@ -1275,46 +1418,55 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul) {
     frame_cycles_ -= kFrame;
 }
 
-void GBA::advance_video(int cycles) {
+void GBA::advance_video(int cycles, bool skipRender) {
     u16& dispstat = bus.io[kDISPSTAT >> 1];
-    line_cycles_ += cycles;
-    if (!in_hblank_ && line_cycles_ >= 960) {
-        in_hblank_ = true;
-        dispstat |= 2;
-        if (dispstat & 0x10) bus.request_irq(Irq::HBlank);
-        if (vcount_ < kScreenH) { render_scanline(vcount_); bus.trigger_dma(2); }
-    }
-    if (line_cycles_ >= kCyclesPerLine) {
-        line_cycles_ -= kCyclesPerLine;
-        in_hblank_ = false;
-        dispstat &= (u16)~2;
-        vcount_ = (vcount_ + 1) % kLinesPerFrame;
-        bus.io[kVCOUNT >> 1] = (u16)vcount_;
-        if (vcount_ == 160) {
-            dispstat |= 1;
-            if (dispstat & 0x08) bus.request_irq(Irq::VBlank);
-            bus.trigger_dma(1);
-        } else if (vcount_ == 227) {
-            dispstat &= (u16)~1;
-        } else if (vcount_ == 0) {
-            u32 r2x = bus.io[0x28 >> 1] | ((u32)bus.io[0x2A >> 1] << 16);
-            u32 r2y = bus.io[0x2C >> 1] | ((u32)bus.io[0x2E >> 1] << 16);
-            u32 r3x = bus.io[0x38 >> 1] | ((u32)bus.io[0x3A >> 1] << 16);
-            u32 r3y = bus.io[0x3C >> 1] | ((u32)bus.io[0x3E >> 1] << 16);
-            bus.bg2_ref_x = ((s32)(r2x << 4)) >> 4; bus.bg2_ref_y = ((s32)(r2y << 4)) >> 4;
-            bus.bg3_ref_x = ((s32)(r3x << 4)) >> 4; bus.bg3_ref_y = ((s32)(r3y << 4)) >> 4;
+    while (cycles > 0) {
+        int next_evt = !in_hblank_ ? (960 - line_cycles_) : (kCyclesPerLine - line_cycles_);
+        int step = (cycles < next_evt) ? cycles : next_evt;
+        if (step <= 0) step = 1;
+        line_cycles_ += step;
+        cycles -= step;
+        if (!in_hblank_ && line_cycles_ >= 960) {
+            in_hblank_ = true;
+            dispstat |= 2;
+            if (dispstat & 0x10) bus.request_irq(Irq::HBlank);
+            if (vcount_ < kScreenH) {
+                if (!skipRender) render_scanline(vcount_);
+                bus.trigger_dma(2);
+            }
         }
-        if ((dispstat >> 8) == vcount_) {
-            dispstat |= 4;
-            if (dispstat & 0x20) bus.request_irq(Irq::VCount);
-        } else dispstat &= (u16)~4;
+        if (line_cycles_ >= kCyclesPerLine) {
+            line_cycles_ -= kCyclesPerLine;
+            in_hblank_ = false;
+            dispstat &= (u16)~2;
+            vcount_ = (vcount_ + 1) % kLinesPerFrame;
+            bus.io[kVCOUNT >> 1] = (u16)vcount_;
+            if (vcount_ == 160) {
+                dispstat |= 1;
+                if (dispstat & 0x08) bus.request_irq(Irq::VBlank);
+                bus.trigger_dma(1);
+            } else if (vcount_ == 227) {
+                dispstat &= (u16)~1;
+            } else if (vcount_ == 0) {
+                u32 r2x = bus.io[0x28 >> 1] | ((u32)bus.io[0x2A >> 1] << 16);
+                u32 r2y = bus.io[0x2C >> 1] | ((u32)bus.io[0x2E >> 1] << 16);
+                u32 r3x = bus.io[0x38 >> 1] | ((u32)bus.io[0x3A >> 1] << 16);
+                u32 r3y = bus.io[0x3C >> 1] | ((u32)bus.io[0x3E >> 1] << 16);
+                bus.bg2_ref_x = ((s32)(r2x << 4)) >> 4; bus.bg2_ref_y = ((s32)(r2y << 4)) >> 4;
+                bus.bg3_ref_x = ((s32)(r3x << 4)) >> 4; bus.bg3_ref_y = ((s32)(r3y << 4)) >> 4;
+            }
+            if ((dispstat >> 8) == vcount_) {
+                dispstat |= 4;
+                if (dispstat & 0x20) bus.request_irq(Irq::VCount);
+            } else dispstat &= (u16)~4;
+        }
     }
 }
 
 void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask) {
     const u16 cnt = bus.io[(0x08 >> 1) + bg];
     const u32 charbase = ((cnt >> 2) & 3) * 0x4000, scrbase = ((cnt >> 8) & 31) * 0x800;
-    const bool bpp8 = cnt & 0x80;
+    const bool bpp8 = (cnt & 0x80) != 0;
     const int size = cnt >> 14;
     const u32 hofs = bus.io[(0x10 >> 1) + bg * 2] & 0x1FF, vofs = bus.io[(0x12 >> 1) + bg * 2] & 0x1FF;
     const u32 w = (size & 1) ? 512 : 256, h = (size & 2) ? 512 : 256;
@@ -1325,29 +1477,56 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio,
     const u8 lbit = (u8)(1u << bg);
     const u8* vram = bus.vram.data();
     const u8* pal = bus.pal.data();
-    for (int x = 0; x < kScreenW; ++x) {
-        if (!(win_mask[x] & lbit)) continue;
-        if (prio[x] <= bg_prio) continue;
-        u32 sx = (x + hofs) & (w - 1);
-        u32 tx = sx >> 3;
-        u32 eoff = rowBase + ((size & 1) ? (tx >> 5) * 0x800 : 0) + (tx & 31) * 2;
-        if (eoff + 1 >= 0x18000) continue;
-        u16 e = rd<u16>(&vram[eoff]);
-        u32 tile = e & 0x3FF, px = sx & 7, py = py0;
-        if (e & 0x400) px = 7 - px;
-        if (e & 0x800) py = 7 - py;
-        u32 idx, pidx;
+    const u32 wideMask = (size & 1) ? 1 : 0;
+
+    int x = 0;
+    while (x < kScreenW) {
+        const u32 sx = ((u32)x + hofs) & (w - 1);
+        const u32 tx = sx >> 3;
+        const u32 fx0 = sx & 7;
+        const int span = std::min<int>(8 - (int)fx0, kScreenW - x);
+        const u32 eoff = rowBase + (wideMask ? (tx >> 5) * 0x800 : 0) + (tx & 31) * 2;
+        if (eoff + 1 >= 0x18000) { x += span; continue; }
+        const u16 e = rd<u16>(&vram[eoff]);
+        const u32 tile = e & 0x3FF;
+        const bool hflip = (e & 0x400) != 0;
+        const u32 py = (e & 0x800) ? (7 - py0) : py0;
         if (bpp8) {
-            u32 addr = charbase + tile * 64 + py * 8 + px;
-            idx = addr < 0x18000 ? vram[addr] : 0;
-            pidx = idx;
+            const u32 rowAddr = charbase + tile * 64 + py * 8;
+            if (rowAddr + 8 <= 0x18000) {
+                for (int k = 0; k < span; ++k, ++x) {
+                    if (!(win_mask[x] & lbit) || prio[x] <= bg_prio) continue;
+                    const u32 px = hflip ? (7 - (fx0 + k)) : (fx0 + k);
+                    const u8 idx = vram[rowAddr + px];
+                    if (idx) {
+                        out[x] = rgb555_lut_[rd<u16>(&pal[idx * 2]) & 0x7FFFu];
+                        prio[x] = bg_prio;
+                        layer[x] = lbit;
+                    }
+                }
+            } else {
+                x += span;
+            }
         } else {
-            u32 addr = charbase + tile * 32 + py * 4 + (px >> 1);
-            u32 byte = addr < 0x18000 ? vram[addr] : 0;
-            idx = (px & 1) ? byte >> 4 : byte & 15;
-            pidx = (u32)(e >> 12) * 16 + idx;
+            const u32 rowAddr = charbase + tile * 32 + py * 4;
+            if (rowAddr + 4 <= 0x18000) {
+                const u32 rowBits = rd<u32>(&vram[rowAddr]);
+                if (rowBits == 0) { x += span; continue; }
+                const u8* palBank = &pal[((u32)(e >> 12) * 16) * 2];
+                for (int k = 0; k < span; ++k, ++x) {
+                    if (!(win_mask[x] & lbit) || prio[x] <= bg_prio) continue;
+                    const u32 px = hflip ? (7 - (fx0 + k)) : (fx0 + k);
+                    const u32 idx = (rowBits >> (px * 4)) & 15u;
+                    if (idx) {
+                        out[x] = rgb555_lut_[rd<u16>(&palBank[idx * 2]) & 0x7FFFu];
+                        prio[x] = bg_prio;
+                        layer[x] = lbit;
+                    }
+                }
+            } else {
+                x += span;
+            }
         }
-        if (idx) { out[x] = rgb555_lut_[rd<u16>(&pal[pidx * 2]) & 0x7FFFu]; prio[x] = bg_prio; layer[x] = lbit; }
     }
 }
 
@@ -1380,72 +1559,95 @@ void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_pri
     else { bus.bg3_ref_x += pb; bus.bg3_ref_y += pd; }
 }
 
-void GBA::draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* obj_win, const u8* win_mask, bool check_win) {
+void GBA::draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* obj_win, const u8* win_mask, bool check_win, bool* has_semi) {
     const u16 dc = bus.io[kDISPCNT >> 1];
     const bool map1d = (dc & 0x40) != 0;
     const u32 min_addr = ((dc & 7) >= 3) ? 0x14000u : 0x10000u;
+    const bool win_pass = (out == nullptr);
     static constexpr int kW[4][4] = {{8,16,32,64},{16,32,32,64},{8,8,16,32},{8,8,8,8}};
     static constexpr int kH[4][4] = {{8,16,32,64},{8,8,16,32},{16,32,32,64},{8,8,8,8}};
+    bool found_semi = false;
     for (int i = 127; i >= 0; --i) {
-        u16 a0 = rd<u16>(&bus.oam[i * 8 + 0]);
-        u16 a1 = rd<u16>(&bus.oam[i * 8 + 2]);
-        u16 a2 = rd<u16>(&bus.oam[i * 8 + 4]);
-        bool aff = (a0 & 0x100) != 0, dbl = (a0 & 0x200) != 0;
-        if (!aff && dbl) continue;
-        u8 mode = (u8)((a0 >> 10) & 3);
+        const u16 a0 = rd<u16>(&bus.oam[i * 8 + 0]);
+        const u8 mode = (u8)((a0 >> 10) & 3);
         if (mode == 3) continue;
-        int w = kW[(a0 >> 14) & 3][(a1 >> 14) & 3], h = kH[(a0 >> 14) & 3][(a1 >> 14) & 3];
-        int bw = (aff && dbl) ? w * 2 : w, bh = (aff && dbl) ? h * 2 : h;
+        if (win_pass ? (mode != 2) : (mode == 2)) continue;
+        const bool aff = (a0 & 0x100) != 0, dbl = (a0 & 0x200) != 0;
+        if (!aff && dbl) continue;
+        const u16 a1 = rd<u16>(&bus.oam[i * 8 + 2]);
+        const int shape = (a0 >> 14) & 3, sz = (a1 >> 14) & 3;
+        const int w = kW[shape][sz], h = kH[shape][sz];
+        const int bw = (aff && dbl) ? w * 2 : w, bh = (aff && dbl) ? h * 2 : h;
         int sy = a0 & 0xFF; if (sy >= 160) sy -= 256;
         if (y < sy || y >= sy + bh) continue;
         int sx = a1 & 0x1FF; if (sx >= 240) sx -= 512;
-        u8 sprio = (u8)((a2 >> 10) & 3);
-        bool bpp8 = (a0 & 0x2000) != 0;
-        u32 tnum = a2 & 0x3FF, pbank = (a2 >> 12) & 15;
+        const int lx0 = std::max(0, -sx), lx1 = std::min(bw, kScreenW - sx);
+        if (lx0 >= lx1) continue;
+
+        const u16 a2 = rd<u16>(&bus.oam[i * 8 + 4]);
+        const u8 sprio = (u8)((a2 >> 10) & 3);
+        const bool bpp8 = (a0 & 0x2000) != 0;
+        const u32 tnum = a2 & 0x3FF, pbank = (a2 >> 12) & 15;
         s16 pa = 0x100, pb = 0, pc = 0, pd = 0x100;
         if (aff) {
             int p = (a1 >> 9) & 31;
             pa = (s16)rd<u16>(&bus.oam[p * 32 + 6]); pb = (s16)rd<u16>(&bus.oam[p * 32 + 14]);
             pc = (s16)rd<u16>(&bus.oam[p * 32 + 22]); pd = (s16)rd<u16>(&bus.oam[p * 32 + 30]);
         }
-        int ly = y - sy; bool hf = !aff && (a1 & 0x1000), vf = !aff && (a1 & 0x2000);
-        for (int lx = 0; lx < bw; ++lx) {
-            int x = sx + lx;
-            if (x < 0 || x >= kScreenW) continue;
-            if (mode != 2 && check_win && !(win_mask[x] & 0x10)) continue;
-            if (mode != 2 && sprio > prio[x]) continue;
+        const int ly = y - sy;
+        const bool hf = !aff && (a1 & 0x1000), vf = !aff && (a1 & 0x2000);
+        const u8* palBank = bpp8 ? &bus.pal[0x200] : &bus.pal[0x200 + pbank * 32];
+        const int ty_nonaff = vf ? (h - 1 - ly) : ly;
+        const u32 tile_row_base = map1d ? (u32)(ty_nonaff >> 3) * (u32)(w >> 3) : (u32)(ty_nonaff >> 3) * 32u;
+        const u32 tbase_clean = tnum & ~(bpp8 ? 1u : 0u);
+        const u32 bpp_mul = bpp8 ? 2u : 1u;
+
+        for (int lx = lx0; lx < lx1; ++lx) {
+            const int x = sx + lx;
+            if (!win_pass) {
+                if (check_win && !(win_mask[x] & 0x10)) continue;
+                if (sprio > prio[x]) continue;
+            }
             int tx, ty;
             if (aff) {
                 tx = ((pa * (lx - (bw >> 1)) + pb * (ly - (bh >> 1))) >> 8) + (w >> 1);
                 ty = ((pc * (lx - (bw >> 1)) + pd * (ly - (bh >> 1))) >> 8) + (h >> 1);
                 if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
-            } else { tx = hf ? (w - 1 - lx) : lx; ty = vf ? (h - 1 - ly) : ly; }
-            u32 toff = map1d
-                ? (tnum + (u32)((ty >> 3) * (w >> 3) + (tx >> 3)) * (bpp8 ? 2u : 1u))
-                : ((tnum & ~(bpp8 ? 1u : 0u)) + (u32)((ty >> 3) * 32 + (tx >> 3) * (bpp8 ? 2 : 1)));
-            u32 addr = 0x10000u + ((toff & 0x3FFu) * 32u);
+            } else {
+                tx = hf ? (w - 1 - lx) : lx;
+                ty = ty_nonaff;
+            }
+            const u32 toff = aff
+                ? (map1d
+                    ? (tnum + (u32)((ty >> 3) * (w >> 3) + (tx >> 3)) * bpp_mul)
+                    : (tbase_clean + (u32)((ty >> 3) * 32 + (tx >> 3) * (int)bpp_mul)))
+                : (map1d
+                    ? (tnum + (tile_row_base + (u32)(tx >> 3)) * bpp_mul)
+                    : (tbase_clean + tile_row_base + (u32)(tx >> 3) * bpp_mul));
+            const u32 addr = 0x10000u + ((toff & 0x3FFu) * 32u);
             if (addr < min_addr) continue;
             u8 cidx = 0;
             if (bpp8) {
-                u32 pa8 = addr + (u32)((ty & 7) * 8 + (tx & 7));
+                const u32 pa8 = addr + (u32)((ty & 7) * 8 + (tx & 7));
                 if (pa8 < 0x18000u) cidx = bus.vram[pa8];
             } else {
-                u32 pa4 = addr + (u32)((ty & 7) * 4 + ((tx & 7) >> 1));
+                const u32 pa4 = addr + (u32)((ty & 7) * 4 + ((tx & 7) >> 1));
                 if (pa4 < 0x18000u) {
-                    u8 b = bus.vram[pa4];
+                    const u8 b = bus.vram[pa4];
                     cidx = (tx & 1) ? (b >> 4) : (b & 15);
-                    if (cidx) cidx |= (u8)(pbank << 4);
                 }
             }
-            if (cidx & (bpp8 ? 0xFF : 0x0F)) {
-                if (mode == 2) { obj_win[x] = 1; continue; }
-                out[x] = rgb555_lut_[rd<u16>(&bus.pal[0x200 + cidx * 2]) & 0x7FFFu];
+            if (cidx) {
+                if (win_pass) { obj_win[x] = 1; continue; }
+                out[x] = rgb555_lut_[rd<u16>(&palBank[cidx * 2]) & 0x7FFFu];
                 prio[x] = sprio;
                 layer[x] = 0x10;
-                obj_semi[x] = (mode == 1) ? 1 : 0;
+                if (mode == 1) { obj_semi[x] = 1; found_semi = true; }
+                else obj_semi[x] = 0;
             }
         }
     }
+    if (has_semi && found_semi) *has_semi = true;
 }
 
 void GBA::render_scanline(int y) {
@@ -1459,19 +1661,16 @@ void GBA::render_scanline(int y) {
     prio.fill(4);
     layer.fill(0x20); // bit 5 = backdrop
 
-    bool any_win = (dc & 0xE000u) != 0;
+    const bool any_win = (dc & 0xE000u) != 0;
     if (!any_win) {
         win_mask.fill(0x3F);
     } else {
-        u8 winout = (u8)(bus.io[0x4A >> 1] & 0x3F);
-        u8 winobj = (u8)((bus.io[0x4A >> 1] >> 8) & 0x3F);
-        u8 win0in = (u8)(bus.io[0x48 >> 1] & 0x3F);
-        u8 win1in = (u8)((bus.io[0x48 >> 1] >> 8) & 0x3F);
+        const u8 winout = (u8)(bus.io[0x4A >> 1] & 0x3F);
+        const u8 winobj = (u8)((bus.io[0x4A >> 1] >> 8) & 0x3F);
+        const u8 win0in = (u8)(bus.io[0x48 >> 1] & 0x3F);
+        const u8 win1in = (u8)((bus.io[0x48 >> 1] >> 8) & 0x3F);
         if ((dc & 0x8000u) && (dc & 0x1000u)) {
-            std::array<u8, kScreenW> dummyP{}, dummyL{}, dummyS{};
-            dummyP.fill(4);
-            win_mask.fill(0x3F);
-            draw_sprites(y, bg_under.data(), dummyP.data(), dummyL.data(), dummyS.data(), obj_win.data(), win_mask.data(), false);
+            draw_sprites(y, nullptr, nullptr, nullptr, nullptr, obj_win.data(), nullptr, false, nullptr);
         }
         auto in_win = [&](int widx) -> bool {
             u16 v = bus.io[(0x44 + widx * 2) >> 1];
@@ -1479,10 +1678,10 @@ void GBA::render_scanline(int y) {
             if (y1 <= y2) return y >= y1 && y < y2;
             return y >= y1 || y < y2;
         };
-        bool w0v = (dc & 0x2000u) && in_win(0);
-        bool w1v = (dc & 0x4000u) && in_win(1);
-        int w0x1 = bus.io[0x40 >> 1] >> 8, w0x2 = bus.io[0x40 >> 1] & 0xFF;
-        int w1x1 = bus.io[0x42 >> 1] >> 8, w1x2 = bus.io[0x42 >> 1] & 0xFF;
+        const bool w0v = (dc & 0x2000u) && in_win(0);
+        const bool w1v = (dc & 0x4000u) && in_win(1);
+        const int w0x1 = bus.io[0x40 >> 1] >> 8, w0x2 = bus.io[0x40 >> 1] & 0xFF;
+        const int w1x1 = bus.io[0x42 >> 1] >> 8, w1x2 = bus.io[0x42 >> 1] & 0xFF;
         for (int x = 0; x < kScreenW; ++x) {
             if (w0v && (w0x1 <= w0x2 ? (x >= w0x1 && x < w0x2) : (x >= w0x1 || x < w0x2))) win_mask[x] = win0in;
             else if (w1v && (w1x1 <= w1x2 ? (x >= w1x1 && x < w1x2) : (x >= w1x1 || x < w1x2))) win_mask[x] = win1in;
@@ -1525,40 +1724,41 @@ void GBA::render_scanline(int y) {
         default: break;
     }
 
-    u16 bldcnt = bus.io[0x50 >> 1];
-    u8 bmode = (u8)((bldcnt >> 6) & 3);
+    const u16 bldcnt = bus.io[0x50 >> 1];
+    const u8 bmode = (u8)((bldcnt >> 6) & 3);
     if (bmode == 1 || (dc & 0x1000)) std::memcpy(bg_under.data(), out, kScreenW * 4);
-    if (dc & 0x1000) draw_sprites(y, out, prio.data(), layer.data(), obj_semi.data(), obj_win.data(), win_mask.data(), any_win);
+    bool any_semi = false;
+    if (dc & 0x1000) draw_sprites(y, out, prio.data(), layer.data(), obj_semi.data(), obj_win.data(), win_mask.data(), any_win, &any_semi);
 
-    if (bmode != 0 || (dc & 0x1000)) {
-        u16 bldalpha = bus.io[0x52 >> 1];
-        int eva = std::min(16, (int)(bldalpha & 0x1F));
-        int evb = std::min(16, (int)((bldalpha >> 8) & 0x1F));
-        int evy = std::min(16, (int)(bus.io[0x54 >> 1] & 0x1F));
+    if (bmode != 0 || any_semi) {
+        const u16 bldalpha = bus.io[0x52 >> 1];
+        const int eva = std::min(16, (int)(bldalpha & 0x1F));
+        const int evb = std::min(16, (int)((bldalpha >> 8) & 0x1F));
+        const int evy = std::min(16, (int)(bus.io[0x54 >> 1] & 0x1F));
         for (int x = 0; x < kScreenW; ++x) {
             if (!(win_mask[x] & 0x20)) continue;
-            bool semi = obj_semi[x] != 0;
-            bool is1st = (bldcnt & layer[x]) != 0;
-            u8 eff = semi ? 1 : (is1st ? bmode : 0);
+            const bool semi = obj_semi[x] != 0;
+            const bool is1st = (bldcnt & layer[x]) != 0;
+            const u8 eff = semi ? 1 : (is1st ? bmode : 0);
             if (eff == 0) continue;
-            u32 c1 = out[x];
-            u32 r1 = c1 & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = (c1 >> 16) & 0xFF;
+            const u32 c1 = out[x];
+            const u32 r1 = c1 & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = (c1 >> 16) & 0xFF;
             if (eff == 1) {
-                u32 c2 = bg_under[x];
-                u32 r2 = c2 & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = (c2 >> 16) & 0xFF;
-                u32 r = std::min(255u, (r1 * eva + r2 * evb) >> 4);
-                u32 g = std::min(255u, (g1 * eva + g2 * evb) >> 4);
-                u32 b = std::min(255u, (b1 * eva + b2 * evb) >> 4);
+                const u32 c2 = bg_under[x];
+                const u32 r2 = c2 & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = (c2 >> 16) & 0xFF;
+                const u32 r = std::min(255u, (r1 * eva + r2 * evb) >> 4);
+                const u32 g = std::min(255u, (g1 * eva + g2 * evb) >> 4);
+                const u32 b = std::min(255u, (b1 * eva + b2 * evb) >> 4);
                 out[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
             } else if (eff == 2) {
-                u32 r = r1 + (((255u - r1) * evy) >> 4);
-                u32 g = g1 + (((255u - g1) * evy) >> 4);
-                u32 b = b1 + (((255u - b1) * evy) >> 4);
+                const u32 r = r1 + (((255u - r1) * evy) >> 4);
+                const u32 g = g1 + (((255u - g1) * evy) >> 4);
+                const u32 b = b1 + (((255u - b1) * evy) >> 4);
                 out[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
-            } else if (eff == 3) {
-                u32 r = r1 - ((r1 * evy) >> 4);
-                u32 g = g1 - ((g1 * evy) >> 4);
-                u32 b = b1 - ((b1 * evy) >> 4);
+            } else {
+                const u32 r = r1 - ((r1 * evy) >> 4);
+                const u32 g = g1 - ((g1 * evy) >> 4);
+                const u32 b = b1 - ((b1 * evy) >> 4);
                 out[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
             }
         }
