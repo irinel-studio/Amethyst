@@ -149,10 +149,12 @@ void GlRenderer::render(const uint32_t* fb, int fbW, int fbH, bool linearFilter,
         GLint f = linearFilter ? GL_LINEAR : GL_NEAREST;
         for (int i = 0; i < 2; ++i) {
             glActiveTexture(GL_TEXTURE0 + i);
+            glBindTexture(GL_TEXTURE_2D, tex_[i]);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
         }
         glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex_[curTex_]);
     }
     if (fx_ != fxMask) {
         fx_ = fxMask;

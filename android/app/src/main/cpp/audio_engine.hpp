@@ -18,6 +18,8 @@ public:
     void pushSample(float l, float r);
     int sampleRate() const { return sampleRate_; }
     int available() const;
+    int prebufferFrames() const { return static_cast<int>(prebufferFrames_); }
+    bool isActive() const { return stream_ != nullptr && !paused_.load(std::memory_order_relaxed); }
 
     aaudio_data_callback_result_t onAudioReady(float* out, int32_t numFrames);
 

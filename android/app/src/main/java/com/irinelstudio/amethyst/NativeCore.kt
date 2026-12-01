@@ -21,6 +21,17 @@ object NativeCore {
     external fun setCustomDmgPalette(c0: Int, c1: Int, c2: Int, c3: Int)
     external fun setCheats(codes: Array<String>)
     external fun runFrame(skipRender: Boolean, mute: Boolean, vol: Float, ffMul: Int, lowAudioQ: Boolean)
+    external fun syncEmuState(
+        running: Boolean,
+        mute: Boolean,
+        vol: Float,
+        ffMul: Int,
+        slowMo: Boolean,
+        lowAudioQ: Boolean,
+        fsMode: Int,
+        batSaver: Boolean
+    )
+    external fun consumeFrameDelta(): Int
     external fun startAudio(bufferMode: Int): Boolean
     external fun stopAudio()
     external fun setAudioPaused(paused: Boolean)

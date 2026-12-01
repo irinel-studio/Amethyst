@@ -1,11 +1,16 @@
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <jni.h>
 #include <mutex>
+#include <sys/resource.h>
+#include <thread>
 #include "gb_core.hpp"
 #include "gba_core.hpp"
 #include "audio_engine.hpp"
 #include "gl_renderer.hpp"
+#include "triple_video_buffer.hpp"
 
 namespace {
 GbCore gCore;
@@ -13,11 +18,138 @@ GbCore gCore2;
 gba::GBA gGba;
 AudioEngine gAudio;
 GlRenderer gGl;
+TripleVideoBuffer gTripleVideo;
 std::mutex gMutex;
+std::thread gEmuThread;
 bool gLinkActive = false;
 int gActivePlayer = 0;
 bool gIsGba = false;
-bool gGbaFrameDirty = false;
+
+std::atomic<bool> gEmuThreadQuit{false};
+std::atomic<bool> gEmuRunning{false};
+std::atomic<bool> gEmuMute{false};
+std::atomic<float> gEmuVol{1.0f};
+std::atomic<int> gEmuFfMul{1};
+std::atomic<bool> gEmuSlow{false};
+std::atomic<bool> gEmuLowAudioQ{true};
+std::atomic<int> gEmuFsMode{0};
+std::atomic<bool> gEmuBatSaver{false};
+std::atomic<uint16_t> gGbaKeys{0};
+
+void emuThreadLoop() {
+    setpriority(PRIO_PROCESS, 0, -4);
+    using clock = std::chrono::steady_clock;
+    auto nextFrameAt = clock::now();
+    uint32_t frameIdx = 0;
+
+    while (!gEmuThreadQuit.load(std::memory_order_acquire)) {
+        if (!gEmuRunning.load(std::memory_order_acquire)) {
+            nextFrameAt = clock::now();
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            continue;
+        }
+
+        const int ffMul = std::max(1, gEmuFfMul.load(std::memory_order_relaxed));
+        const bool slow = gEmuSlow.load(std::memory_order_relaxed) && ffMul == 1;
+        const bool mute = gEmuMute.load(std::memory_order_relaxed);
+        const float vol = gEmuVol.load(std::memory_order_relaxed);
+        const bool lowAudioQ = gEmuLowAudioQ.load(std::memory_order_relaxed);
+        const int fsMode = gEmuFsMode.load(std::memory_order_relaxed);
+        const bool batSaver = gEmuBatSaver.load(std::memory_order_relaxed);
+
+        // Audio Master Clock: o preenchimento do Ring Buffer do AAudio dita o ritmo do emulador,
+        // tornando o áudio completamente imune a bloqueios (stalls) do eglSwapBuffers na GPU Mali.
+        const bool useAudioClock = !mute && !slow && ffMul == 1 && gAudio.isActive();
+        if (useAudioClock) {
+            const int highWater = gAudio.prebufferFrames() + 900;
+            if (gAudio.available() >= highWater) {
+                nextFrameAt = clock::now();
+                std::this_thread::sleep_for(std::chrono::microseconds(1500));
+                continue;
+            }
+        } else {
+            const double factor = (ffMul > 1) ? static_cast<double>(ffMul) : (slow ? 0.5 : 1.0);
+            const auto frameDur = std::chrono::duration_cast<clock::duration>(
+                std::chrono::duration<double, std::milli>((1000.0 / 59.7275) / factor));
+            auto now = clock::now();
+            if (now < nextFrameAt) {
+                auto rem = nextFrameAt - now;
+                if (rem > std::chrono::milliseconds(1)) {
+                    std::this_thread::sleep_for(rem - std::chrono::microseconds(400));
+                }
+                continue;
+            }
+            nextFrameAt += frameDur;
+            if (now - nextFrameAt > frameDur * 3) {
+                nextFrameAt = now + frameDur;
+            }
+        }
+
+        bool skipRender = false;
+        if (ffMul > 1) {
+            skipRender = ((frameIdx % static_cast<uint32_t>(ffMul)) != static_cast<uint32_t>(ffMul - 1));
+        } else if (batSaver && (frameIdx & 1u)) {
+            skipRender = true;
+        } else if (fsMode == 2 && (frameIdx & 1u)) {
+            skipRender = true;
+        } else if (fsMode == 3 && (frameIdx % 3u) != 0u) {
+            skipRender = true;
+        }
+        ++frameIdx;
+
+        bool publish = false;
+        int pubW = 160, pubH = 144;
+        {
+            std::lock_guard<std::mutex> lk(gMutex);
+            if (gIsGba) {
+                gGba.set_keys(gGbaKeys.load(std::memory_order_relaxed));
+                gGba.run_frame(&gAudio, mute, vol, ffMul, skipRender);
+                if (!skipRender) {
+                    std::memcpy(gTripleVideo.writeBuffer(), gGba.framebuffer(), gba::kScreenW * gba::kScreenH * sizeof(uint32_t));
+                    pubW = gba::kScreenW;
+                    pubH = gba::kScreenH;
+                    publish = true;
+                }
+            } else if (gLinkActive) {
+                GbCore::runLinkFrame(gCore, gCore2, gActivePlayer, skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
+                if (!skipRender) {
+                    GbCore& active = (gActivePlayer == 1) ? gCore2 : gCore;
+                    std::memcpy(gTripleVideo.writeBuffer(), active.framebuffer(), 160 * 144 * sizeof(uint32_t));
+                    pubW = 160;
+                    pubH = 144;
+                    publish = true;
+                }
+            } else {
+                gCore.runFrame(skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
+                if (!skipRender) {
+                    std::memcpy(gTripleVideo.writeBuffer(), gCore.framebuffer(), 160 * 144 * sizeof(uint32_t));
+                    pubW = 160;
+                    pubH = 144;
+                    publish = true;
+                }
+            }
+        }
+        if (publish) {
+            gTripleVideo.publishWrite(pubW, pubH);
+        }
+    }
+}
+
+void ensureEmuThreadStarted() {
+    if (!gEmuThread.joinable()) {
+        gEmuThreadQuit.store(false, std::memory_order_release);
+        gEmuThread = std::thread(emuThreadLoop);
+    }
+}
+
+void stopEmuThread() {
+    gEmuRunning.store(false, std::memory_order_release);
+    if (gEmuThread.joinable()) {
+        gEmuThreadQuit.store(true, std::memory_order_release);
+        gEmuThread.join();
+    }
+    gEmuThreadQuit.store(false, std::memory_order_release);
+}
 } // namespace
 
 extern "C" {
@@ -36,13 +168,15 @@ Java_com_irinelstudio_amethyst_NativeCore_loadRom(JNIEnv* env, jclass, jbyteArra
             std::vector<gba::u8> romVec(bytes, bytes + sz);
             gIsGba = gGba.load_rom(std::move(romVec));
             if (gIsGba) gGba.reset();
-            gGbaFrameDirty = true;
+            gTripleVideo.resetSize(gba::kScreenW, gba::kScreenH);
         } else {
             gIsGba = false;
             gCore.loadRom(bytes, sz, forceModel);
+            gTripleVideo.resetSize(160, 144);
         }
         env->ReleaseByteArrayElements(romArr, ptr, JNI_ABORT);
     }
+    ensureEmuThreadStarted();
 }
 
 JNIEXPORT void JNICALL
@@ -50,9 +184,10 @@ Java_com_irinelstudio_amethyst_NativeCore_reset(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
     if (gIsGba) {
         gGba.reset();
-        gGbaFrameDirty = true;
+        gTripleVideo.resetSize(gba::kScreenW, gba::kScreenH);
     } else {
         gCore.reset();
+        gTripleVideo.resetSize(160, 144);
     }
     gAudio.clear();
 }
@@ -63,7 +198,7 @@ Java_com_irinelstudio_amethyst_NativeCore_setInput(JNIEnv*, jclass, jint dirsMas
         uint16_t d = static_cast<uint16_t>((~dirsMask) & 0x0Fu);
         uint16_t b = static_cast<uint16_t>((~btnsMask) & 0x3Fu);
         uint16_t mask = static_cast<uint16_t>((b & 0x0Fu) | (d << 4) | ((b & 0x30u) << 4));
-        gGba.set_keys(mask);
+        gGbaKeys.store(mask, std::memory_order_relaxed);
         return;
     }
     if (gLinkActive && gActivePlayer == 1) {
@@ -249,16 +384,26 @@ Java_com_irinelstudio_amethyst_NativeCore_getCartInfo(JNIEnv* env, jclass) {
 
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_runFrame(
-    JNIEnv*, jclass, jboolean skipRender, jboolean mute, jfloat vol, jint ffMul, jboolean lowAudioQ) {
-    std::lock_guard<std::mutex> lk(gMutex);
-    if (gIsGba) {
-        gGba.run_frame(&gAudio, mute, vol, ffMul, skipRender);
-        if (!skipRender) gGbaFrameDirty = true;
-    } else if (gLinkActive) {
-        GbCore::runLinkFrame(gCore, gCore2, gActivePlayer, skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
-    } else {
-        gCore.runFrame(skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
-    }
+    JNIEnv*, jclass, jboolean, jboolean, jfloat, jint, jboolean) {
+    // Execução movida para a EmuThread dedicada (Audio Master Clock).
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_syncEmuState(
+    JNIEnv*, jclass, jboolean running, jboolean mute, jfloat vol, jint ffMul, jboolean slowMo, jboolean lowAudioQ, jint fsMode, jboolean batSaver) {
+    gEmuMute.store(mute, std::memory_order_relaxed);
+    gEmuVol.store(vol, std::memory_order_relaxed);
+    gEmuFfMul.store(ffMul, std::memory_order_relaxed);
+    gEmuSlow.store(slowMo, std::memory_order_relaxed);
+    gEmuLowAudioQ.store(lowAudioQ, std::memory_order_relaxed);
+    gEmuFsMode.store(fsMode, std::memory_order_relaxed);
+    gEmuBatSaver.store(batSaver, std::memory_order_relaxed);
+    gEmuRunning.store(running, std::memory_order_release);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_consumeFrameDelta(JNIEnv*, jclass) {
+    return gTripleVideo.consumeFrameDelta();
 }
 
 JNIEXPORT jboolean JNICALL
@@ -268,6 +413,7 @@ Java_com_irinelstudio_amethyst_NativeCore_startAudio(JNIEnv*, jclass, jint buffe
 
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_stopAudio(JNIEnv*, jclass) {
+    stopEmuThread();
     gAudio.stop();
 }
 
@@ -357,6 +503,7 @@ Java_com_irinelstudio_amethyst_NativeCore_captureRgba(JNIEnv* env, jclass) {
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_glInit(JNIEnv*, jclass) {
     gGl.init();
+    gTripleVideo.requestRedraw();
 }
 
 JNIEXPORT void JNICALL
@@ -367,25 +514,10 @@ Java_com_irinelstudio_amethyst_NativeCore_glResize(JNIEnv*, jclass, jint w, jint
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_glRender(
     JNIEnv*, jclass, jboolean linearFilter, jint fxMask, jfloat ghost, jfloat bright, jfloat contrast, jfloat sat) {
-    const uint32_t* fb = nullptr;
+    // Lock-free: pega o último frame publicado pela EmuThread ou pula o upload se nenhum novo frame ficou pronto.
     int fbW = 160;
     int fbH = 144;
-    {
-        std::lock_guard<std::mutex> lk(gMutex);
-        if (gIsGba) {
-            fbW = gba::kScreenW;
-            fbH = gba::kScreenH;
-            if (gGbaFrameDirty) {
-                gGbaFrameDirty = false;
-                fb = gGba.framebuffer();
-            }
-        } else {
-            GbCore& active = (gLinkActive && gActivePlayer == 1) ? gCore2 : gCore;
-            if (active.consumeFrameDirty()) {
-                fb = active.framebuffer();
-            }
-        }
-    }
+    const uint32_t* fb = gTripleVideo.acquireReadIfUpdated(fbW, fbH);
     gGl.render(fb, fbW, fbH, linearFilter, fxMask, ghost, bright, contrast, sat);
 }
 
