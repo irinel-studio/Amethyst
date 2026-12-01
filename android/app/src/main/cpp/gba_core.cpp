@@ -234,6 +234,16 @@ void Bus::io_write16(u32 off, u16 v) {
         io[idx] = v & 0x770Fu;
         return;
     }
+    if (off == 0x84) {                                       // SOUNDCNT_X (Master Sound)
+        if (!(v & 0x80)) {
+            for (auto& c : psg) c.on = false;
+            fifo_a_rd = fifo_a_wr = fifo_a_cnt = 0;
+            fifo_b_rd = fifo_b_wr = fifo_b_cnt = 0;
+            ds_a = ds_b = 0;
+        }
+        io[idx] = (io[idx] & 0x0F) | (v & 0x80);
+        return;
+    }
     if (off >= 0x60 && off < 0x80) { io[idx] = v; psg_write(off, v); return; }
     if (off >= 0x90 && off < 0xA0) {
         u32 base = (off - 0x90) + ((io[0x70 >> 1] & 0x40) ? 0 : 16);
@@ -288,14 +298,33 @@ void Bus::write16(u32 a, u16 v) { write<u16>(a, v); }
 void Bus::write32(u32 a, u32 v) { write<u32>(a, v); }
 
 void Bus::psg_write(u32 off, u16 v) {
-    if (off == 0x62) { psg[0].len = 64 - (v & 63); psg[0].env_vol = (v >> 12) & 15; psg[0].env_up = (v & 0x0800) != 0; psg[0].env_period = (v >> 8) & 7; }
-    else if (off == 0x64 && (v & 0x8000)) { psg[0].on = true; if (!psg[0].len) psg[0].len = 64; psg[0].env_vol = (io[0x62 >> 1] >> 12) & 15; psg[0].env_cnt = psg[0].env_period; }
-    else if (off == 0x68) { psg[1].len = 64 - (v & 63); psg[1].env_vol = (v >> 12) & 15; psg[1].env_up = (v & 0x0800) != 0; psg[1].env_period = (v >> 8) & 7; }
-    else if (off == 0x6C && (v & 0x8000)) { psg[1].on = true; if (!psg[1].len) psg[1].len = 64; psg[1].env_vol = (io[0x68 >> 1] >> 12) & 15; psg[1].env_cnt = psg[1].env_period; }
+    if (off == 0x62) {
+        psg[0].len = 64 - (v & 63); psg[0].env_vol = (v >> 12) & 15; psg[0].env_up = (v & 0x0800) != 0; psg[0].env_period = (v >> 8) & 7;
+        if ((v & 0xF800) == 0) psg[0].on = false;
+    }
+    else if (off == 0x64 && (v & 0x8000)) {
+        bool dac = (io[0x62 >> 1] & 0xF800) != 0;
+        psg[0].on = dac; if (!psg[0].len) psg[0].len = 64; psg[0].env_vol = (io[0x62 >> 1] >> 12) & 15; psg[0].env_cnt = psg[0].env_period;
+    }
+    else if (off == 0x68) {
+        psg[1].len = 64 - (v & 63); psg[1].env_vol = (v >> 12) & 15; psg[1].env_up = (v & 0x0800) != 0; psg[1].env_period = (v >> 8) & 7;
+        if ((v & 0xF800) == 0) psg[1].on = false;
+    }
+    else if (off == 0x6C && (v & 0x8000)) {
+        bool dac = (io[0x68 >> 1] & 0xF800) != 0;
+        psg[1].on = dac; if (!psg[1].len) psg[1].len = 64; psg[1].env_vol = (io[0x68 >> 1] >> 12) & 15; psg[1].env_cnt = psg[1].env_period;
+    }
+    else if (off == 0x70 && !(v & 0x80)) { psg[2].on = false; }
     else if (off == 0x72) { psg[2].len = 256 - (v & 255); }
     else if (off == 0x74 && (v & 0x8000)) { psg[2].on = (io[0x70 >> 1] & 0x80) != 0; if (!psg[2].len) psg[2].len = 256; psg[2].phase = 0.0f; }
-    else if (off == 0x78) { psg[3].len = 64 - (v & 63); psg[3].env_vol = (v >> 12) & 15; psg[3].env_up = (v & 0x0800) != 0; psg[3].env_period = (v >> 8) & 7; }
-    else if (off == 0x7C && (v & 0x8000)) { psg[3].on = true; if (!psg[3].len) psg[3].len = 64; psg[3].env_vol = (io[0x78 >> 1] >> 12) & 15; psg[3].env_cnt = psg[3].env_period; psg[3].lfsr = 0x7FFF; }
+    else if (off == 0x78) {
+        psg[3].len = 64 - (v & 63); psg[3].env_vol = (v >> 12) & 15; psg[3].env_up = (v & 0x0800) != 0; psg[3].env_period = (v >> 8) & 7;
+        if ((v & 0xF800) == 0) psg[3].on = false;
+    }
+    else if (off == 0x7C && (v & 0x8000)) {
+        bool dac = (io[0x78 >> 1] & 0xF800) != 0;
+        psg[3].on = dac; if (!psg[3].len) psg[3].len = 64; psg[3].env_vol = (io[0x78 >> 1] >> 12) & 15; psg[3].env_cnt = psg[3].env_period; psg[3].lfsr = 0x7FFF;
+    }
 }
 
 void Bus::psg_step_sample(float& outL, float& outR, float sr) {
@@ -1227,11 +1256,13 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul) {
                     float a = (sndH & 0x0004) ? (bus.ds_a / 128.0f) : (bus.ds_a / 256.0f);
                     float b = (sndH & 0x0008) ? (bus.ds_b / 128.0f) : (bus.ds_b / 256.0f);
                     float l = 0.0f, r = 0.0f;
-                    bus.psg_step_sample(l, r, (float)sr);
-                    if (sndH & 0x0200) l += a * 0.65f;
-                    if (sndH & 0x0100) r += a * 0.65f;
-                    if (sndH & 0x2000) l += b * 0.65f;
-                    if (sndH & 0x1000) r += b * 0.65f;
+                    if (bus.psg[0].on || bus.psg[1].on || bus.psg[2].on || bus.psg[3].on) {
+                        bus.psg_step_sample(l, r, (float)sr);
+                    }
+                    if (sndH & 0x0200) l += a * 0.75f;
+                    if (sndH & 0x0100) r += a * 0.75f;
+                    if (sndH & 0x2000) l += b * 0.75f;
+                    if (sndH & 0x1000) r += b * 0.75f;
                     l = std::max(-1.0f, std::min(1.0f, l * vol));
                     r = std::max(-1.0f, std::min(1.0f, r * vol));
                     audio->pushSample(l, r);
