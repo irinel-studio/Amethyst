@@ -962,7 +962,8 @@ int CPU::step() {
     } else {
         u32 op = bus.read32(pc);
         r[15] = pc + 4;
-        if (check_cond(op >> 28)) exec_arm(op);
+        u32 cond = op >> 28;
+        if (cond == 14 || check_cond(cond)) exec_arm(op);
     }
     return cycles_;
 }
@@ -1366,7 +1367,10 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
             }
             c = std::max(4, limit);
         } else {
-            c = cpu.step();
+            c = 0;
+            do {
+                c += cpu.step();
+            } while (c < 24 && !bus.halted);
         }
         if (bus.active_timers_mask) bus.tick_timers(c);
         advance_video(c, skipRender);
