@@ -65,6 +65,13 @@ public:
     std::array<u8, 0x10000> sram{};
     std::vector<u8>         rom;
     std::array<u16, 0x200>  io{};                  // 0x400 bytes de I/O
+    std::vector<u8>         flash;                 // até 128KB Flash
+    u8                      save_kind = 0;         // 0=SRAM, 1=Flash64K, 2=Flash128K
+    u8                      flash_state = 0;
+    u8                      flash_bank = 0;
+    bool                    flash_id = false;
+    s32                     bg2_ref_x = 0, bg2_ref_y = 0;
+    s32                     bg3_ref_x = 0, bg3_ref_y = 0;
 
     u16  keyinput = 0x3FF;                         // ativo em 0
     bool halted = false;
@@ -156,7 +163,9 @@ public:
 private:
     void advance_video(int cycles);
     void render_scanline(int y);
-    void draw_text_bg(int bg, int y, u32* out);
+    void draw_text_bg(int bg, int y, u32* out, u8* prio, u8 bg_prio);
+    void draw_affine_bg(int bg, int y, u32* out, u8* prio, u8 bg_prio);
+    void draw_sprites(int y, u32* out, u8* prio);
 
     std::array<u32, kScreenW * kScreenH> fb_{};
     int line_cycles_ = 0, vcount_ = 0, frame_cycles_ = 0;

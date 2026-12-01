@@ -1,5 +1,6 @@
 #include "gba_core.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -50,6 +51,11 @@ void Bus::install_stub_bios() {
 void Bus::reset() {
     ewram.fill(0); iwram.fill(0); pal.fill(0); vram.fill(0); oam.fill(0);
     io.fill(0); sram.fill(0xFF);
+    if (!flash.empty()) std::fill(flash.begin(), flash.end(), 0xFF);
+    flash_state = 0; flash_bank = 0; flash_id = false;
+    bg2_ref_x = bg2_ref_y = bg3_ref_x = bg3_ref_y = 0;
+    io[0x20 >> 1] = 0x0100; io[0x26 >> 1] = 0x0100;
+    io[0x30 >> 1] = 0x0100; io[0x36 >> 1] = 0x0100;
     keyinput = 0x3FF; halted = false;
     for (auto& t : timers_) t = Timer{};
     for (auto& d : dma_) d = Dma{};
@@ -59,6 +65,16 @@ void Bus::reset() {
 bool Bus::load_rom(std::vector<u8> data) {
     if (data.size() < 192 || data.size() > 0x2000000) return false;
     rom = std::move(data);
+    save_kind = 0;
+    auto has_tag = [&](const char* tag) -> bool {
+        size_t n = std::strlen(tag);
+        for (size_t i = 0; i + n <= rom.size(); i += 4)
+            if (std::memcmp(&rom[i], tag, n) == 0) return true;
+        return false;
+    };
+    if (has_tag("FLASH1M_V")) { save_kind = 2; flash.assign(128 * 1024, 0xFF); }
+    else if (has_tag("FLASH512_V") || has_tag("FLASH_V")) { save_kind = 1; flash.assign(64 * 1024, 0xFF); }
+    else flash.clear();
     return true;
 }
 
@@ -86,8 +102,21 @@ template <class T> T Bus::read(u32 a) {
         case 0x5: return rd<T>(&pal[a & 0x3FF]);
         case 0x6: return rd<T>(&vram[vram_off(a)]);
         case 0x7: return rd<T>(&oam[a & 0x3FF]);
-        case 0xE: case 0xF:
-            return (T)((u32)sram[a & 0xFFFF] * ((u32)(T)~T(0) / 255u));
+        case 0xE: case 0xF: {
+            u32 off = a & 0xFFFF;
+            u8 b = 0xFF;
+            if (save_kind != 0 && !flash.empty()) {
+                if (flash_id && off < 2) {
+                    b = (save_kind == 2) ? (off == 0 ? 0x62 : 0x13) : (off == 0 ? 0x32 : 0x1B);
+                } else {
+                    u32 full = ((u32)flash_bank << 16) | off;
+                    b = full < flash.size() ? flash[full] : 0xFF;
+                }
+            } else {
+                b = sram[off];
+            }
+            return (T)((u32)b * ((u32)(T)~T(0) / 255u));
+        }
         default: return T(0);
     }
 }
@@ -114,7 +143,41 @@ template <class T> void Bus::write(u32 a, T v) {
         case 0x7:
             if constexpr (sizeof(T) > 1) wr<T>(&oam[a & 0x3FF], v);
             break;
-        case 0xE: case 0xF: sram[a & 0xFFFF] = (u8)v; break;
+        case 0xE: case 0xF: {
+            u32 off = a & 0xFFFF;
+            u8 b = (u8)v;
+            if (save_kind != 0 && !flash.empty()) {
+                if (flash_state == 0xA0) {
+                    u32 full = ((u32)flash_bank << 16) | off;
+                    if (full < flash.size()) flash[full] = b;
+                    flash_state = 0;
+                } else if (flash_state == 0xB0 && off == 0) {
+                    flash_bank = b & 1; flash_state = 0;
+                } else if (off == 0x5555 && b == 0xAA) flash_state = 1;
+                else if (off == 0x2AAA && b == 0x55 && flash_state == 1) flash_state = 2;
+                else if (flash_state == 2 && off == 0x5555) {
+                    if (b == 0x90) { flash_id = true; flash_state = 0; }
+                    else if (b == 0xF0) { flash_id = false; flash_state = 0; }
+                    else if (b == 0x80) flash_state = 3;
+                    else if (b == 0xA0) flash_state = 0xA0;
+                    else if (b == 0xB0) flash_state = 0xB0;
+                    else flash_state = 0;
+                } else if (flash_state == 3 && off == 0x5555 && b == 0xAA) flash_state = 4;
+                else if (flash_state == 4 && off == 0x2AAA && b == 0x55) flash_state = 5;
+                else if (flash_state == 5) {
+                    if (off == 0x5555 && b == 0x10) std::fill(flash.begin(), flash.end(), 0xFF);
+                    else if (b == 0x30) {
+                        u32 sec = ((u32)flash_bank << 16) | (off & 0xF000u);
+                        if (sec + 0x1000u <= flash.size())
+                            std::fill(flash.begin() + sec, flash.begin() + sec + 0x1000u, 0xFF);
+                    }
+                    flash_state = 0;
+                } else flash_state = 0;
+            } else {
+                sram[off] = b;
+            }
+            break;
+        }
         default: break;
     }
 }
@@ -153,6 +216,20 @@ void Bus::io_write16(u32 off, u16 v) {
     if (off == kVCOUNT || off == kKEYINPUT) return;
     if (off == kIF) { io[idx] &= (u16)~v; return; }
     if (off == kIME) { io[idx] = v & 1; return; }
+    if (off >= 0x28 && off < 0x30) {
+        io[idx] = v;
+        u32 raw = io[0x28 >> 1] | ((u32)io[0x2A >> 1] << 16);
+        if (off < 0x2C) bg2_ref_x = ((s32)(raw << 4)) >> 4;
+        else { raw = io[0x2C >> 1] | ((u32)io[0x2E >> 1] << 16); bg2_ref_y = ((s32)(raw << 4)) >> 4; }
+        return;
+    }
+    if (off >= 0x38 && off < 0x40) {
+        io[idx] = v;
+        u32 raw = io[0x38 >> 1] | ((u32)io[0x3A >> 1] << 16);
+        if (off < 0x3C) bg3_ref_x = ((s32)(raw << 4)) >> 4;
+        else { raw = io[0x3C >> 1] | ((u32)io[0x3E >> 1] << 16); bg3_ref_y = ((s32)(raw << 4)) >> 4; }
+        return;
+    }
     if (off >= 0x100 && off < 0x110) {                      // timers
         int i = (off - 0x100) >> 2;
         if (off & 2) {
@@ -401,6 +478,18 @@ void CPU::do_swi(u32 n) {
 
 bool CPU::swi_hle(u32 n) {
     switch (n) {
+        case 0x00:                                                       // SoftReset
+            r[15] = 0x08000000; cpsr = 0x1F; r[13] = 0x03007F00;
+            return true;
+        case 0x01: {                                                     // RegisterRamReset
+            u32 f = r[0];
+            if (f & 0x01) bus.ewram.fill(0);
+            if (f & 0x02) std::fill(bus.iwram.begin(), bus.iwram.end() - 0x200, 0);
+            if (f & 0x04) bus.pal.fill(0);
+            if (f & 0x08) bus.vram.fill(0);
+            if (f & 0x10) bus.oam.fill(0);
+            return true;
+        }
         case 0x02: bus.halted = true; return true;                       // Halt
         case 0x04: case 0x05: {                                          // IntrWait / VBlankIntrWait
             u32 flags = n == 5 ? 1 : r[1];
@@ -435,6 +524,102 @@ bool CPU::swi_hle(u32 n) {
             for (u32 i = 0; i < len; ++i) {
                 bus.write32(dst, fill ? val : bus.read32(src));
                 src += 4; dst += 4;
+            }
+            return true;
+        }
+        case 0x0D: r[0] = 0xBAAE187Fu; return true;                      // GetBiosChecksum
+        case 0x0E: {                                                     // BgAffineSet
+            u32 src = r[0], dst = r[1], cnt = r[2];
+            for (u32 i = 0; i < cnt; ++i) {
+                s32 cx = (s32)bus.read32(src), cy = (s32)bus.read32(src + 4);
+                s16 dx = (s16)bus.read16(src + 8), dy = (s16)bus.read16(src + 10);
+                s16 sx = (s16)bus.read16(src + 12), sy = (s16)bus.read16(src + 14);
+                double rad = ((double)bus.read16(src + 16) / 65536.0) * 6.283185307179586;
+                double cs = std::cos(rad), sn = std::sin(rad);
+                s16 pa = (s16)(sx * cs), pb = (s16)(-sx * sn), pc = (s16)(sy * sn), pd = (s16)(sy * cs);
+                bus.write16(dst + 0, (u16)pa); bus.write16(dst + 2, (u16)pb);
+                bus.write16(dst + 4, (u16)pc); bus.write16(dst + 6, (u16)pd);
+                bus.write32(dst + 8, (u32)(cx - (pa * dx + pb * dy)));
+                bus.write32(dst + 12, (u32)(cy - (pc * dx + pd * dy)));
+                src += 20; dst += 16;
+            }
+            return true;
+        }
+        case 0x0F: {                                                     // ObjAffineSet
+            u32 src = r[0], dst = r[1], cnt = r[2], off = r[3];
+            for (u32 i = 0; i < cnt; ++i) {
+                s16 sx = (s16)bus.read16(src), sy = (s16)bus.read16(src + 2);
+                double rad = ((double)bus.read16(src + 4) / 65536.0) * 6.283185307179586;
+                double cs = std::cos(rad), sn = std::sin(rad);
+                bus.write16(dst, (u16)(s16)(sx * cs)); dst += off;
+                bus.write16(dst, (u16)(s16)(-sx * sn)); dst += off;
+                bus.write16(dst, (u16)(s16)(sy * sn)); dst += off;
+                bus.write16(dst, (u16)(s16)(sy * cs)); dst += off;
+                src += 8;
+            }
+            return true;
+        }
+        case 0x10: {                                                     // BitUnPack
+            u32 src = r[0], dst = r[1], info = r[2];
+            u16 srcLen = bus.read16(info);
+            u8 sbpp = bus.read8(info + 2), dbpp = bus.read8(info + 3);
+            u32 doff = bus.read32(info + 4);
+            bool zero = (doff & 0x80000000u) != 0; doff &= 0x7FFFFFFFu;
+            if (!sbpp || !dbpp) return true;
+            u32 w = 0, mask = (1u << sbpp) - 1; int bit = 0;
+            for (u16 i = 0; i < srcLen; ++i) {
+                u8 b = bus.read8(src + i);
+                for (int s = 0; s < 8; s += sbpp) {
+                    u32 v = (b >> s) & mask;
+                    if (v || zero) v += doff;
+                    w |= (v << bit); bit += dbpp;
+                    if (bit >= 32) { bus.write32(dst, w); dst += 4; w = 0; bit = 0; }
+                }
+            }
+            if (bit > 0) bus.write32(dst, w);
+            return true;
+        }
+        case 0x11: case 0x12: {                                          // LZ77UnCompWram / Vram
+            u32 src = r[0], dst = r[1];
+            u32 rem = bus.read32(src) >> 8; src += 4;
+            bool is16 = (n == 0x12);
+            u32 pos = 0; u8 half = 0;
+            auto emit = [&](u8 b) {
+                if (!is16) bus.write8(dst + pos, b);
+                else { if (!(pos & 1)) half = b; else bus.write16(dst + pos - 1, (u16)(half | (b << 8))); }
+                ++pos;
+            };
+            while (pos < rem) {
+                u8 fl = bus.read8(src++);
+                for (int b = 7; b >= 0 && pos < rem; --b) {
+                    if (fl & (1u << b)) {
+                        u8 b1 = bus.read8(src++), b2 = bus.read8(src++);
+                        u32 len = (b1 >> 4) + 3, disp = (((b1 & 0xF) << 8) | b2) + 1;
+                        for (u32 k = 0; k < len && pos < rem; ++k) emit(bus.read8(dst + pos - disp));
+                    } else emit(bus.read8(src++));
+                }
+            }
+            return true;
+        }
+        case 0x14: case 0x15: {                                          // RLUnCompWram / Vram
+            u32 src = r[0], dst = r[1];
+            u32 rem = bus.read32(src) >> 8; src += 4;
+            bool is16 = (n == 0x15);
+            u32 pos = 0; u8 half = 0;
+            auto emit = [&](u8 b) {
+                if (!is16) bus.write8(dst + pos, b);
+                else { if (!(pos & 1)) half = b; else bus.write16(dst + pos - 1, (u16)(half | (b << 8))); }
+                ++pos;
+            };
+            while (pos < rem) {
+                u8 fl = bus.read8(src++);
+                if (fl & 0x80) {
+                    u32 len = (fl & 0x7F) + 3; u8 b = bus.read8(src++);
+                    for (u32 k = 0; k < len && pos < rem; ++k) emit(b);
+                } else {
+                    u32 len = (fl & 0x7F) + 1;
+                    for (u32 k = 0; k < len && pos < rem; ++k) emit(bus.read8(src++));
+                }
             }
             return true;
         }
@@ -873,7 +1058,16 @@ void GBA::advance_video(int cycles) {
             dispstat |= 1;
             if (dispstat & 0x08) bus.request_irq(Irq::VBlank);
             bus.trigger_dma(1);
-        } else if (vcount_ == 227) dispstat &= (u16)~1;
+        } else if (vcount_ == 227) {
+            dispstat &= (u16)~1;
+        } else if (vcount_ == 0) {
+            u32 r2x = bus.io[0x28 >> 1] | ((u32)bus.io[0x2A >> 1] << 16);
+            u32 r2y = bus.io[0x2C >> 1] | ((u32)bus.io[0x2E >> 1] << 16);
+            u32 r3x = bus.io[0x38 >> 1] | ((u32)bus.io[0x3A >> 1] << 16);
+            u32 r3y = bus.io[0x3C >> 1] | ((u32)bus.io[0x3E >> 1] << 16);
+            bus.bg2_ref_x = ((s32)(r2x << 4)) >> 4; bus.bg2_ref_y = ((s32)(r2y << 4)) >> 4;
+            bus.bg3_ref_x = ((s32)(r3x << 4)) >> 4; bus.bg3_ref_y = ((s32)(r3y << 4)) >> 4;
+        }
         if ((dispstat >> 8) == vcount_) {
             dispstat |= 4;
             if (dispstat & 0x20) bus.request_irq(Irq::VCount);
@@ -881,7 +1075,7 @@ void GBA::advance_video(int cycles) {
     }
 }
 
-void GBA::draw_text_bg(int bg, int y, u32* out) {
+void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8 bg_prio) {
     const u16 cnt = bus.io[(0x08 >> 1) + bg];
     const u32 charbase = ((cnt >> 2) & 3) * 0x4000, scrbase = ((cnt >> 8) & 31) * 0x800;
     const bool bpp8 = cnt & 0x80;
@@ -891,6 +1085,7 @@ void GBA::draw_text_bg(int bg, int y, u32* out) {
     const u32 sy = (y + vofs) & (h - 1);
     auto v8 = [&](u32 off) -> u32 { return off < 0x18000 ? bus.vram[off] : 0; };
     for (int x = 0; x < kScreenW; ++x) {
+        if (prio[x] <= bg_prio) continue;
         u32 sx = (x + hofs) & (w - 1);
         u32 tx = sx >> 3, ty = sy >> 3;
         u32 blk = size == 0 ? 0 : size == 1 ? (tx >> 5) : size == 2 ? (ty >> 5) : (tx >> 5) + ((ty >> 5) << 1);
@@ -907,7 +1102,97 @@ void GBA::draw_text_bg(int bg, int y, u32* out) {
             idx = (px & 1) ? byte >> 4 : byte & 15;
             pidx = (u32)(e >> 12) * 16 + idx;
         }
-        if (idx) out[x] = rgb555(rd<u16>(&bus.pal[pidx * 2]));
+        if (idx) { out[x] = rgb555(rd<u16>(&bus.pal[pidx * 2])); prio[x] = bg_prio; }
+    }
+}
+
+void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8 bg_prio) {
+    (void)y;
+    const u16 cnt = bus.io[(0x08 >> 1) + bg];
+    const u32 charbase = ((cnt >> 2) & 3) * 0x4000, scrbase = ((cnt >> 8) & 31) * 0x800;
+    const int dim = 128 << (cnt >> 14);
+    const int tpr = dim >> 3;
+    const bool wrap = (cnt & 0x2000) != 0;
+    const u32 base = (bg == 2 ? 0x20 : 0x30) >> 1;
+    s16 pa = (s16)bus.io[base + 0], pb = (s16)bus.io[base + 1];
+    s16 pc = (s16)bus.io[base + 2], pd = (s16)bus.io[base + 3];
+    s32 rx = (bg == 2) ? bus.bg2_ref_x : bus.bg3_ref_x;
+    s32 ry = (bg == 2) ? bus.bg2_ref_y : bus.bg3_ref_y;
+    for (int x = 0; x < kScreenW; ++x) {
+        if (prio[x] > bg_prio) {
+            int px = rx >> 8, py = ry >> 8;
+            if (wrap) { px &= (dim - 1); py &= (dim - 1); }
+            if (px >= 0 && py >= 0 && px < dim && py < dim) {
+                u8 tile = bus.vram[(scrbase + (py >> 3) * tpr + (px >> 3)) & 0x17FFF];
+                u8 cidx = bus.vram[(charbase + tile * 64 + (py & 7) * 8 + (px & 7)) & 0x17FFF];
+                if (cidx) { out[x] = rgb555(rd<u16>(&bus.pal[cidx * 2])); prio[x] = bg_prio; }
+            }
+        }
+        rx += pa; ry += pc;
+    }
+    if (bg == 2) { bus.bg2_ref_x += pb; bus.bg2_ref_y += pd; }
+    else { bus.bg3_ref_x += pb; bus.bg3_ref_y += pd; }
+}
+
+void GBA::draw_sprites(int y, u32* out, u8* prio) {
+    const u16 dc = bus.io[kDISPCNT >> 1];
+    const bool map1d = (dc & 0x40) != 0;
+    const u32 min_addr = ((dc & 7) >= 3) ? 0x14000u : 0x10000u;
+    static constexpr int kW[4][4] = {{8,16,32,64},{16,32,32,64},{8,8,16,32},{8,8,8,8}};
+    static constexpr int kH[4][4] = {{8,16,32,64},{8,8,16,32},{16,32,32,64},{8,8,8,8}};
+    for (int i = 127; i >= 0; --i) {
+        u16 a0 = rd<u16>(&bus.oam[i * 8 + 0]);
+        u16 a1 = rd<u16>(&bus.oam[i * 8 + 2]);
+        u16 a2 = rd<u16>(&bus.oam[i * 8 + 4]);
+        bool aff = (a0 & 0x100) != 0, dbl = (a0 & 0x200) != 0;
+        if (!aff && dbl) continue;
+        if (((a0 >> 10) & 3) == 2) continue;
+        int w = kW[(a0 >> 14) & 3][(a1 >> 14) & 3], h = kH[(a0 >> 14) & 3][(a1 >> 14) & 3];
+        int bw = (aff && dbl) ? w * 2 : w, bh = (aff && dbl) ? h * 2 : h;
+        int sy = a0 & 0xFF; if (sy >= 160) sy -= 256;
+        if (y < sy || y >= sy + bh) continue;
+        int sx = a1 & 0x1FF; if (sx >= 240) sx -= 512;
+        u8 sprio = (u8)((a2 >> 10) & 3);
+        bool bpp8 = (a0 & 0x2000) != 0;
+        u32 tnum = a2 & 0x3FF, pbank = (a2 >> 12) & 15;
+        s16 pa = 0x100, pb = 0, pc = 0, pd = 0x100;
+        if (aff) {
+            int p = (a1 >> 9) & 31;
+            pa = (s16)rd<u16>(&bus.oam[p * 32 + 6]); pb = (s16)rd<u16>(&bus.oam[p * 32 + 14]);
+            pc = (s16)rd<u16>(&bus.oam[p * 32 + 22]); pd = (s16)rd<u16>(&bus.oam[p * 32 + 30]);
+        }
+        int ly = y - sy; bool hf = !aff && (a1 & 0x1000), vf = !aff && (a1 & 0x2000);
+        for (int lx = 0; lx < bw; ++lx) {
+            int x = sx + lx;
+            if (x < 0 || x >= kScreenW || sprio > prio[x]) continue;
+            int tx, ty;
+            if (aff) {
+                tx = ((pa * (lx - (bw >> 1)) + pb * (ly - (bh >> 1))) >> 8) + (w >> 1);
+                ty = ((pc * (lx - (bw >> 1)) + pd * (ly - (bh >> 1))) >> 8) + (h >> 1);
+                if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
+            } else { tx = hf ? (w - 1 - lx) : lx; ty = vf ? (h - 1 - ly) : ly; }
+            u32 toff = map1d
+                ? (tnum + (u32)((ty >> 3) * (w >> 3) + (tx >> 3)) * (bpp8 ? 2u : 1u))
+                : ((tnum & ~(bpp8 ? 1u : 0u)) + (u32)((ty >> 3) * 32 + (tx >> 3) * (bpp8 ? 2 : 1)));
+            u32 addr = 0x10000u + ((toff & 0x3FFu) * 32u);
+            if (addr < min_addr) continue;
+            u8 cidx = 0;
+            if (bpp8) {
+                u32 pa8 = addr + (u32)((ty & 7) * 8 + (tx & 7));
+                if (pa8 < 0x18000u) cidx = bus.vram[pa8];
+            } else {
+                u32 pa4 = addr + (u32)((ty & 7) * 4 + ((tx & 7) >> 1));
+                if (pa4 < 0x18000u) {
+                    u8 b = bus.vram[pa4];
+                    cidx = (tx & 1) ? (b >> 4) : (b & 15);
+                    if (cidx) cidx |= (u8)(pbank << 4);
+                }
+            }
+            if (cidx & (bpp8 ? 0xFF : 0x0F)) {
+                out[x] = rgb555(rd<u16>(&bus.pal[0x200 + cidx * 2]));
+                prio[x] = sprio;
+            }
+        }
     }
 }
 
@@ -917,29 +1202,41 @@ void GBA::render_scanline(int y) {
     const u32 backdrop = rgb555(rd<u16>(&bus.pal[0]));
     if (dc & 0x80) { for (int x = 0; x < kScreenW; ++x) out[x] = 0xFFFFFFFFu; return; }  // forced blank
     const u32 frame = (dc & 0x10) ? 0xA000 : 0;
+    std::array<u8, kScreenW> prio;
+    prio.fill(4);
+    for (int x = 0; x < kScreenW; ++x) out[x] = backdrop;
     switch (dc & 7) {
         case 0:
-            for (int x = 0; x < kScreenW; ++x) out[x] = backdrop;
-            for (int prio = 3; prio >= 0; --prio)
-                for (int bg = 3; bg >= 0; --bg)
-                    if ((dc & (0x100 << bg)) && (bus.io[(0x08 >> 1) + bg] & 3) == prio)
-                        draw_text_bg(bg, y, out);
+            for (int bg = 0; bg < 4; ++bg)
+                if (dc & (0x100 << bg))
+                    draw_text_bg(bg, y, out, prio.data(), (u8)(bus.io[(0x08 >> 1) + bg] & 3));
+            break;
+        case 1:
+            for (int bg = 0; bg < 2; ++bg)
+                if (dc & (0x100 << bg))
+                    draw_text_bg(bg, y, out, prio.data(), (u8)(bus.io[(0x08 >> 1) + bg] & 3));
+            if (dc & 0x400) draw_affine_bg(2, y, out, prio.data(), (u8)(bus.io[(0x08 >> 1) + 2] & 3));
+            break;
+        case 2:
+            if (dc & 0x400) draw_affine_bg(2, y, out, prio.data(), (u8)(bus.io[(0x08 >> 1) + 2] & 3));
+            if (dc & 0x800) draw_affine_bg(3, y, out, prio.data(), (u8)(bus.io[(0x08 >> 1) + 3] & 3));
             break;
         case 3:
-            for (int x = 0; x < kScreenW; ++x) out[x] = rgb555(rd<u16>(&bus.vram[(y * 240 + x) * 2]));
+            for (int x = 0; x < kScreenW; ++x) { out[x] = rgb555(rd<u16>(&bus.vram[(y * 240 + x) * 2])); prio[x] = 2; }
             break;
         case 4:
-            for (int x = 0; x < kScreenW; ++x)
-                out[x] = rgb555(rd<u16>(&bus.pal[bus.vram[frame + y * 240 + x] * 2]));
+            for (int x = 0; x < kScreenW; ++x) {
+                u8 idx = bus.vram[frame + y * 240 + x];
+                if (idx) { out[x] = rgb555(rd<u16>(&bus.pal[idx * 2])); prio[x] = 2; }
+            }
             break;
         case 5:
             for (int x = 0; x < kScreenW; ++x)
-                out[x] = (x < 160 && y < 128) ? rgb555(rd<u16>(&bus.vram[frame + (y * 160 + x) * 2])) : backdrop;
+                if (x < 160 && y < 128) { out[x] = rgb555(rd<u16>(&bus.vram[frame + (y * 160 + x) * 2])); prio[x] = 2; }
             break;
-        default:  // modos 1/2 (BGs afins): TODO
-            for (int x = 0; x < kScreenW; ++x) out[x] = backdrop;
-            break;
+        default: break;
     }
+    if (dc & 0x1000) draw_sprites(y, out, prio.data());
 }
 
 }  // namespace gba
