@@ -309,7 +309,7 @@ fun ControlsAndEditorOverlay(
                     var rPressed by remember { mutableStateOf(false) }
                     val trigW = (86f * settings.sc).coerceIn(68f, 118f).dp
                     val trigH = (40f * settings.sc).coerceIn(32f, 54f).dp
-                    val lBotPad = dpadBottom + dpadSizeDp + 16.dp
+                    val lBotPad = dpBottomPad + dpSizeDp + 16.dp
                     val rBotPad = aBottom + btnSizeDp + 16.dp
                     Box(
                         modifier = edMod(
