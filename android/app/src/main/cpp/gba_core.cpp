@@ -1,4 +1,5 @@
 #include "gba_core.hpp"
+#include "audio_engine.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -56,6 +57,10 @@ void Bus::reset() {
     bg2_ref_x = bg2_ref_y = bg3_ref_x = bg3_ref_y = 0;
     io[0x20 >> 1] = 0x0100; io[0x26 >> 1] = 0x0100;
     io[0x30 >> 1] = 0x0100; io[0x36 >> 1] = 0x0100;
+    io[0x88 >> 1] = 0x0200;
+    fifo_a_rd = fifo_a_wr = fifo_a_cnt = 0;
+    fifo_b_rd = fifo_b_wr = fifo_b_cnt = 0;
+    ds_a = ds_b = 0;
     keyinput = 0x3FF; halted = false;
     for (auto& t : timers_) t = Timer{};
     for (auto& d : dma_) d = Dma{};
@@ -191,7 +196,11 @@ template <class T> T Bus::io_read(u32 a) {
 
 template <class T> void Bus::io_write(u32 a, T v) {
     u32 off = a & 0x3FF;
-    if constexpr (sizeof(T) == 4) { io_write16(off, (u16)v); io_write16(off + 2, (u16)(v >> 16)); }
+    if constexpr (sizeof(T) == 4) {
+        if (off == 0x0A0) { push_fifo(0, (u32)v); return; }
+        if (off == 0x0A4) { push_fifo(1, (u32)v); return; }
+        io_write16(off, (u16)v); io_write16(off + 2, (u16)(v >> 16));
+    }
     else if constexpr (sizeof(T) == 2) io_write16(off, (u16)v);
     else {
         if (off == 0x301) { halted = true; return; }       // HALTCNT
@@ -261,12 +270,63 @@ void Bus::write8(u32 a, u8 v)   { write<u8>(a, v); }
 void Bus::write16(u32 a, u16 v) { write<u16>(a, v); }
 void Bus::write32(u32 a, u32 v) { write<u32>(a, v); }
 
-// ---- Timers ----------------------------------------------------------------
+// ---- Audio FIFO & Timers ---------------------------------------------------
+void Bus::push_fifo(int ch, u32 val) {
+    if (ch == 0) {
+        for (int i = 0; i < 4; ++i) {
+            if (fifo_a_cnt < 32) {
+                fifo_a[fifo_a_wr] = (s8)((val >> (i * 8)) & 0xFF);
+                fifo_a_wr = (u8)((fifo_a_wr + 1) & 31);
+                ++fifo_a_cnt;
+            }
+        }
+    } else {
+        for (int i = 0; i < 4; ++i) {
+            if (fifo_b_cnt < 32) {
+                fifo_b[fifo_b_wr] = (s8)((val >> (i * 8)) & 0xFF);
+                fifo_b_wr = (u8)((fifo_b_wr + 1) & 31);
+                ++fifo_b_cnt;
+            }
+        }
+    }
+}
+
+void Bus::trigger_fifo_dma(int ch) {
+    u16 ctl = io[((0xB0 + 12 * ch + 10) >> 1)];
+    if ((ctl & 0x8000) && (((ctl >> 12) & 3) == 3)) {
+        u32& src = dma_[ch].src;
+        u32 dst = (ch == 1) ? 0x040000A0u : 0x040000A4u;
+        for (int k = 0; k < 4; ++k) {
+            write32(dst, read32(src));
+            src += 4;
+        }
+    }
+}
+
 void Bus::timer_inc(int i) {
     Timer& t = timers_[i];
     if (++t.counter == 0) {                                  // overflow
         t.counter = io[(0x100 >> 1) + 2 * i];
         if (io[(0x102 >> 1) + 2 * i] & 0x40) request_irq((u16)(Irq::Timer0 << i));
+        if (i <= 1) {
+            u16 sndH = io[0x82 >> 1];
+            if ((sndH & 0x0300) && ((sndH >> 10) & 1) == i) {
+                if (fifo_a_cnt > 0) {
+                    ds_a = fifo_a[fifo_a_rd];
+                    fifo_a_rd = (u8)((fifo_a_rd + 1) & 31);
+                    --fifo_a_cnt;
+                }
+                if (fifo_a_cnt <= 16) trigger_fifo_dma(1);
+            }
+            if ((sndH & 0x3000) && ((sndH >> 14) & 1) == i) {
+                if (fifo_b_cnt > 0) {
+                    ds_b = fifo_b[fifo_b_rd];
+                    fifo_b_rd = (u8)((fifo_b_rd + 1) & 31);
+                    --fifo_b_cnt;
+                }
+                if (fifo_b_cnt <= 16) trigger_fifo_dma(2);
+            }
+        }
         if (i < 3 && (io[(0x102 >> 1) + 2 * (i + 1)] & 0x84) == 0x84) timer_inc(i + 1);  // cascata
     }
 }
@@ -1011,6 +1071,12 @@ void CPU::exec_thumb(u16 op) {
 // ============================================================================
 //  GBA (vídeo + cola)
 // ============================================================================
+GBA::GBA() : cpu(bus) {
+    for (int i = 0; i < 32768; ++i) {
+        rgb555_lut_[i] = rgb555((u16)i);
+    }
+}
+
 bool GBA::load_rom_file(const std::string& path) {
     std::vector<u8> d;
     return read_file(path, d) && bus.load_rom(std::move(d));
@@ -1024,17 +1090,43 @@ void GBA::reset() {
     bus.reset();
     cpu.reset(true);
     fb_.fill(0xFF000000u);
+    audio_acc_ = 0.0f;
     line_cycles_ = vcount_ = frame_cycles_ = 0;
     in_hblank_ = false;
 }
 
-void GBA::run_frame() {
+void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul) {
     constexpr int kFrame = kCyclesPerLine * kLinesPerFrame;
+    const int sr = audio ? audio->sampleRate() : 44100;
+    const float cycPerSample = (16777216.0f * (float)(ffMul > 0 ? ffMul : 1)) / (float)sr;
+    const bool emitAudio = (audio && !mute);
+
     while (frame_cycles_ < kFrame) {
         int c = cpu.step();
         bus.tick_timers(c);
         advance_video(c);
         frame_cycles_ += c;
+        if (emitAudio) {
+            audio_acc_ += (float)c;
+            while (audio_acc_ >= cycPerSample) {
+                audio_acc_ -= cycPerSample;
+                if (bus.io[0x84 >> 1] & 0x80) {
+                    u16 sndH = bus.io[0x82 >> 1];
+                    float a = (sndH & 0x0004) ? (bus.ds_a / 128.0f) : (bus.ds_a / 256.0f);
+                    float b = (sndH & 0x0008) ? (bus.ds_b / 128.0f) : (bus.ds_b / 256.0f);
+                    float l = 0.0f, r = 0.0f;
+                    if (sndH & 0x0200) l += a;
+                    if (sndH & 0x0100) r += a;
+                    if (sndH & 0x2000) l += b;
+                    if (sndH & 0x1000) r += b;
+                    l = std::max(-1.0f, std::min(1.0f, l * vol * 0.75f));
+                    r = std::max(-1.0f, std::min(1.0f, r * vol * 0.75f));
+                    audio->pushSample(l, r);
+                } else {
+                    audio->pushSample(0.0f, 0.0f);
+                }
+            }
+        }
     }
     frame_cycles_ -= kFrame;
 }
@@ -1102,7 +1194,7 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8 bg_prio) {
             idx = (px & 1) ? byte >> 4 : byte & 15;
             pidx = (u32)(e >> 12) * 16 + idx;
         }
-        if (idx) { out[x] = rgb555(rd<u16>(&bus.pal[pidx * 2])); prio[x] = bg_prio; }
+        if (idx) { out[x] = rgb555_lut_[rd<u16>(&bus.pal[pidx * 2]) & 0x7FFFu]; prio[x] = bg_prio; }
     }
 }
 
@@ -1125,7 +1217,7 @@ void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8 bg_prio) {
             if (px >= 0 && py >= 0 && px < dim && py < dim) {
                 u8 tile = bus.vram[(scrbase + (py >> 3) * tpr + (px >> 3)) & 0x17FFF];
                 u8 cidx = bus.vram[(charbase + tile * 64 + (py & 7) * 8 + (px & 7)) & 0x17FFF];
-                if (cidx) { out[x] = rgb555(rd<u16>(&bus.pal[cidx * 2])); prio[x] = bg_prio; }
+                if (cidx) { out[x] = rgb555_lut_[rd<u16>(&bus.pal[cidx * 2]) & 0x7FFFu]; prio[x] = bg_prio; }
             }
         }
         rx += pa; ry += pc;
@@ -1189,7 +1281,7 @@ void GBA::draw_sprites(int y, u32* out, u8* prio) {
                 }
             }
             if (cidx & (bpp8 ? 0xFF : 0x0F)) {
-                out[x] = rgb555(rd<u16>(&bus.pal[0x200 + cidx * 2]));
+                out[x] = rgb555_lut_[rd<u16>(&bus.pal[0x200 + cidx * 2]) & 0x7FFFu];
                 prio[x] = sprio;
             }
         }
@@ -1199,7 +1291,7 @@ void GBA::draw_sprites(int y, u32* out, u8* prio) {
 void GBA::render_scanline(int y) {
     u32* out = &fb_[y * kScreenW];
     const u16 dc = bus.io[kDISPCNT >> 1];
-    const u32 backdrop = rgb555(rd<u16>(&bus.pal[0]));
+    const u32 backdrop = rgb555_lut_[rd<u16>(&bus.pal[0]) & 0x7FFFu];
     if (dc & 0x80) { for (int x = 0; x < kScreenW; ++x) out[x] = 0xFFFFFFFFu; return; }  // forced blank
     const u32 frame = (dc & 0x10) ? 0xA000 : 0;
     std::array<u8, kScreenW> prio;
@@ -1222,17 +1314,17 @@ void GBA::render_scanline(int y) {
             if (dc & 0x800) draw_affine_bg(3, y, out, prio.data(), (u8)(bus.io[(0x08 >> 1) + 3] & 3));
             break;
         case 3:
-            for (int x = 0; x < kScreenW; ++x) { out[x] = rgb555(rd<u16>(&bus.vram[(y * 240 + x) * 2])); prio[x] = 2; }
+            for (int x = 0; x < kScreenW; ++x) { out[x] = rgb555_lut_[rd<u16>(&bus.vram[(y * 240 + x) * 2]) & 0x7FFFu]; prio[x] = 2; }
             break;
         case 4:
             for (int x = 0; x < kScreenW; ++x) {
                 u8 idx = bus.vram[frame + y * 240 + x];
-                if (idx) { out[x] = rgb555(rd<u16>(&bus.pal[idx * 2])); prio[x] = 2; }
+                if (idx) { out[x] = rgb555_lut_[rd<u16>(&bus.pal[idx * 2]) & 0x7FFFu]; prio[x] = 2; }
             }
             break;
         case 5:
             for (int x = 0; x < kScreenW; ++x)
-                if (x < 160 && y < 128) { out[x] = rgb555(rd<u16>(&bus.vram[frame + (y * 160 + x) * 2])); prio[x] = 2; }
+                if (x < 160 && y < 128) { out[x] = rgb555_lut_[rd<u16>(&bus.vram[frame + (y * 160 + x) * 2]) & 0x7FFFu]; prio[x] = 2; }
             break;
         default: break;
     }

@@ -2,11 +2,11 @@
 
 namespace {
 constexpr const char* kVertSrc = R"(#version 300 es
-uniform highp vec2 r;
+uniform mediump vec2 r;
 out mediump vec2 v;
-out highp vec2 w;
+out mediump vec2 w;
 void main() {
-    vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    mediump vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
     v = vec2(q.x, 1.0 - q.y);
     w = v * r;
     gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0);
@@ -20,7 +20,7 @@ uniform mediump vec2 k;
 uniform mediump float g;
 uniform mediump vec3 adj;
 in mediump vec2 v;
-in highp vec2 w;
+in mediump vec2 w;
 out lowp vec4 o;
 void main() {
     lowp vec3 c = texture(t, v).rgb;
@@ -35,7 +35,7 @@ void main() {
         c = clamp(c, 0.0, 1.0);
     }
     if (k.x > 0.0 || k.y > 0.0) {
-        highp vec2 f = abs(fract(w) - 0.5) * 2.0;
+        mediump vec2 f = abs(fract(w) - 0.5) * 2.0;
         mediump vec2 m = 1.0 - k * f * f * f;
         c *= m.x * m.y;
     }

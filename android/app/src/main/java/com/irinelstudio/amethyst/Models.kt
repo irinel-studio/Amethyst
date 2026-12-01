@@ -218,10 +218,9 @@ object RomHeader {
             .replace('_', ' ')
             .replace(Regex("\\s+"), " ")
             .trim()
+        val lowerFile = cleanFile.lowercase()
+        val isHackName = Regex("\\b(radical|unbound|glazed|kaizo|clover|gaia|renegade|blazed|theta|flora|platinum|dark rising|liquid crystal|prism|brown|coral|polished|orange|redux|hack|pt-br|traduzido)\\b").containsMatchIn(lowerFile)
         val isGba = isGbaRom(d, fileName)
-        if (!isGba && cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
-            return cleanFile
-        }
         if (isGba && d.size >= 0xB0) {
             val code4 = buildString {
                 for (i in 0xAC until 0xB0) {
@@ -229,12 +228,11 @@ object RomHeader {
                     if (c in 0x20..0x7E) append(c.toChar())
                 }
             }.uppercase()
-            if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
-                // If filename is just generic/upper-only like "POKEMON FIRE", prefer official GBA_CODE_MAP
-                if (cleanFile != cleanFile.uppercase()) return cleanFile
-            }
-            if (code4.length >= 3) {
+            if (!isHackName && code4.length >= 3) {
                 GBA_CODE_MAP[code4.substring(0, 3)]?.let { return it }
+            }
+            if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$")) && cleanFile != cleanFile.uppercase()) {
+                return cleanFile
             }
             val raw12 = buildString {
                 for (i in 0xA0 until 0xAC) {
@@ -253,12 +251,14 @@ object RomHeader {
             }
             if (cleanFile.isNotEmpty()) return cleanFile
         }
+        val raw = rawHeader(d)
+        val up = raw.uppercase()
+        if (!isHackName) {
+            HD_MAP[up]?.let { return it }
+        }
         if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
             return cleanFile
         }
-        val raw = rawHeader(d)
-        val up = raw.uppercase()
-        HD_MAP[up]?.let { return it }
         if (Regex("[A-Za-z]{2}").containsMatchIn(raw)) {
             return raw.replace('_', ' ')
                 .split(Regex("\\s+"))
@@ -850,6 +850,11 @@ class AmethystStorage(private val ctx: Context) {
         val root = JSONObject()
         root.put("amethystBackup", 1)
         root.put("settings", JSONObject(prefs.getString("settings", "{}") ?: "{}"))
+        for (sys in listOf("gb", "gbc", "gba")) {
+            prefs.getString("settings_$sys", null)?.let { raw ->
+                root.put("settings_$sys", JSONObject(raw))
+            }
+        }
         root.put("profile", JSONObject(prefs.getString("profile", "{}") ?: "{}"))
         if (metaFile.exists()) root.put("library", JSONArray(metaFile.readText()))
         return root.toString(2)
@@ -860,6 +865,9 @@ class AmethystStorage(private val ctx: Context) {
             val root = JSONObject(raw)
             if (!root.has("amethystBackup")) return false
             root.optJSONObject("settings")?.let { prefs.edit().putString("settings", it.toString()).apply() }
+            for (sys in listOf("gb", "gbc", "gba")) {
+                root.optJSONObject("settings_$sys")?.let { prefs.edit().putString("settings_$sys", it.toString()).apply() }
+            }
             root.optJSONObject("profile")?.let { prefs.edit().putString("profile", it.toString()).apply() }
             root.optJSONArray("library")?.let { lib ->
                 val existingById = loadGames().associateBy { it.id }
@@ -955,8 +963,11 @@ object MetadataScraper {
                 bases.add(rest.replaceFirst(" - ", ", The - ").let { if (it.contains(", The")) it else "$rest, The" })
             }
             if (norm.contains("Pokemon", ignoreCase = true) && !norm.contains("Version", ignoreCase = true)) {
-                bases.add("$norm Version")
-                bases.add(norm.replaceFirst(Regex("(?i)^Pokemon\\s+"), "Pokemon - ") + " Version")
+                val fixed = norm
+                    .replace(Regex("(?i)Fire\\s+Red"), "FireRed")
+                    .replace(Regex("(?i)Leaf\\s+Green"), "LeafGreen")
+                bases.add("$fixed Version")
+                bases.add(fixed.replaceFirst(Regex("(?i)^Pokemon\\s+"), "Pokemon - ") + " Version")
             }
             val pl = when (game.sys) {
                 "gba" -> "Nintendo_-_Game_Boy_Advance"
@@ -1023,6 +1034,9 @@ object MetadataScraper {
                     val smRaw = httpGet("https://$lang.wikipedia.org/api/rest_v1/page/summary/${enc(titleHit)}") ?: continue
                     val sm = JSONObject(String(smRaw))
                     val ex = sm.optString("extract", "")
+                    val isGameWiki = Regex("\\b(game|jogo|nintendo|pokémon|pokemon|rpg|platform|console|handheld|developed|desenvolvido|published|publicado|video game)\\b", RegexOption.IGNORE_CASE)
+                        .containsMatchIn("$titleHit $ex")
+                    if (!isGameWiki) continue
                     if (ex.isNotEmpty() && (lang == "pt" || desc.isEmpty())) desc = ex
                     if ((lang == "en" || wikiThumbUrl.isEmpty())) {
                         val th = sm.optJSONObject("thumbnail")?.optString("source", "") ?: ""

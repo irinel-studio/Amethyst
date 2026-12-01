@@ -252,7 +252,7 @@ Java_com_irinelstudio_amethyst_NativeCore_runFrame(
     JNIEnv*, jclass, jboolean skipRender, jboolean mute, jfloat vol, jint ffMul, jboolean lowAudioQ) {
     std::lock_guard<std::mutex> lk(gMutex);
     if (gIsGba) {
-        gGba.run_frame();
+        gGba.run_frame(&gAudio, mute, vol, ffMul);
         if (!skipRender) gGbaFrameDirty = true;
     } else if (gLinkActive) {
         GbCore::runLinkFrame(gCore, gCore2, gActivePlayer, skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);

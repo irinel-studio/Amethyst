@@ -487,7 +487,12 @@ class MainActivity : ComponentActivity() {
                         onRefreshMeta = { g ->
                             showToast("Buscando capa e informações...")
                             scope.launch {
-                                val res = MetadataScraper.scrape(g, storage, true)
+                                val romBytes = withContext(Dispatchers.IO) { storage.loadRomBytes(g.id) }
+                                val fixedGame = if (romBytes != null) {
+                                    val orig = RomHeader.origTitle(romBytes, g.title)
+                                    if (orig.isNotEmpty()) g.copy(title = orig) else g
+                                } else g
+                                val res = MetadataScraper.scrape(fixedGame, storage, true)
                                 val updated = games.map { if (it.id == res.id) res else it }
                                 games = updated
                                 storage.saveGames(updated)

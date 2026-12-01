@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+class AudioEngine;
+
 namespace gba {
 
 using u8 = std::uint8_t;   using s8 = std::int8_t;
@@ -72,6 +74,12 @@ public:
     bool                    flash_id = false;
     s32                     bg2_ref_x = 0, bg2_ref_y = 0;
     s32                     bg3_ref_x = 0, bg3_ref_y = 0;
+    s8                      fifo_a[32]{}, fifo_b[32]{};
+    u8                      fifo_a_rd = 0, fifo_a_wr = 0, fifo_a_cnt = 0;
+    u8                      fifo_b_rd = 0, fifo_b_wr = 0, fifo_b_cnt = 0;
+    s8                      ds_a = 0, ds_b = 0;
+    void push_fifo(int ch, u32 val);
+    void trigger_fifo_dma(int ch);
 
     u16  keyinput = 0x3FF;                         // ativo em 0
     bool halted = false;
@@ -148,12 +156,12 @@ private:
 // ----------------------------------------------------------------------------
 class GBA {
 public:
-    GBA() : cpu(bus) {}
+    GBA();
     bool load_rom_file(const std::string& path);
     bool load_bios_file(const std::string& path);
     bool load_rom(std::vector<u8> data) { return bus.load_rom(std::move(data)); }
     void reset();
-    void run_frame();                              // ~280896 ciclos
+    void run_frame(AudioEngine* audio = nullptr, bool mute = false, float vol = 1.0f, int ffMul = 1);
     void set_keys(u16 pressed_mask) { bus.keyinput = (u16)(~pressed_mask & 0x3FF); }
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
 
@@ -168,6 +176,8 @@ private:
     void draw_sprites(int y, u32* out, u8* prio);
 
     std::array<u32, kScreenW * kScreenH> fb_{};
+    std::array<u32, 32768> rgb555_lut_{};
+    float audio_acc_ = 0.0f;
     int line_cycles_ = 0, vcount_ = 0, frame_cycles_ = 0;
     bool in_hblank_ = false;
 };

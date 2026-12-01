@@ -311,8 +311,12 @@ fun ControlsAndEditorOverlay(
                         modifier = edMod(
                             "l",
                             Modifier
-                                .align(Alignment.TopStart)
-                                .padding(start = 16.dp, top = if (isLandscape) 16.dp else 56.dp)
+                                .align(if (isLandscape) Alignment.TopStart else Alignment.BottomStart)
+                                .padding(
+                                    start = 14.dp,
+                                    top = if (isLandscape) 56.dp else 0.dp,
+                                    bottom = if (isLandscape) 0.dp else 210.dp
+                                )
                         )
                             .then(
                                 if (!editMode) {
@@ -333,14 +337,18 @@ fun ControlsAndEditorOverlay(
                                 } else Modifier
                             )
                     ) {
-                        PillButton3D("L", lPressed, simpleStyle)
+                        ShoulderButton3D("L", true, lPressed, simpleStyle)
                     }
                     Box(
                         modifier = edMod(
                             "r",
                             Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(end = 16.dp, top = if (isLandscape) 64.dp else 56.dp)
+                                .align(if (isLandscape) Alignment.TopEnd else Alignment.BottomEnd)
+                                .padding(
+                                    end = 14.dp,
+                                    top = if (isLandscape) 56.dp else 0.dp,
+                                    bottom = if (isLandscape) 0.dp else 210.dp
+                                )
                         )
                             .then(
                                 if (!editMode) {
@@ -361,7 +369,7 @@ fun ControlsAndEditorOverlay(
                                 } else Modifier
                             )
                     ) {
-                        PillButton3D("R", rPressed, simpleStyle)
+                        ShoulderButton3D("R", false, rPressed, simpleStyle)
                     }
                 }
 
@@ -812,6 +820,50 @@ private fun ActionButton3D(
                 fontSize = 24.sp
             )
         }
+    }
+}
+
+@Composable
+private fun ShoulderButton3D(
+    label: String,
+    isLeft: Boolean,
+    pressed: Boolean,
+    simpleStyle: Boolean
+) {
+    val shape = RoundedCornerShape(
+        topStart = if (isLeft) 18.dp else 10.dp,
+        topEnd = if (isLeft) 10.dp else 18.dp,
+        bottomStart = 10.dp,
+        bottomEnd = 10.dp
+    )
+    if (simpleStyle) {
+        Box(
+            modifier = Modifier
+                .size(width = 76.dp, height = 36.dp)
+                .clip(shape)
+                .background(if (pressed) Color(0x48FFFFFF) else Color(0x20FFFFFF))
+                .border(1.5.dp, Color(0x70FFFFFF), shape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(label, color = Color(0xDDFFFFFF), fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+        }
+        return
+    }
+    Box(
+        modifier = Modifier
+            .size(width = 76.dp, height = 36.dp)
+            .graphicsLayer { translationY = if (pressed) 2f else 0f }
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    if (pressed) listOf(Color(0xFF5D3F9E), Color(0xFF422B75))
+                    else listOf(Color(0xFF8C6AD0), Color(0xFF6341A3))
+                )
+            )
+            .border(1.5.dp, Color(0xFF3E2D66), shape),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = Color.White, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
     }
 }
 

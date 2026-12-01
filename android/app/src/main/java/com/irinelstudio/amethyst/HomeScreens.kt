@@ -1032,13 +1032,16 @@ fun SettingsModal(
                             }
                             SetDivider()
                             SetPrefButton("Capturar tela", "Salvar imagem PNG na galeria", onClick = onScreenshot)
-                            SetDivider()
-                            SetPrefButton("Alternar paleta DMG", "Trocar esquema de cores do Game Boy clássico", onClick = {
-                                onUpdateSettings(settings.copy(pal = (settings.pal + 1) % 5))
-                            })
+                            if (settingsSys != "gba") {
+                                SetDivider()
+                                SetPrefButton("Alternar paleta DMG", "Trocar esquema de cores do Game Boy clássico", onClick = {
+                                    onUpdateSettings(settings.copy(pal = (settings.pal + 1) % 5))
+                                })
+                            }
                         }
 
-                        SetSectionHeader("LINK CABLE LOCAL (TRADE POKÉMON)")
+                        if (settingsSys != "gba") {
+                            SetSectionHeader("LINK CABLE LOCAL (TRADE POKÉMON)")
                         SetSectionCard {
                             if (!linkActive) {
                                 SetPrefButton(
@@ -1069,6 +1072,7 @@ fun SettingsModal(
                                 SetDivider()
                                 SetPrefButton("Desconectar Link Cable", "Salva o P2 e volta ao modo 1 jogador", danger = true, onClick = onStopLink)
                             }
+                        }
                         }
 
                         SetSectionHeader("MEMÓRIA E ARQUIVO .SAV")
@@ -1344,8 +1348,10 @@ fun SettingsModal(
                         SetSectionHeader("SAVES, LINK E REWIND")
                         SetSectionCard {
                             SetChoiceRow("Auto-save SRAM", listOf("Não", "15s", "Pausa"), settings.asv) { onUpdateSettings(settings.copy(asv = it)) }
-                            SetDivider()
-                            SetSwitchRow("Save separado (.sav2) para P2", "Protege seu save principal durante trocas no Link", settings.linkP2SeparateSav) { onUpdateSettings(settings.copy(linkP2SeparateSav = it)) }
+                            if (settingsSys != "gba") {
+                                SetDivider()
+                                SetSwitchRow("Save separado (.sav2) para P2", "Protege seu save principal durante trocas no Link", settings.linkP2SeparateSav) { onUpdateSettings(settings.copy(linkP2SeparateSav = it)) }
+                            }
                             SetDivider()
                             SetSwitchRow("Auto-Save / Auto-Load State", "Retoma do ponto exato ao reabrir o jogo", settings.autoState) { onUpdateSettings(settings.copy(autoState = it)) }
                             SetDivider()
@@ -1393,7 +1399,7 @@ fun SettingsModal(
                                 cacheRefresh++
                             })
                             SetDivider()
-                            SetPrefButton("Restaurar padrões", "Volta todas as opções para o padrão original", danger = true, onClick = onResetDefaults)
+                            SetPrefButton("Restaurar padrões (${settingsSys.uppercase()})", "Volta apenas as opções deste emulador para o padrão original", danger = true, onClick = onResetDefaults)
                         }
 
                         val errCnt = remember(logRefresh) { AppLog.errorCount() }
