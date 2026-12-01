@@ -32,9 +32,9 @@ bool AudioEngine::start(int bufferMode) {
 
     sampleRate_ = AAudioStream_getSampleRate(stream_);
     int32_t burst = AAudioStream_getFramesPerBurst(stream_);
-    int mult = (bufferMode == 0) ? 2 : (bufferMode == 2) ? 6 : 4;
+    int mult = (bufferMode == 0) ? 3 : (bufferMode == 2) ? 8 : 5;
     if (burst > 0) {
-        AAudioStream_setBufferSizeInFrames(stream_, burst * mult);
+        AAudioStream_setBufferSizeInFrames(stream_, std::max(burst * mult, 1536));
     }
     clear();
     if (AAudioStream_requestStart(stream_) != AAUDIO_OK) {

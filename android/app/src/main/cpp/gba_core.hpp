@@ -183,9 +183,9 @@ public:
 private:
     void advance_video(int cycles);
     void render_scanline(int y);
-    void draw_text_bg(int bg, int y, u32* out, u8* prio, u8 bg_prio);
-    void draw_affine_bg(int bg, int y, u32* out, u8* prio, u8 bg_prio);
-    void draw_sprites(int y, u32* out, u8* prio);
+    void draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask);
+    void draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask);
+    void draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* obj_win, const u8* win_mask, bool check_win);
 
     std::array<u32, kScreenW * kScreenH> fb_{};
     std::array<u32, 32768> rgb555_lut_{};

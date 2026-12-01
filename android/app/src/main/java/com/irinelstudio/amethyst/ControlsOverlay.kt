@@ -837,39 +837,75 @@ private fun ShoulderButton3D(
     height: androidx.compose.ui.unit.Dp = 40.dp
 ) {
     val shape = RoundedCornerShape(
-        topStart = if (isLeft) 22.dp else 10.dp,
-        topEnd = if (isLeft) 10.dp else 22.dp,
+        topStart = if (isLeft) 18.dp else 10.dp,
+        topEnd = if (isLeft) 10.dp else 18.dp,
         bottomStart = 12.dp,
         bottomEnd = 12.dp
+    )
+    val innerShape = RoundedCornerShape(
+        topStart = if (isLeft) 14.dp else 7.dp,
+        topEnd = if (isLeft) 7.dp else 14.dp,
+        bottomStart = 9.dp,
+        bottomEnd = 9.dp
     )
     if (simpleStyle) {
         Box(
             modifier = Modifier
                 .size(width = width, height = height)
                 .clip(shape)
-                .background(if (pressed) Color(0x52FFFFFF) else Color(0x22FFFFFF))
-                .border(1.5.dp, if (pressed) Color(0xCCFFFFFF) else Color(0x78FFFFFF), shape),
+                .background(if (pressed) Color(0x48FFFFFF) else Color(0x20FFFFFF))
+                .border(1.5.dp, Color(0x70FFFFFF), shape),
             contentAlignment = Alignment.Center
         ) {
-            Text(label, color = Color(0xEEFFFFFF), fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, fontSize = 15.sp)
+            Text(
+                label,
+                color = Color(0xDDFFFFFF),
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 16.sp
+            )
         }
         return
     }
+    val ty by animateFloatAsState(if (pressed) 0.06f else -0.04f, tween(50), label = "trigPress")
     Box(
         modifier = Modifier
             .size(width = width, height = height)
-            .graphicsLayer { translationY = if (pressed) 2.5f else 0f }
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    if (pressed) listOf(Color(0xFF5D3F9E), Color(0xFF3E2870))
-                    else listOf(Color(0xFFA07EE6), Color(0xFF6B47B5), Color(0xFF533694))
-                )
-            )
-            .border(1.5.dp, if (pressed) Color(0xFFBFA8FF) else Color(0xFF3E2D66), shape),
+            .background(Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))))
+            .border(3.dp, Color(0xFF3B2D63), shape),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = Color.White, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace, fontSize = 15.sp)
+        // 3D base shadow rim (matching ActionButton3D & Dpad3D)
+        Box(
+            modifier = Modifier
+                .fillMaxSize(0.84f)
+                .graphicsLayer { translationY = size.height * 0.08f }
+                .clip(innerShape)
+                .background(Color(0xFF2B1D4D))
+        )
+        // Raised 3D cap (matching ActionButton3D)
+        Box(
+            modifier = Modifier
+                .fillMaxSize(0.84f)
+                .graphicsLayer { translationY = size.height * ty }
+                .clip(innerShape)
+                .background(
+                    Brush.verticalGradient(
+                        if (pressed) listOf(Color(0xFF7D5EC0), Color(0xFF51358A))
+                        else listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                label,
+                color = Color(0xFF23183A),
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 16.sp
+            )
+        }
     }
 }
 
