@@ -676,8 +676,6 @@ void Bus::timer_inc(int i) {
                     ds_a = fifo_a[fifo_a_rd];
                     fifo_a_rd = (u8)((fifo_a_rd + 1) & 31);
                     --fifo_a_cnt;
-                } else {
-                    ds_a = 0;
                 }
                 if (fifo_a_cnt <= 16) trigger_fifo_dma_for(0x040000A0u, 1);
             }
@@ -686,8 +684,6 @@ void Bus::timer_inc(int i) {
                     ds_b = fifo_b[fifo_b_rd];
                     fifo_b_rd = (u8)((fifo_b_rd + 1) & 31);
                     --fifo_b_cnt;
-                } else {
-                    ds_b = 0;
                 }
                 if (fifo_b_cnt <= 16) trigger_fifo_dma_for(0x040000A4u, 2);
             }
