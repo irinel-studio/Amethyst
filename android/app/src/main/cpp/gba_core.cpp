@@ -462,8 +462,8 @@ void Bus::psg_step_sample(float& outL, float& outR, float sr) {
         if (sndL & (0x1000 << c)) l += chS[c];
         if (sndL & (0x0100 << c)) r += chS[c];
     }
-    outL = l * ((float)((sndL >> 4) & 7) / 7.0f) * 0.14f * psgScale;
-    outR = r * ((float)(sndL & 7) / 7.0f) * 0.14f * psgScale;
+    outL = l * ((float)((sndL >> 4) & 7) / 7.0f) * 0.055f * psgScale;
+    outR = r * ((float)(sndL & 7) / 7.0f) * 0.055f * psgScale;
 }
 
 // ---- Audio FIFO & Timers ---------------------------------------------------
