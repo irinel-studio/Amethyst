@@ -115,6 +115,7 @@ public:
 
     const u8* save_data() const;
     size_t    save_size() const;
+    bool      has_eeprom() const { return has_eeprom_; }
     void      load_save_data(const u8* data, size_t len);
     void      apply_save_override(int kind);       // 0=Auto, 1=SRAM, 2=Flash64, 3=Flash128, 4=EEPROM
     bool      serialize(std::vector<u8>& out) const;

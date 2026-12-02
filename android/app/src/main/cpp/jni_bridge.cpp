@@ -378,7 +378,7 @@ Java_com_irinelstudio_amethyst_NativeCore_setRtcData(JNIEnv* env, jclass, jbyteA
 JNIEXPORT jintArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_getCartInfo(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    jint gbaSavKind = gGba.bus.has_eeprom_ ? 4 : (gGba.bus.save_kind == 2 ? 3 : (gGba.bus.save_kind == 1 ? 2 : 1));
+    jint gbaSavKind = gGba.bus.has_eeprom() ? 4 : (gGba.bus.save_kind == 2 ? 3 : (gGba.bus.save_kind == 1 ? 2 : 1));
     jint buf[5] = {
         gIsGba ? gbaSavKind : gCore.getMbc(),
         gIsGba ? (gGba.bus.has_rtc ? 1 : 0) : (gCore.hasRtc() ? 1 : 0),
