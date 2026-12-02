@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iterator>
 
@@ -66,7 +67,14 @@ void Bus::reset() {
     for (auto& c : psg) c = PsgCh{};
     frame_seq_acc = frame_seq_step = 0;
     keyinput = 0x3FF; halted = false;
+    save_dirty = false;
+    has_rtc = false;
+    gpio_data_ = gpio_dir_ = gpio_ctrl_ = 0;
+    rtc_ctrl_ = 0x40;
+    rtc_state_ = rtc_cmd_ = rtc_bit_ = rtc_byte_idx_ = rtc_prev_clk_ = rtc_prev_cs_ = 0;
+    std::memset(rtc_bytes_, 0, sizeof(rtc_bytes_));
     last_bios_op = 0xE129F000u; cpu_pc = 0x08000000u;
+    io[0x300 >> 1] = 0x0001; // POSTFLG após boot da BIOS
     active_timers_mask = 0;
     for (auto& t : timers_) t = Timer{};
     for (auto& d : dma_) d = Dma{};
@@ -101,10 +109,159 @@ bool Bus::load_bios(const std::vector<u8>& data) {
     return true;
 }
 
+const u8* Bus::save_data() const {
+    if (has_eeprom_ && !eeprom_.empty()) return eeprom_.data();
+    if (save_kind != 0 && !flash.empty()) return flash.data();
+    return sram.data();
+}
+
+size_t Bus::save_size() const {
+    if (has_eeprom_ && !eeprom_.empty()) return eeprom_.size();
+    if (save_kind != 0 && !flash.empty()) return flash.size();
+    return sram.size();
+}
+
+void Bus::load_save_data(const u8* data, size_t len) {
+    if (!data || !len) return;
+    if (has_eeprom_ && !eeprom_.empty()) {
+        std::memcpy(eeprom_.data(), data, std::min(len, eeprom_.size()));
+    } else if (save_kind != 0 && !flash.empty()) {
+        std::memcpy(flash.data(), data, std::min(len, flash.size()));
+    } else {
+        std::memcpy(sram.data(), data, std::min(len, sram.size()));
+    }
+    save_dirty = false;
+}
+
+void Bus::rtc_latch_time() {
+    auto bcd = [](int v) -> u8 { return (u8)(((v / 10) << 4) | (v % 10)); };
+    std::time_t now = std::time(nullptr);
+    std::tm* tm_p = std::localtime(&now);
+    if (!tm_p) return;
+    int yr = tm_p->tm_year >= 100 ? (tm_p->tm_year - 100) : 0;
+    rtc_bytes_[0] = bcd(yr % 100);
+    rtc_bytes_[1] = bcd(tm_p->tm_mon + 1);
+    rtc_bytes_[2] = bcd(tm_p->tm_mday);
+    rtc_bytes_[3] = bcd(tm_p->tm_wday);
+    int hr = tm_p->tm_hour;
+    if (rtc_ctrl_ & 0x40) {
+        rtc_bytes_[4] = bcd(hr);
+    } else {
+        u8 pm = (hr >= 12) ? 0x80u : 0u;
+        int h12 = hr % 12;
+        if (h12 == 0) h12 = 12;
+        rtc_bytes_[4] = (u8)(bcd(h12) | pm);
+    }
+    rtc_bytes_[5] = bcd(tm_p->tm_min);
+    rtc_bytes_[6] = bcd(tm_p->tm_sec);
+}
+
+u16 Bus::rtc_read_gpio(u32 a) const {
+    if (a == 0x080000C4u) {
+        u8 d = gpio_data_ & 0xFu;
+        if (rtc_state_ == 2 && !(gpio_dir_ & 2u) && rtc_byte_idx_ < 7) {
+            u8 bitval = (rtc_bytes_[rtc_byte_idx_] >> rtc_bit_) & 1u;
+            d = (u8)((d & ~2u) | (bitval << 1));
+        }
+        return d;
+    }
+    if (a == 0x080000C6u) return gpio_dir_ & 0xFu;
+    if (a == 0x080000C8u) return gpio_ctrl_ & 1u;
+    return 0;
+}
+
+void Bus::rtc_write_gpio(u32 a, u16 v) {
+    has_rtc = true;
+    if (a == 0x080000C6u) { gpio_dir_ = (u8)(v & 0xF); return; }
+    if (a == 0x080000C8u) { gpio_ctrl_ = (u8)(v & 1); return; }
+    if (a != 0x080000C4u) return;
+
+    const u8 out = (u8)(v & 0xF);
+    gpio_data_ = (u8)((gpio_data_ & ~gpio_dir_) | (out & gpio_dir_));
+    const u8 clk = out & 1u;
+    const u8 sio = (out >> 1) & 1u;
+    const u8 cs  = (out >> 2) & 1u;
+
+    auto cmd_len = [](u8 reg) -> int {
+        switch (reg) {
+            case 1: return 1; // Control
+            case 2: return 7; // DateTime
+            case 3: return 3; // Time
+            default: return 0;
+        }
+    };
+
+    if (!cs) {
+        rtc_state_ = 0; rtc_bit_ = 0; rtc_byte_idx_ = 0;
+    } else if (!rtc_prev_cs_ && cs) {
+        rtc_state_ = 0; rtc_bit_ = 0; rtc_byte_idx_ = 0; rtc_cmd_ = 0;
+    } else if (!rtc_prev_clk_ && clk) {
+        // Rising edge SCK
+        if (rtc_state_ == 0) {
+            rtc_cmd_ = (u8)((rtc_cmd_ << 1) | sio);
+            if (++rtc_bit_ == 8) {
+                rtc_bit_ = 0; rtc_byte_idx_ = 0;
+                if ((rtc_cmd_ & 0xF0u) == 0x60u) {
+                    const u8 reg = (rtc_cmd_ >> 1) & 7u;
+                    const bool is_read = (rtc_cmd_ & 1u) != 0;
+                    if (reg == 0) {
+                        rtc_ctrl_ = 0x40;
+                        rtc_state_ = 0;
+                    } else if (is_read) {
+                        if (reg == 1) rtc_bytes_[0] = rtc_ctrl_;
+                        else if (reg == 2) rtc_latch_time();
+                        else if (reg == 3) { rtc_latch_time(); rtc_bytes_[0] = rtc_bytes_[4]; rtc_bytes_[1] = rtc_bytes_[5]; rtc_bytes_[2] = rtc_bytes_[6]; }
+                        rtc_state_ = cmd_len(reg) > 0 ? 2 : 0;
+                        if (rtc_state_ == 2 && !(gpio_dir_ & 2u)) {
+                            gpio_data_ = (u8)((gpio_data_ & ~2u) | ((rtc_bytes_[0] & 1u) << 1));
+                        }
+                    } else {
+                        rtc_state_ = cmd_len(reg) > 0 ? 1 : 0;
+                    }
+                }
+            }
+        } else if (rtc_state_ == 1) {
+            const u8 reg = (rtc_cmd_ >> 1) & 7u;
+            const int len = cmd_len(reg);
+            if (rtc_byte_idx_ < len) {
+                rtc_bytes_[rtc_byte_idx_] = (u8)((rtc_bytes_[rtc_byte_idx_] >> 1) | (sio << 7));
+                if (++rtc_bit_ == 8) {
+                    rtc_bit_ = 0;
+                    if (++rtc_byte_idx_ >= len) {
+                        if (reg == 1) rtc_ctrl_ = rtc_bytes_[0] & 0x7Fu;
+                        rtc_state_ = 0;
+                    }
+                }
+            }
+        }
+    } else if (rtc_prev_clk_ && !clk && rtc_state_ == 2) {
+        // Falling edge SCK: shift next bit onto SIO
+        const u8 reg = (rtc_cmd_ >> 1) & 7u;
+        const int len = cmd_len(reg);
+        if (++rtc_bit_ == 8) {
+            rtc_bit_ = 0;
+            ++rtc_byte_idx_;
+        }
+        if (rtc_byte_idx_ < len) {
+            if (!(gpio_dir_ & 2u)) {
+                u8 bitval = (rtc_bytes_[rtc_byte_idx_] >> rtc_bit_) & 1u;
+                gpio_data_ = (u8)((gpio_data_ & ~2u) | (bitval << 1));
+            }
+        } else {
+            rtc_state_ = 0;
+        }
+    }
+    rtc_prev_clk_ = clk;
+    rtc_prev_cs_ = cs;
+}
+
 template <class T> T Bus::read_slow(u32 a) {
     const u32 region = a >> 24;
     if constexpr (sizeof(T) > 1) a &= ~(u32)(sizeof(T) - 1);
     if (region >= 0x8 && region <= 0xD) {
+        if (has_rtc && (gpio_ctrl_ & 1) && a >= 0x080000C4u && a <= 0x080000C9u) {
+            return (T)rtc_read_gpio(a);
+        }
         if (region == 0xD && has_eeprom_ && (rom.size() <= 0x1000000u || a >= 0x0DFFFF00u)) {
             if (eeprom_state_ == 3) {
                 u16 bit = 0;
@@ -177,6 +334,9 @@ template <class T> void Bus::write_slow(u32 a, T v) {
         case 0x7:
             if constexpr (sizeof(T) > 1) wr<T>(&oam[a & 0x3FF], v);
             break;
+        case 0x8:
+            if (a >= 0x080000C4u && a <= 0x080000C8u) rtc_write_gpio(a, (u16)v);
+            break;
         case 0xD: {
             if (has_eeprom_ && (rom.size() <= 0x1000000u || a >= 0x0DFFFF00u)) {
                 u8 bit = (u8)(v & 1);
@@ -211,6 +371,7 @@ template <class T> void Bus::write_slow(u32 a, T v) {
                             u32 base = ((u32)eeprom_addr_ * 8u) & 0x1FF8u;
                             for (int b = 0; b < 8; ++b)
                                 eeprom_[base + b] = (u8)((eeprom_shift_ >> ((7 - b) * 8)) & 0xFFu);
+                            save_dirty = true;
                         }
                     } else {
                         eeprom_state_ = 0;
@@ -226,7 +387,7 @@ template <class T> void Bus::write_slow(u32 a, T v) {
             if (save_kind != 0 && !flash.empty()) {
                 if (flash_state == 0xA0) {
                     u32 full = ((u32)flash_bank << 16) | off;
-                    if (full < flash.size()) flash[full] &= b;
+                    if (full < flash.size()) { flash[full] &= b; save_dirty = true; }
                     flash_state = 0;
                 } else if (flash_state == 0xB0 && off == 0) {
                     flash_bank = b & 1; flash_state = 0;
@@ -244,16 +405,19 @@ template <class T> void Bus::write_slow(u32 a, T v) {
                 } else if (flash_state == 3 && off == 0x5555 && b == 0xAA) flash_state = 4;
                 else if (flash_state == 4 && off == 0x2AAA && b == 0x55) flash_state = 5;
                 else if (flash_state == 5) {
-                    if (off == 0x5555 && b == 0x10) std::fill(flash.begin(), flash.end(), 0xFF);
+                    if (off == 0x5555 && b == 0x10) { std::fill(flash.begin(), flash.end(), 0xFF); save_dirty = true; }
                     else if (b == 0x30) {
                         u32 sec = ((u32)flash_bank << 16) | (off & 0xF000u);
-                        if (sec + 0x1000u <= flash.size())
+                        if (sec + 0x1000u <= flash.size()) {
                             std::fill(flash.begin() + sec, flash.begin() + sec + 0x1000u, 0xFF);
+                            save_dirty = true;
+                        }
                     }
                     flash_state = 0;
                 } else flash_state = 0;
             } else {
                 sram[off] = b;
+                save_dirty = true;
             }
             break;
         }
@@ -1246,38 +1410,231 @@ int CPU::step() {
 }
 
 // ============================================================================
-//  ARM
+//  ARM (Tabela O(1) 4096 entradas via bits [27:20] e [7:4])
 // ============================================================================
-void CPU::exec_arm(u32 op) {
-    switch ((op >> 25) & 7) {
-        case 0:
-            if ((op & 0x0FFFFFF0) == 0x012FFF10) { bx(get(op & 15)); return; }
-            if ((op & 0x90) == 0x90) {
-                if ((op & 0x60) == 0) {
-                    if ((op & 0x0FC000F0) == 0x00000090) mul(op);
-                    else if ((op & 0x0F8000F0) == 0x00800090) mul_long(op);
-                    else if ((op & 0x0FB00FF0) == 0x01000090) swp(op);
-                    else undefined();
-                } else halfword_transfer(op);
-                return;
-            }
-            data_proc(op); return;
-        case 1: data_proc(op); return;
-        case 2: single_transfer(op); return;
-        case 3: if (op & 0x10) undefined(); else single_transfer(op); return;
-        case 4: block_transfer(op); return;
-        case 5: {
-            s32 off = (s32)(op << 8) >> 6;
-            if (op & (1u << 24)) r[14] = r[15];
-            r[15] = (r[15] + 4 + (u32)off) & ~3u;
-            cycles_ += 2;
-            return;
-        }
-        case 7:
-            if (op & (1u << 24)) { do_swi((op >> 16) & 0xFF); return; }
-            undefined(); return;
-        default: undefined(); return;  // coprocessadores: inexistentes no GBA
+CPU::ArmHandler CPU::arm_lut_[4096]{};
+CPU::ThumbHandler CPU::thumb_lut_[1024]{};
+bool CPU::tables_init_ = false;
+
+CPU::CPU(Bus& b) : bus(b) {
+    if (!tables_init_) init_tables();
+}
+
+void CPU::arm_bx(CPU& c, u32 op) { if ((op & 0x0FFFFFF0u) == 0x012FFF10u) c.bx(c.get(op & 15)); else c.data_proc(op); }
+void CPU::arm_mul(CPU& c, u32 op) { c.mul(op); }
+void CPU::arm_mull(CPU& c, u32 op) { c.mul_long(op); }
+void CPU::arm_swp(CPU& c, u32 op) { if ((op & 0x0FB00FF0u) == 0x01000090u) c.swp(op); else c.undefined(); }
+void CPU::arm_half(CPU& c, u32 op) { c.halfword_transfer(op); }
+void CPU::arm_dp(CPU& c, u32 op) { c.data_proc(op); }
+void CPU::arm_ldst(CPU& c, u32 op) { c.single_transfer(op); }
+void CPU::arm_ldm(CPU& c, u32 op) { c.block_transfer(op); }
+void CPU::arm_b(CPU& c, u32 op) {
+    s32 off = (s32)(op << 8) >> 6;
+    if (op & (1u << 24)) c.r[14] = c.r[15];
+    c.r[15] = (c.r[15] + 4 + (u32)off) & ~3u;
+    c.cycles_ += 2;
+}
+void CPU::arm_swi(CPU& c, u32 op) { c.do_swi((op >> 16) & 0xFF); }
+void CPU::arm_und(CPU& c, u32) { c.undefined(); }
+
+void CPU::th_shift(CPU& c, u16 op) {
+    bool cy = c.flag_c();
+    u32 res = c.shift((op >> 11) & 3, c.r[(op >> 3) & 7], (op >> 6) & 31, cy, true);
+    c.r[op & 7] = res; c.set_nz(res); c.set_c(cy);
+}
+void CPU::th_addsub(CPU& c, u16 op) {
+    u32 a = c.r[(op >> 3) & 7];
+    u32 b = (op & (1u << 10)) ? (u32)((op >> 6) & 7) : c.r[(op >> 6) & 7];
+    c.r[op & 7] = (op & (1u << 9)) ? c.alu_add(a, ~b, 1, true) : c.alu_add(a, b, 0, true);
+}
+void CPU::th_imm8(CPU& c, u16 op) {
+    int rd = (op >> 8) & 7; u32 imm = op & 0xFF;
+    switch ((op >> 11) & 3) {
+        case 0: c.r[rd] = imm; c.set_nz(imm); break;
+        case 1: c.alu_add(c.r[rd], ~imm, 1, true); break;
+        case 2: c.r[rd] = c.alu_add(c.r[rd], imm, 0, true); break;
+        default: c.r[rd] = c.alu_add(c.r[rd], ~imm, 1, true); break;
     }
+}
+void CPU::th_alu(CPU& c, u16 op) {
+    int rd = op & 7; u32 a = c.r[rd], b = c.r[(op >> 3) & 7], res = 0;
+    bool cy = c.flag_c(), wb = true;
+    switch ((op >> 6) & 15) {
+        case 0x0: res = a & b; c.set_nz(res); break;
+        case 1: res = a ^ b; c.set_nz(res); break;
+        case 0x2: res = c.shift(0, a, b & 0xFF, cy, false); c.set_nz(res); c.set_c(cy); c.cycles_++; break;
+        case 0x3: res = c.shift(1, a, b & 0xFF, cy, false); c.set_nz(res); c.set_c(cy); c.cycles_++; break;
+        case 0x4: res = c.shift(2, a, b & 0xFF, cy, false); c.set_nz(res); c.set_c(cy); c.cycles_++; break;
+        case 0x5: res = c.alu_add(a, b, c.flag_c(), true); break;
+        case 0x6: res = c.alu_add(a, ~b, c.flag_c(), true); break;
+        case 0x7: res = c.shift(3, a, b & 0xFF, cy, false); c.set_nz(res); c.set_c(cy); c.cycles_++; break;
+        case 0x8: c.set_nz(a & b); wb = false; break;
+        case 0x9: res = c.alu_add(0, ~b, 1, true); break;
+        case 0xA: c.alu_add(a, ~b, 1, true); wb = false; break;
+        case 0xB: c.alu_add(a, b, 0, true); wb = false; break;
+        case 0xC: res = a | b; c.set_nz(res); break;
+        case 0xD: res = a * b; c.set_nz(res); c.cycles_ += 2; break;
+        case 0xE: res = a & ~b; c.set_nz(res); break;
+        default:  res = ~b; c.set_nz(res); break;
+    }
+    if (wb) c.r[rd] = res;
+}
+void CPU::th_hireg(CPU& c, u16 op) {
+    int rs = (op >> 3) & 15, rd = (op & 7) | ((op >> 4) & 8);
+    switch ((op >> 8) & 3) {
+        case 0: { u32 v = c.get(rd) + c.get(rs); if (rd == 15) { c.set_pc(v); c.cycles_ += 2; } else c.r[rd] = v; break; }
+        case 1: c.alu_add(c.get(rd), ~c.get(rs), 1, true); break;
+        case 2: { u32 v = c.get(rs); if (rd == 15) { c.set_pc(v); c.cycles_ += 2; } else c.r[rd] = v; break; }
+        default: c.bx(c.get(rs)); break;
+    }
+}
+void CPU::th_ldrpc(CPU& c, u16 op) {
+    c.r[(op >> 8) & 7] = c.bus.read32((c.get(15) & ~2u) + (u32)(op & 0xFF) * 4);
+    c.cycles_ += 2;
+}
+void CPU::th_ldst_reg(CPU& c, u16 op) {
+    u32 ro = c.r[(op >> 6) & 7], rb = c.r[(op >> 3) & 7], addr = rb + ro;
+    int rd = op & 7;
+    if (!(op & 0x200)) {
+        bool l = op & 0x800, b = op & 0x400;
+        if (l) c.r[rd] = b ? c.bus.read8(addr) : ror32(c.bus.read32(addr & ~3u), (addr & 3) * 8);
+        else if (b) c.bus.write8(addr, (u8)c.r[rd]);
+        else c.bus.write32(addr, c.r[rd]);
+    } else {
+        switch ((op >> 10) & 3) {
+            case 0: c.bus.write16(addr, (u16)c.r[rd]); break;
+            case 1: c.r[rd] = (u32)(s32)(s8)c.bus.read8(addr); break;
+            case 2: c.r[rd] = ror32(c.bus.read16(addr & ~1u), (addr & 1) * 8); break;
+            default: c.r[rd] = (addr & 1) ? (u32)(s32)(s8)c.bus.read8(addr)
+                                          : (u32)(s32)(s16)c.bus.read16(addr); break;
+        }
+    }
+    c.cycles_ += 1;
+}
+void CPU::th_ldst_imm(CPU& c, u16 op) {
+    u32 off = (op >> 6) & 31, rb = c.r[(op >> 3) & 7];
+    int rd = op & 7; bool b = op & 0x1000, l = op & 0x800;
+    if (b) { u32 a = rb + off; if (l) c.r[rd] = c.bus.read8(a); else c.bus.write8(a, (u8)c.r[rd]); }
+    else { u32 a = rb + off * 4;
+           if (l) c.r[rd] = ror32(c.bus.read32(a & ~3u), (a & 3) * 8); else c.bus.write32(a, c.r[rd]); }
+    c.cycles_ += 1;
+}
+void CPU::th_ldsth_sp(CPU& c, u16 op) {
+    if (!(op & 0x1000)) {
+        u32 a = c.r[(op >> 3) & 7] + ((op >> 6) & 31) * 2; int rd = op & 7;
+        if (op & 0x800) c.r[rd] = ror32(c.bus.read16(a & ~1u), (a & 1) * 8);
+        else c.bus.write16(a, (u16)c.r[rd]);
+    } else {
+        int rd = (op >> 8) & 7; u32 a = c.r[13] + (u32)(op & 0xFF) * 4;
+        if (op & 0x800) c.r[rd] = ror32(c.bus.read32(a & ~3u), (a & 3) * 8);
+        else c.bus.write32(a, c.r[rd]);
+    }
+    c.cycles_ += 1;
+}
+void CPU::th_add_pcsp(CPU& c, u16 op) {
+    int rd = (op >> 8) & 7; u32 imm = (u32)(op & 0xFF) * 4;
+    c.r[rd] = (op & 0x800) ? c.r[13] + imm : (c.get(15) & ~2u) + imm;
+}
+void CPU::th_sp_pushpop(CPU& c, u16 op) {
+    if ((op & 0x0F00u) == 0) {
+        u32 off = (u32)(op & 0x7F) * 4;
+        c.r[13] += (op & 0x80) ? (u32)-(s32)off : off;
+    } else if ((op & 0x0600u) == 0x0400u) {
+        bool l = op & 0x800, extra = op & 0x100; u32 list = op & 0xFF;
+        if (!l) {
+            u32 addr = c.r[13] - 4 * (popcnt(list) + extra); c.r[13] = addr;
+            for (int i = 0; i < 8; ++i) if (list & (1u << i)) { c.bus.write32(addr, c.r[i]); addr += 4; ++c.cycles_; }
+            if (extra) c.bus.write32(addr, c.r[14]);
+        } else {
+            u32 addr = c.r[13];
+            for (int i = 0; i < 8; ++i) if (list & (1u << i)) { c.r[i] = c.bus.read32(addr); addr += 4; ++c.cycles_; }
+            if (extra) { c.r[15] = c.bus.read32(addr) & ~1u; addr += 4; c.cycles_ += 2; }
+            c.r[13] = addr;
+        }
+    } else c.undefined();
+}
+void CPU::th_ldm(CPU& c, u16 op) {
+    int rb = (op >> 8) & 7; u32 list = op & 0xFF; bool l = op & 0x800;
+    u32 addr = c.r[rb];
+    if (!list) {
+        if (l) c.r[15] = c.bus.read32(addr) & ~1u; else c.bus.write32(addr, c.r[15] + 4);
+        c.r[rb] += 0x40; return;
+    }
+    for (int i = 0; i < 8; ++i) if (list & (1u << i)) {
+        if (l) c.r[i] = c.bus.read32(addr & ~3u); else c.bus.write32(addr & ~3u, c.r[i]);
+        addr += 4; ++c.cycles_;
+    }
+    if (!(l && (list & (1u << rb)))) c.r[rb] = addr;
+}
+void CPU::th_bcond_swi(CPU& c, u16 op) {
+    u32 cond = (op >> 8) & 15;
+    if (cond == 15) { c.do_swi(op & 0xFF); return; }
+    if (cond == 14) { c.undefined(); return; }
+    if (c.check_cond(cond)) { c.r[15] = c.get(15) + (u32)((s32)(s8)(op & 0xFF) * 2); c.cycles_ += 2; }
+}
+void CPU::th_b_bl(CPU& c, u16 op) {
+    switch ((op >> 11) & 3) {
+        case 0: c.r[15] = c.get(15) + (u32)(((s32)((u32)(op & 0x7FF) << 21)) >> 20); c.cycles_ += 2; return;
+        case 2: c.r[14] = c.get(15) + (u32)(((s32)((u32)(op & 0x7FF) << 21)) >> 9); return;
+        case 3: { u32 next = c.r[15]; c.r[15] = (c.r[14] + ((u32)(op & 0x7FF) << 1)) & ~1u; c.r[14] = next | 1; c.cycles_ += 2; return; }
+        default: c.undefined(); return;
+    }
+}
+void CPU::th_und(CPU& c, u16) { c.undefined(); }
+
+void CPU::init_tables() {
+    for (u32 idx = 0; idx < 4096; ++idx) {
+        const u32 hi = idx >> 4;
+        const u32 lo = idx & 0xFu;
+        const u32 group = (hi >> 5) & 7u;
+        ArmHandler h = &CPU::arm_und;
+        switch (group) {
+            case 0:
+                if (hi == 0x12u && lo == 0x1u) h = &CPU::arm_bx;
+                else if ((lo & 0x9u) == 0x9u) {
+                    if ((lo & 0x6u) == 0) {
+                        if ((hi & 0xFCu) == 0x00u) h = &CPU::arm_mul;
+                        else if ((hi & 0xF8u) == 0x08u) h = &CPU::arm_mull;
+                        else if ((hi & 0xFBu) == 0x10u) h = &CPU::arm_swp;
+                        else h = &CPU::arm_und;
+                    } else h = &CPU::arm_half;
+                } else h = &CPU::arm_dp;
+                break;
+            case 1: h = &CPU::arm_dp; break;
+            case 2: h = &CPU::arm_ldst; break;
+            case 3: h = (lo & 1u) ? &CPU::arm_und : &CPU::arm_ldst; break;
+            case 4: h = &CPU::arm_ldm; break;
+            case 5: h = &CPU::arm_b; break;
+            case 7: h = (hi & 0x10u) ? &CPU::arm_swi : &CPU::arm_und; break;
+            default: h = &CPU::arm_und; break;
+        }
+        arm_lut_[idx] = h;
+    }
+    for (u32 idx = 0; idx < 1024; ++idx) {
+        const u32 top3 = idx >> 7;
+        ThumbHandler h = &CPU::th_und;
+        switch (top3) {
+            case 0: h = (((idx >> 5) & 3u) == 3u) ? &CPU::th_addsub : &CPU::th_shift; break;
+            case 1: h = &CPU::th_imm8; break;
+            case 2:
+                if ((idx >> 4) == 0x10u) h = &CPU::th_alu;
+                else if ((idx >> 4) == 0x11u) h = &CPU::th_hireg;
+                else if ((idx >> 5) == 9u) h = &CPU::th_ldrpc;
+                else h = &CPU::th_ldst_reg;
+                break;
+            case 3: h = &CPU::th_ldst_imm; break;
+            case 4: h = &CPU::th_ldsth_sp; break;
+            case 5: h = !(idx & 0x40u) ? &CPU::th_add_pcsp : &CPU::th_sp_pushpop; break;
+            case 6: h = !(idx & 0x40u) ? &CPU::th_ldm : &CPU::th_bcond_swi; break;
+            default: h = &CPU::th_b_bl; break;
+        }
+        thumb_lut_[idx] = h;
+    }
+    tables_init_ = true;
+}
+
+void CPU::exec_arm(u32 op) {
+    arm_lut_[((op >> 16) & 0xFF0u) | ((op >> 4) & 0xFu)](*this, op);
 }
 
 void CPU::data_proc(u32 op) {
@@ -1440,161 +1797,10 @@ void CPU::block_transfer(u32 op) {
 }
 
 // ============================================================================
-//  THUMB
+//  THUMB (Tabela O(1) 1024 entradas via bits [15:6])
 // ============================================================================
 void CPU::exec_thumb(u16 op) {
-    switch (op >> 13) {
-        case 0: {
-            if (((op >> 11) & 3) == 3) {                       // ADD/SUB reg/imm3
-                u32 a = r[(op >> 3) & 7];
-                u32 b = (op & (1u << 10)) ? (u32)((op >> 6) & 7) : r[(op >> 6) & 7];
-                r[op & 7] = (op & (1u << 9)) ? alu_add(a, ~b, 1, true) : alu_add(a, b, 0, true);
-            } else {                                           // LSL/LSR/ASR imm
-                bool c = flag_c();
-                u32 res = shift((op >> 11) & 3, r[(op >> 3) & 7], (op >> 6) & 31, c, true);
-                r[op & 7] = res; set_nz(res); set_c(c);
-            }
-            return;
-        }
-        case 1: {                                              // MOV/CMP/ADD/SUB imm8
-            int rd = (op >> 8) & 7; u32 imm = op & 0xFF;
-            switch ((op >> 11) & 3) {
-                case 0: r[rd] = imm; set_nz(imm); break;
-                case 1: alu_add(r[rd], ~imm, 1, true); break;
-                case 2: r[rd] = alu_add(r[rd], imm, 0, true); break;
-                default: r[rd] = alu_add(r[rd], ~imm, 1, true); break;
-            }
-            return;
-        }
-        case 2: {
-            if ((op >> 10) == 0x10) {                          // ALU
-                int rd = op & 7; u32 a = r[rd], b = r[(op >> 3) & 7], res = 0;
-                bool c = flag_c(), wb = true;
-                switch ((op >> 6) & 15) {
-                    case 0x0: res = a & b; set_nz(res); break;
-                    case 0x1: res = a ^ b; set_nz(res); break;
-                    case 0x2: res = shift(0, a, b & 0xFF, c, false); set_nz(res); set_c(c); cycles_++; break;
-                    case 0x3: res = shift(1, a, b & 0xFF, c, false); set_nz(res); set_c(c); cycles_++; break;
-                    case 0x4: res = shift(2, a, b & 0xFF, c, false); set_nz(res); set_c(c); cycles_++; break;
-                    case 0x5: res = alu_add(a, b, flag_c(), true); break;
-                    case 0x6: res = alu_add(a, ~b, flag_c(), true); break;
-                    case 0x7: res = shift(3, a, b & 0xFF, c, false); set_nz(res); set_c(c); cycles_++; break;
-                    case 0x8: set_nz(a & b); wb = false; break;
-                    case 0x9: res = alu_add(0, ~b, 1, true); break;
-                    case 0xA: alu_add(a, ~b, 1, true); wb = false; break;
-                    case 0xB: alu_add(a, b, 0, true); wb = false; break;
-                    case 0xC: res = a | b; set_nz(res); break;
-                    case 0xD: res = a * b; set_nz(res); cycles_ += 2; break;
-                    case 0xE: res = a & ~b; set_nz(res); break;
-                    default:  res = ~b; set_nz(res); break;
-                }
-                if (wb) r[rd] = res;
-            } else if ((op >> 10) == 0x11) {                   // Hi regs / BX
-                int rs = (op >> 3) & 15, rd = (op & 7) | ((op >> 4) & 8);
-                switch ((op >> 8) & 3) {
-                    case 0: { u32 v = get(rd) + get(rs); if (rd == 15) { set_pc(v); cycles_ += 2; } else r[rd] = v; break; }
-                    case 1: alu_add(get(rd), ~get(rs), 1, true); break;
-                    case 2: { u32 v = get(rs); if (rd == 15) { set_pc(v); cycles_ += 2; } else r[rd] = v; break; }
-                    default: bx(get(rs)); break;
-                }
-            } else if ((op >> 11) == 9) {                      // LDR pc-relative
-                r[(op >> 8) & 7] = bus.read32((get(15) & ~2u) + (u32)(op & 0xFF) * 4);
-                cycles_ += 2;
-            } else {
-                u32 ro = r[(op >> 6) & 7], rb = r[(op >> 3) & 7], addr = rb + ro;
-                int rd = op & 7;
-                if (!(op & 0x200)) {                           // LDR/STR reg offset
-                    bool l = op & 0x800, b = op & 0x400;
-                    if (l) r[rd] = b ? bus.read8(addr) : ror32(bus.read32(addr & ~3u), (addr & 3) * 8);
-                    else if (b) bus.write8(addr, (u8)r[rd]);
-                    else bus.write32(addr, r[rd]);
-                } else {
-                    switch ((op >> 10) & 3) {
-                        case 0: bus.write16(addr, (u16)r[rd]); break;
-                        case 1: r[rd] = (u32)(s32)(s8)bus.read8(addr); break;
-                        case 2: r[rd] = ror32(bus.read16(addr & ~1u), (addr & 1) * 8); break;
-                        default: r[rd] = (addr & 1) ? (u32)(s32)(s8)bus.read8(addr)
-                                                    : (u32)(s32)(s16)bus.read16(addr); break;
-                    }
-                }
-                cycles_ += 1;
-            }
-            return;
-        }
-        case 3: {                                              // LDR/STR imm
-            u32 off = (op >> 6) & 31, rb = r[(op >> 3) & 7];
-            int rd = op & 7; bool b = op & 0x1000, l = op & 0x800;
-            if (b) { u32 a = rb + off; if (l) r[rd] = bus.read8(a); else bus.write8(a, (u8)r[rd]); }
-            else { u32 a = rb + off * 4;
-                   if (l) r[rd] = ror32(bus.read32(a & ~3u), (a & 3) * 8); else bus.write32(a, r[rd]); }
-            cycles_ += 1;
-            return;
-        }
-        case 4: {
-            if (!(op & 0x1000)) {                              // LDRH/STRH imm
-                u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 2; int rd = op & 7;
-                if (op & 0x800) r[rd] = ror32(bus.read16(a & ~1u), (a & 1) * 8);
-                else bus.write16(a, (u16)r[rd]);
-            } else {                                           // LDR/STR sp-relative
-                int rd = (op >> 8) & 7; u32 a = r[13] + (u32)(op & 0xFF) * 4;
-                if (op & 0x800) r[rd] = ror32(bus.read32(a & ~3u), (a & 3) * 8);
-                else bus.write32(a, r[rd]);
-            }
-            cycles_ += 1;
-            return;
-        }
-        case 5: {
-            if (!(op & 0x1000)) {                              // ADD rd, pc/sp, #imm
-                int rd = (op >> 8) & 7; u32 imm = (u32)(op & 0xFF) * 4;
-                r[rd] = (op & 0x800) ? r[13] + imm : (get(15) & ~2u) + imm;
-            } else if ((op & 0x0F00) == 0) {                   // ADD sp, #imm
-                u32 off = (u32)(op & 0x7F) * 4;
-                r[13] += (op & 0x80) ? (u32)-(s32)off : off;
-            } else if ((op & 0x0600) == 0x0400) {              // PUSH / POP
-                bool l = op & 0x800, extra = op & 0x100; u32 list = op & 0xFF;
-                if (!l) {
-                    u32 addr = r[13] - 4 * (popcnt(list) + extra); r[13] = addr;
-                    for (int i = 0; i < 8; ++i) if (list & (1u << i)) { bus.write32(addr, r[i]); addr += 4; ++cycles_; }
-                    if (extra) bus.write32(addr, r[14]);
-                } else {
-                    u32 addr = r[13];
-                    for (int i = 0; i < 8; ++i) if (list & (1u << i)) { r[i] = bus.read32(addr); addr += 4; ++cycles_; }
-                    if (extra) { r[15] = bus.read32(addr) & ~1u; addr += 4; cycles_ += 2; }
-                    r[13] = addr;
-                }
-            } else undefined();
-            return;
-        }
-        case 6: {
-            if (!(op & 0x1000)) {                              // LDMIA / STMIA
-                int rb = (op >> 8) & 7; u32 list = op & 0xFF; bool l = op & 0x800;
-                u32 addr = r[rb];
-                if (!list) {                                   // lista vazia: só r15, base += 0x40
-                    if (l) r[15] = bus.read32(addr) & ~1u; else bus.write32(addr, r[15] + 4);
-                    r[rb] += 0x40; return;
-                }
-                for (int i = 0; i < 8; ++i) if (list & (1u << i)) {
-                    if (l) r[i] = bus.read32(addr & ~3u); else bus.write32(addr & ~3u, r[i]);
-                    addr += 4; ++cycles_;
-                }
-                if (!(l && (list & (1u << rb)))) r[rb] = addr;
-            } else {
-                u32 cond = (op >> 8) & 15;
-                if (cond == 15) { do_swi(op & 0xFF); return; }
-                if (cond == 14) { undefined(); return; }
-                if (check_cond(cond)) { r[15] = get(15) + (u32)((s32)(s8)(op & 0xFF) * 2); cycles_ += 2; }
-            }
-            return;
-        }
-        default: {                                             // 111xx
-            switch ((op >> 11) & 3) {
-                case 0: r[15] = get(15) + (u32)(((s32)((u32)(op & 0x7FF) << 21)) >> 20); cycles_ += 2; return;
-                case 2: r[14] = get(15) + (u32)(((s32)((u32)(op & 0x7FF) << 21)) >> 9); return;
-                case 3: { u32 next = r[15]; r[15] = (r[14] + ((u32)(op & 0x7FF) << 1)) & ~1u; r[14] = next | 1; cycles_ += 2; return; }
-                default: undefined(); return;
-            }
-        }
-    }
+    thumb_lut_[op >> 6](*this, op);
 }
 
 // ============================================================================
@@ -1805,12 +2011,16 @@ static inline void plot_pixel(int x, u32 col, u8 rank, u8 lbit, u8 semi,
 
 void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_col, u8* under_prio, u8* under_layer, u8 bg_prio, const u8* win_mask) {
     const u16 cnt = bus.io[(0x08 >> 1) + bg];
+    const u16 mos = (cnt & 0x40) ? bus.io[0x4C >> 1] : 0;
+    const int mos_h = (mos & 0xF) + 1;
+    const int mos_v = ((mos >> 4) & 0xF) + 1;
+    const int eff_y = (mos_v > 1) ? (y - (y % mos_v)) : y;
     const u32 charbase = ((cnt >> 2) & 3) * 0x4000, scrbase = ((cnt >> 8) & 31) * 0x800;
     const bool bpp8 = (cnt & 0x80) != 0;
     const int size = cnt >> 14;
     const u32 hofs = bus.io[(0x10 >> 1) + bg * 2] & 0x1FF, vofs = bus.io[(0x12 >> 1) + bg * 2] & 0x1FF;
     const u32 w = (size & 1) ? 512 : 256, h = (size & 2) ? 512 : 256;
-    const u32 sy = (y + vofs) & (h - 1);
+    const u32 sy = ((u32)eff_y + vofs) & (h - 1);
     const u32 ty = sy >> 3, py0 = sy & 7;
     const u32 yblk = (size >= 2) ? ((ty >> 5) << (size == 3 ? 1 : 0)) : 0;
     const u32 rowBase = scrbase + yblk * 0x800 + (ty & 31) * 64;
@@ -1819,6 +2029,38 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_
     const u8* vram = bus.vram.data();
     const u8* pal = bus.pal.data();
     const u32 wideMask = (size & 1) ? 1 : 0;
+
+    if (mos_h > 1) {
+        u32 last_col = 0; bool last_valid = false;
+        for (int mx = 0; mx < kScreenW; ++mx) {
+            if ((mx % mos_h) == 0) {
+                last_valid = false;
+                const u32 sx = ((u32)mx + hofs) & (w - 1);
+                const u32 tx = sx >> 3, fx = sx & 7;
+                const u32 eoff = rowBase + (wideMask ? (tx >> 5) * 0x800 : 0) + (tx & 31) * 2;
+                if (eoff + 1 < 0x18000) {
+                    const u16 e = rd<u16>(&vram[eoff]);
+                    const u32 tile = e & 0x3FF;
+                    const u32 px = (e & 0x400) ? (7 - fx) : fx;
+                    const u32 py = (e & 0x800) ? (7 - py0) : py0;
+                    if (bpp8) {
+                        const u32 a = charbase + tile * 64 + py * 8 + px;
+                        if (a < 0x18000 && vram[a]) { last_col = rgb555_lut_[rd<u16>(&pal[vram[a] * 2]) & 0x7FFFu]; last_valid = true; }
+                    } else {
+                        const u32 a = charbase + tile * 32 + py * 4 + (px >> 1);
+                        if (a < 0x18000) {
+                            const u32 idx = (vram[a] >> ((px & 1) * 4)) & 15u;
+                            if (idx) { last_col = rgb555_lut_[rd<u16>(&pal[((u32)(e >> 12) * 16 + idx) * 2]) & 0x7FFFu]; last_valid = true; }
+                        }
+                    }
+                }
+            }
+            if (last_valid && (win_mask[mx] & lbit) && under_prio[mx] > rank) {
+                plot_pixel(mx, last_col, rank, lbit, 0, out, prio, layer, nullptr, under_col, under_prio, under_layer);
+            }
+        }
+        return;
+    }
 
     int x = 0;
     while (x < kScreenW) {
@@ -1835,6 +2077,7 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_
         if (bpp8) {
             const u32 rowAddr = charbase + tile * 64 + py * 8;
             if (rowAddr + 8 <= 0x18000) {
+                if (rd<u64>(&vram[rowAddr]) == 0) { x += span; continue; }
                 for (int k = 0; k < span; ++k, ++x) {
                     if (!(win_mask[x] & lbit) || under_prio[x] <= rank) continue;
                     const u32 px = hflip ? (7 - (fx0 + k)) : (fx0 + k);
@@ -1872,6 +2115,7 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_
 void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_col, u8* under_prio, u8* under_layer, u8 bg_prio, const u8* win_mask) {
     (void)y;
     const u16 cnt = bus.io[(0x08 >> 1) + bg];
+    const int mos_h = (cnt & 0x40) ? ((bus.io[0x4C >> 1] & 0xF) + 1) : 1;
     const u32 charbase = ((cnt >> 2) & 3) * 0x4000, scrbase = ((cnt >> 8) & 31) * 0x800;
     const int dim = 128 << (cnt >> 14);
     const int tpr = dim >> 3;
@@ -1883,18 +2127,20 @@ void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* unde
     s16 pc = (s16)bus.io[base + 2], pd = (s16)bus.io[base + 3];
     s32 rx = (bg == 2) ? bus.bg2_ref_x : bus.bg3_ref_x;
     s32 ry = (bg == 2) ? bus.bg2_ref_y : bus.bg3_ref_y;
+    u32 last_col = 0; bool last_valid = false;
     for (int x = 0; x < kScreenW; ++x) {
-        if ((win_mask[x] & lbit) && under_prio[x] > rank) {
+        if (mos_h == 1 || (x % mos_h) == 0) {
+            last_valid = false;
             int px = rx >> 8, py = ry >> 8;
             if (wrap) { px &= (dim - 1); py &= (dim - 1); }
             if (px >= 0 && py >= 0 && px < dim && py < dim) {
                 u8 tile = bus.vram[(scrbase + (py >> 3) * tpr + (px >> 3)) & 0xFFFFu];
                 u8 cidx = bus.vram[(charbase + tile * 64 + (py & 7) * 8 + (px & 7)) & 0xFFFFu];
-                if (cidx) {
-                    plot_pixel(x, rgb555_lut_[rd<u16>(&bus.pal[cidx * 2]) & 0x7FFFu], rank, lbit, 0,
-                               out, prio, layer, nullptr, under_col, under_prio, under_layer);
-                }
+                if (cidx) { last_col = rgb555_lut_[rd<u16>(&bus.pal[cidx * 2]) & 0x7FFFu]; last_valid = true; }
             }
+        }
+        if (last_valid && (win_mask[x] & lbit) && under_prio[x] > rank) {
+            plot_pixel(x, last_col, rank, lbit, 0, out, prio, layer, nullptr, under_col, under_prio, under_layer);
         }
         rx += pa; ry += pc;
     }
@@ -1904,6 +2150,9 @@ void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* unde
 
 void GBA::draw_sprites(int y, u32* out, u8* prio, u8* obj_semi, u8* obj_win, u8* obj_has, const u8* win_mask, bool check_win) {
     const u16 dc = bus.io[kDISPCNT >> 1];
+    const u16 mos_reg = bus.io[0x4C >> 1];
+    const int obj_mos_h = ((mos_reg >> 8) & 0xF) + 1;
+    const int obj_mos_v = ((mos_reg >> 12) & 0xF) + 1;
     const bool map1d = (dc & 0x40) != 0;
     const u32 min_addr = ((dc & 7) >= 3) ? 0x14000u : 0x10000u;
     const bool win_pass = (out == nullptr);
@@ -1936,7 +2185,9 @@ void GBA::draw_sprites(int y, u32* out, u8* prio, u8* obj_semi, u8* obj_win, u8*
             pa = (s16)rd<u16>(&bus.oam[p * 32 + 6]); pb = (s16)rd<u16>(&bus.oam[p * 32 + 14]);
             pc = (s16)rd<u16>(&bus.oam[p * 32 + 22]); pd = (s16)rd<u16>(&bus.oam[p * 32 + 30]);
         }
-        const int ly = y - sy;
+        const bool obj_mos = (a0 & 0x1000) != 0;
+        const int mos_y = (obj_mos && obj_mos_v > 1) ? std::max(sy, std::min(sy + bh - 1, y - (y % obj_mos_v))) : y;
+        const int ly = mos_y - sy;
         const bool hf = !aff && (a1 & 0x1000), vf = !aff && (a1 & 0x2000);
         const u8* palBank = bpp8 ? &bus.pal[0x200] : &bus.pal[0x200 + pbank * 32];
         const int ty_nonaff = vf ? (h - 1 - ly) : ly;
@@ -1947,13 +2198,14 @@ void GBA::draw_sprites(int y, u32* out, u8* prio, u8* obj_semi, u8* obj_win, u8*
         for (int lx = lx0; lx < lx1; ++lx) {
             const int x = sx + lx;
             if (!win_pass && check_win && !(win_mask[x] & 0x10)) continue;
+            const int eff_lx = (obj_mos && obj_mos_h > 1) ? std::max(lx0, std::min(lx1 - 1, (x - (x % obj_mos_h)) - sx)) : lx;
             int tx, ty;
             if (aff) {
-                tx = ((pa * (lx - (bw >> 1)) + pb * (ly - (bh >> 1))) >> 8) + (w >> 1);
-                ty = ((pc * (lx - (bw >> 1)) + pd * (ly - (bh >> 1))) >> 8) + (h >> 1);
+                tx = ((pa * (eff_lx - (bw >> 1)) + pb * (ly - (bh >> 1))) >> 8) + (w >> 1);
+                ty = ((pc * (eff_lx - (bw >> 1)) + pd * (ly - (bh >> 1))) >> 8) + (h >> 1);
                 if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
             } else {
-                tx = hf ? (w - 1 - lx) : lx;
+                tx = hf ? (w - 1 - eff_lx) : eff_lx;
                 ty = ty_nonaff;
             }
             const u32 toff = aff
@@ -2119,6 +2371,141 @@ void GBA::render_scanline(int y) {
             }
         }
     }
+}
+
+namespace {
+template <class T> void st_put(std::vector<u8>& out, const T& v) {
+    const u8* p = reinterpret_cast<const u8*>(&v);
+    out.insert(out.end(), p, p + sizeof(T));
+}
+template <class T> bool st_get(const u8* data, size_t len, size_t& pos, T& v) {
+    if (pos + sizeof(T) > len) return false;
+    std::memcpy(&v, data + pos, sizeof(T));
+    pos += sizeof(T);
+    return true;
+}
+void st_put_bytes(std::vector<u8>& out, const u8* p, size_t n) {
+    u32 sz = (u32)n;
+    st_put(out, sz);
+    if (n) out.insert(out.end(), p, p + n);
+}
+bool st_get_vec(const u8* data, size_t len, size_t& pos, std::vector<u8>& dst) {
+    u32 sz = 0;
+    if (!st_get(data, len, pos, sz) || pos + sz > len) return false;
+    dst.assign(data + pos, data + pos + sz);
+    pos += sz;
+    return true;
+}
+} // namespace
+
+bool Bus::serialize(std::vector<u8>& out) const {
+    st_put(out, ewram); st_put(out, iwram); st_put(out, pal); st_put(out, vram); st_put(out, oam);
+    st_put(out, sram); st_put(out, io);
+    st_put_bytes(out, flash.data(), flash.size());
+    st_put_bytes(out, eeprom_.data(), eeprom_.size());
+    st_put(out, save_kind); st_put(out, flash_state); st_put(out, flash_bank); st_put(out, flash_id);
+    st_put(out, bg2_ref_x); st_put(out, bg2_ref_y); st_put(out, bg3_ref_x); st_put(out, bg3_ref_y);
+    st_put(out, fifo_a); st_put(out, fifo_b);
+    st_put(out, fifo_a_rd); st_put(out, fifo_a_wr); st_put(out, fifo_a_cnt);
+    st_put(out, fifo_b_rd); st_put(out, fifo_b_wr); st_put(out, fifo_b_cnt);
+    st_put(out, ds_a); st_put(out, ds_b); st_put(out, wave_ram); st_put(out, psg);
+    st_put(out, frame_seq_acc); st_put(out, frame_seq_step); st_put(out, active_timers_mask);
+    st_put(out, timers_); st_put(out, dma_);
+    st_put(out, eeprom_state_); st_put(out, eeprom_addr_); st_put(out, eeprom_bits_); st_put(out, eeprom_shift_);
+    st_put(out, eeprom_is_14bit_); st_put(out, has_eeprom_);
+    st_put(out, halted); st_put(out, has_rtc); st_put(out, last_bios_op); st_put(out, cpu_pc);
+    st_put(out, gpio_data_); st_put(out, gpio_dir_); st_put(out, gpio_ctrl_);
+    st_put(out, rtc_ctrl_); st_put(out, rtc_state_); st_put(out, rtc_cmd_); st_put(out, rtc_bit_);
+    st_put(out, rtc_byte_idx_); st_put(out, rtc_prev_clk_); st_put(out, rtc_prev_cs_); st_put(out, rtc_bytes_);
+    return true;
+}
+
+bool Bus::deserialize(const u8* data, size_t len, size_t& pos) {
+    if (!st_get(data, len, pos, ewram) || !st_get(data, len, pos, iwram) ||
+        !st_get(data, len, pos, pal) || !st_get(data, len, pos, vram) || !st_get(data, len, pos, oam) ||
+        !st_get(data, len, pos, sram) || !st_get(data, len, pos, io) ||
+        !st_get_vec(data, len, pos, flash) || !st_get_vec(data, len, pos, eeprom_)) return false;
+    if (!st_get(data, len, pos, save_kind) || !st_get(data, len, pos, flash_state) ||
+        !st_get(data, len, pos, flash_bank) || !st_get(data, len, pos, flash_id) ||
+        !st_get(data, len, pos, bg2_ref_x) || !st_get(data, len, pos, bg2_ref_y) ||
+        !st_get(data, len, pos, bg3_ref_x) || !st_get(data, len, pos, bg3_ref_y) ||
+        !st_get(data, len, pos, fifo_a) || !st_get(data, len, pos, fifo_b) ||
+        !st_get(data, len, pos, fifo_a_rd) || !st_get(data, len, pos, fifo_a_wr) || !st_get(data, len, pos, fifo_a_cnt) ||
+        !st_get(data, len, pos, fifo_b_rd) || !st_get(data, len, pos, fifo_b_wr) || !st_get(data, len, pos, fifo_b_cnt) ||
+        !st_get(data, len, pos, ds_a) || !st_get(data, len, pos, ds_b) ||
+        !st_get(data, len, pos, wave_ram) || !st_get(data, len, pos, psg) ||
+        !st_get(data, len, pos, frame_seq_acc) || !st_get(data, len, pos, frame_seq_step) ||
+        !st_get(data, len, pos, active_timers_mask) || !st_get(data, len, pos, timers_) || !st_get(data, len, pos, dma_) ||
+        !st_get(data, len, pos, eeprom_state_) || !st_get(data, len, pos, eeprom_addr_) ||
+        !st_get(data, len, pos, eeprom_bits_) || !st_get(data, len, pos, eeprom_shift_) ||
+        !st_get(data, len, pos, eeprom_is_14bit_) || !st_get(data, len, pos, has_eeprom_) ||
+        !st_get(data, len, pos, halted) || !st_get(data, len, pos, has_rtc) ||
+        !st_get(data, len, pos, last_bios_op) || !st_get(data, len, pos, cpu_pc) ||
+        !st_get(data, len, pos, gpio_data_) || !st_get(data, len, pos, gpio_dir_) || !st_get(data, len, pos, gpio_ctrl_) ||
+        !st_get(data, len, pos, rtc_ctrl_) || !st_get(data, len, pos, rtc_state_) ||
+        !st_get(data, len, pos, rtc_cmd_) || !st_get(data, len, pos, rtc_bit_) ||
+        !st_get(data, len, pos, rtc_byte_idx_) || !st_get(data, len, pos, rtc_prev_clk_) ||
+        !st_get(data, len, pos, rtc_prev_cs_) || !st_get(data, len, pos, rtc_bytes_)) return false;
+    save_dirty = true;
+    return true;
+}
+
+bool CPU::serialize(std::vector<u8>& out) const {
+    st_put(out, r); st_put(out, cpsr);
+    st_put(out, bank_sp_); st_put(out, bank_lr_); st_put(out, spsr_);
+    st_put(out, fiq_hi_); st_put(out, usr_hi_);
+    st_put(out, wait_mask_); st_put(out, cycles_);
+    return true;
+}
+
+bool CPU::deserialize(const u8* data, size_t len, size_t& pos) {
+    return st_get(data, len, pos, r) && st_get(data, len, pos, cpsr) &&
+           st_get(data, len, pos, bank_sp_) && st_get(data, len, pos, bank_lr_) && st_get(data, len, pos, spsr_) &&
+           st_get(data, len, pos, fiq_hi_) && st_get(data, len, pos, usr_hi_) &&
+           st_get(data, len, pos, wait_mask_) && st_get(data, len, pos, cycles_);
+}
+
+std::vector<u8> GBA::save_state() const {
+    std::vector<u8> out;
+    out.reserve(0x60000);
+    const u32 magic = 0x41424741u; // "AGBA"
+    const u32 ver = 1u;
+    st_put(out, magic); st_put(out, ver);
+    bus.serialize(out);
+    cpu.serialize(out);
+    st_put(out, apu_cyc_acc_);
+    st_put(out, apu_prev_l_); st_put(out, apu_prev_r_);
+    st_put(out, apu_curr_l_); st_put(out, apu_curr_r_);
+    st_put(out, apu_lp_l_); st_put(out, apu_lp_r_);
+    st_put(out, apu_bq_z1_l_); st_put(out, apu_bq_z2_l_);
+    st_put(out, apu_bq_z1_r_); st_put(out, apu_bq_z2_r_);
+    st_put(out, resamp_pos_); st_put(out, pull_pos_);
+    st_put(out, dc_in_l_); st_put(out, dc_in_r_); st_put(out, dc_out_l_); st_put(out, dc_out_r_);
+    st_put(out, line_cycles_); st_put(out, vcount_); st_put(out, frame_cycles_); st_put(out, in_hblank_);
+    return out;
+}
+
+bool GBA::load_state(const u8* data, size_t len) {
+    if (!data || len < 8) return false;
+    size_t pos = 0;
+    u32 magic = 0, ver = 0;
+    if (!st_get(data, len, pos, magic) || !st_get(data, len, pos, ver) || magic != 0x41424741u || ver != 1u)
+        return false;
+    if (!bus.deserialize(data, len, pos) || !cpu.deserialize(data, len, pos)) return false;
+    if (!st_get(data, len, pos, apu_cyc_acc_) ||
+        !st_get(data, len, pos, apu_prev_l_) || !st_get(data, len, pos, apu_prev_r_) ||
+        !st_get(data, len, pos, apu_curr_l_) || !st_get(data, len, pos, apu_curr_r_) ||
+        !st_get(data, len, pos, apu_lp_l_) || !st_get(data, len, pos, apu_lp_r_) ||
+        !st_get(data, len, pos, apu_bq_z1_l_) || !st_get(data, len, pos, apu_bq_z2_l_) ||
+        !st_get(data, len, pos, apu_bq_z1_r_) || !st_get(data, len, pos, apu_bq_z2_r_) ||
+        !st_get(data, len, pos, resamp_pos_) || !st_get(data, len, pos, pull_pos_) ||
+        !st_get(data, len, pos, dc_in_l_) || !st_get(data, len, pos, dc_in_r_) ||
+        !st_get(data, len, pos, dc_out_l_) || !st_get(data, len, pos, dc_out_r_) ||
+        !st_get(data, len, pos, line_cycles_) || !st_get(data, len, pos, vcount_) ||
+        !st_get(data, len, pos, frame_cycles_) || !st_get(data, len, pos, in_hblank_))
+        return false;
+    apu_wr_ = apu_rd_ = 0;
+    return true;
 }
 
 }  // namespace gba

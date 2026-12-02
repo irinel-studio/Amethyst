@@ -6,6 +6,7 @@ object NativeCore {
     }
 
     external fun loadRom(rom: ByteArray, forceModel: Int)
+    external fun loadGbaBios(bios: ByteArray?): Boolean
     external fun reset()
     external fun startLink(rom2: ByteArray, forceModel: Int)
     external fun stopLink()

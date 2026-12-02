@@ -108,8 +108,16 @@ public:
     u16  keyinput = 0x3FF;                         // ativo em 0
     bool halted = false;
     bool bios_loaded = false;
+    bool save_dirty = false;
+    bool has_rtc = false;
     u32  last_bios_op = 0xE129F000u;
     u32  cpu_pc = 0x08000000u;
+
+    const u8* save_data() const;
+    size_t    save_size() const;
+    void      load_save_data(const u8* data, size_t len);
+    bool      serialize(std::vector<u8>& out) const;
+    bool      deserialize(const u8* data, size_t len, size_t& pos);
 
 private:
     u8  read_slow8(u32 a);
@@ -139,12 +147,19 @@ private:
     u64 eeprom_shift_ = 0;
     bool eeprom_is_14bit_ = false;
     bool has_eeprom_ = false;
+    u8 gpio_data_ = 0, gpio_dir_ = 0, gpio_ctrl_ = 0;
+    u8 rtc_ctrl_ = 0x40, rtc_state_ = 0, rtc_cmd_ = 0, rtc_bit_ = 0, rtc_byte_idx_ = 0, rtc_prev_clk_ = 0, rtc_prev_cs_ = 0;
+    u8 rtc_bytes_[7]{};
+    void rtc_latch_time();
+    void rtc_write_gpio(u32 a, u16 v);
+    u16  rtc_read_gpio(u32 a) const;
 };
 
 inline u8 Bus::read8(u32 a) {
     const u32 region = a >> 24;
     if (region >= 0x8 && region <= 0xD) {
         const u32 o = a & 0x1FFFFFFu;
+        if (has_rtc && (gpio_ctrl_ & 1) && o >= 0xC4u && o <= 0xC9u) return read_slow8(a);
         if (o < rom.size()) return rom[o];
         return read_slow8(a);
     }
@@ -158,6 +173,7 @@ inline u16 Bus::read16(u32 a) {
     const u32 region = a >> 24;
     if (region >= 0x8 && region <= 0xD) {
         const u32 o = a & 0x1FFFFFFu;
+        if (has_rtc && (gpio_ctrl_ & 1) && o >= 0xC4u && o <= 0xC9u) return read_slow16(a);
         if (o + 2 <= rom.size()) { u16 v; std::memcpy(&v, &rom[o], 2); return v; }
         return read_slow16(a);
     }
@@ -171,6 +187,7 @@ inline u32 Bus::read32(u32 a) {
     const u32 region = a >> 24;
     if (region >= 0x8 && region <= 0xD) {
         const u32 o = a & 0x1FFFFFFu;
+        if (has_rtc && (gpio_ctrl_ & 1) && o >= 0xC4u && o <= 0xC9u) return read_slow32(a);
         if (o + 4 <= rom.size()) { u32 v; std::memcpy(&v, &rom[o], 4); return v; }
         return read_slow32(a);
     }
@@ -203,7 +220,7 @@ inline void Bus::write32(u32 a, u32 v) {
 // ----------------------------------------------------------------------------
 class CPU {
 public:
-    explicit CPU(Bus& b) : bus(b) {}
+    explicit CPU(Bus& b);
     void reset(bool skip_bios = true);
     int  step();                                   // executa 1 instrução, devolve ciclos
 
@@ -213,6 +230,9 @@ public:
 
 private:
     bool thumb() const { return cpsr & 0x20; }
+    bool serialize(std::vector<u8>& out) const;
+    bool deserialize(const u8* data, size_t len, size_t& pos);
+    friend class GBA;
     u32  get(int i) const { return i == 15 ? r[15] + (thumb() ? 2 : 4) : r[i]; }
     void set_pc(u32 v) { r[15] = v & (thumb() ? ~1u : ~3u); }
     bool check_cond(u32 c) const;
@@ -249,6 +269,41 @@ private:
     u32 fiq_hi_[5] = {}, usr_hi_[5] = {};
     u16 wait_mask_ = 0;                            // IntrWait / VBlankIntrWait (HLE)
     int cycles_ = 1;
+
+    using ArmHandler = void (*)(CPU&, u32);
+    using ThumbHandler = void (*)(CPU&, u16);
+    static ArmHandler arm_lut_[4096];
+    static ThumbHandler thumb_lut_[1024];
+    static bool tables_init_;
+    static void init_tables();
+
+    static void arm_bx(CPU& c, u32 op);
+    static void arm_mul(CPU& c, u32 op);
+    static void arm_mull(CPU& c, u32 op);
+    static void arm_swp(CPU& c, u32 op);
+    static void arm_half(CPU& c, u32 op);
+    static void arm_dp(CPU& c, u32 op);
+    static void arm_ldst(CPU& c, u32 op);
+    static void arm_ldm(CPU& c, u32 op);
+    static void arm_b(CPU& c, u32 op);
+    static void arm_swi(CPU& c, u32 op);
+    static void arm_und(CPU& c, u32 op);
+
+    static void th_shift(CPU& c, u16 op);
+    static void th_addsub(CPU& c, u16 op);
+    static void th_imm8(CPU& c, u16 op);
+    static void th_alu(CPU& c, u16 op);
+    static void th_hireg(CPU& c, u16 op);
+    static void th_ldrpc(CPU& c, u16 op);
+    static void th_ldst_reg(CPU& c, u16 op);
+    static void th_ldst_imm(CPU& c, u16 op);
+    static void th_ldsth_sp(CPU& c, u16 op);
+    static void th_add_pcsp(CPU& c, u16 op);
+    static void th_sp_pushpop(CPU& c, u16 op);
+    static void th_ldm(CPU& c, u16 op);
+    static void th_bcond_swi(CPU& c, u16 op);
+    static void th_b_bl(CPU& c, u16 op);
+    static void th_und(CPU& c, u16 op);
 };
 
 // ----------------------------------------------------------------------------
@@ -263,6 +318,8 @@ public:
     int  pull_audio(int16_t* stereo, int frames, int out_sample_rate = 48000);
     void set_keys(u16 pressed_mask) { bus.keyinput = (u16)(~pressed_mask & 0x3FF); }
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
+    std::vector<u8> save_state() const;
+    bool load_state(const u8* data, size_t len);
 
     Bus bus;
     CPU cpu;

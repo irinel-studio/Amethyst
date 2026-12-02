@@ -426,11 +426,14 @@ JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_getSramIfDirty(JNIEnv* env, jclass, jboolean force) {
     std::lock_guard<std::mutex> lk(gMutex);
     if (gIsGba) {
-        if (!force) return nullptr;
-        size_t sz = gGba.bus.sram.size();
+        if (!force && !gGba.bus.save_dirty) return nullptr;
+        size_t sz = gGba.bus.save_size();
+        const uint8_t* src = gGba.bus.save_data();
+        if (!sz || !src) return nullptr;
         jbyteArray arr = env->NewByteArray(static_cast<jsize>(sz));
         if (arr) {
-            env->SetByteArrayRegion(arr, 0, static_cast<jsize>(sz), reinterpret_cast<const jbyte*>(gGba.bus.sram.data()));
+            env->SetByteArrayRegion(arr, 0, static_cast<jsize>(sz), reinterpret_cast<const jbyte*>(src));
+            gGba.bus.save_dirty = false;
         }
         return arr;
     }
@@ -452,8 +455,7 @@ Java_com_irinelstudio_amethyst_NativeCore_setSram(JNIEnv* env, jclass, jbyteArra
     jbyte* ptr = env->GetByteArrayElements(sramArr, nullptr);
     if (ptr) {
         if (gIsGba) {
-            size_t n = std::min(static_cast<size_t>(len), gGba.bus.sram.size());
-            std::memcpy(gGba.bus.sram.data(), ptr, n);
+            gGba.bus.load_save_data(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
         } else {
             gCore.setSramData(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
         }
@@ -464,8 +466,8 @@ Java_com_irinelstudio_amethyst_NativeCore_setSram(JNIEnv* env, jclass, jbyteArra
 JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_saveState(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    if (gIsGba) return nullptr;
-    auto st = gCore.saveState();
+    auto st = gIsGba ? gGba.save_state() : gCore.saveState();
+    if (st.empty()) return nullptr;
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(st.size()));
     if (arr) {
         env->SetByteArrayRegion(arr, 0, static_cast<jsize>(st.size()), reinterpret_cast<const jbyte*>(st.data()));
@@ -476,15 +478,32 @@ Java_com_irinelstudio_amethyst_NativeCore_saveState(JNIEnv* env, jclass) {
 JNIEXPORT jboolean JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_loadState(JNIEnv* env, jclass, jbyteArray stateArr) {
     std::lock_guard<std::mutex> lk(gMutex);
-    if (gIsGba) return JNI_FALSE;
     jsize len = env->GetArrayLength(stateArr);
     jbyte* ptr = env->GetByteArrayElements(stateArr, nullptr);
     bool ok = false;
     if (ptr) {
-        ok = gCore.loadState(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+        ok = gIsGba
+            ? gGba.load_state(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len))
+            : gCore.loadState(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
         env->ReleaseByteArrayElements(stateArr, ptr, JNI_ABORT);
     }
     gAudio.clear();
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_loadGbaBios(JNIEnv* env, jclass, jbyteArray biosArr) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    if (!biosArr) { gGba.bus.bios_loaded = false; return JNI_TRUE; }
+    jsize len = env->GetArrayLength(biosArr);
+    if (len != 0x4000) return JNI_FALSE;
+    jbyte* ptr = env->GetByteArrayElements(biosArr, nullptr);
+    bool ok = false;
+    if (ptr) {
+        std::vector<gba::u8> v(reinterpret_cast<const gba::u8*>(ptr), reinterpret_cast<const gba::u8*>(ptr) + len);
+        ok = gGba.bus.load_bios(v);
+        env->ReleaseByteArrayElements(biosArr, ptr, JNI_ABORT);
+    }
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 

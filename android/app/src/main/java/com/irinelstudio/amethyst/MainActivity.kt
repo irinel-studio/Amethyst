@@ -814,6 +814,14 @@ class MainActivity : ComponentActivity() {
         val loadedSet = storage.loadSettings(g.sys)
         settings = loadedSet
         val forceModel = if (g.sys == "gba") 3 else loadedSet.sysm
+        if (g.sys == "gba") {
+            val biosFile = java.io.File(filesDir, "gba_bios.bin")
+            if (biosFile.exists() && biosFile.length() == 16384L) {
+                NativeCore.loadGbaBios(biosFile.readBytes())
+            } else {
+                NativeCore.loadGbaBios(null)
+            }
+        }
         NativeCore.loadRom(rom, forceModel)
         storage.loadSram(g.sramKey)?.let { NativeCore.setSram(it) }
         storage.loadRtc(g.sramKey)?.let { NativeCore.setRtcData(it) }
