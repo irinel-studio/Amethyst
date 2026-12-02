@@ -719,9 +719,9 @@ private fun Dpad3D(
 
             // Center dish
             drawCircle(
-                Brush.radialGradient(listOf(Color(0xFF1E182B), Color(0xFF342B47)), Offset(w * 0.46f, h * 0.44f), arm * 0.37f),
+                Brush.radialGradient(listOf(Color(0xFF1E182B), Color(0xFF342B47)), Offset(pad + w * 0.46f, pad + h * 0.44f), arm * 0.37f),
                 radius = arm * 0.37f,
-                center = Offset(w * 0.5f, h * 0.5f)
+                center = Offset(pad + w * 0.5f, pad + h * 0.5f)
             )
 
             // Directional triangles (U, D, L, R)
@@ -737,10 +737,10 @@ private fun Dpad3D(
                 p.close()
                 drawPath(p, if (active) Color(0xFFA98CF2) else Color(0xFF5F5282))
             }
-            tri(w * 0.5f, arm * 0.5f, (mask and 4) != 0, 0)
-            tri(w * 0.5f, arm * 2.5f, (mask and 8) != 0, 1)
-            tri(arm * 0.5f, h * 0.5f, (mask and 2) != 0, 2)
-            tri(arm * 2.5f, h * 0.5f, (mask and 1) != 0, 3)
+            tri(pad + w * 0.5f, pad + arm * 0.5f, (mask and 4) != 0, 0)
+            tri(pad + w * 0.5f, pad + arm * 2.5f, (mask and 8) != 0, 1)
+            tri(pad + arm * 0.5f, pad + h * 0.5f, (mask and 2) != 0, 2)
+            tri(pad + arm * 2.5f, pad + h * 0.5f, (mask and 1) != 0, 3)
         }
         }
     }
