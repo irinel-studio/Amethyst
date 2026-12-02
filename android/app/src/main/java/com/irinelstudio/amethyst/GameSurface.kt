@@ -81,7 +81,7 @@ class AmethystRenderer(
                 if (s.rewindOn && !ff && (frameCount / 45) != (prev / 45)) {
                     NativeCore.saveState()?.let { rewindBuffer.push(it) }
                 }
-                if (s.asv == 1 && (frameCount / 900) != (prev / 900)) {
+                if (s.asv == 1 && (frameCount / 120) != (prev / 120)) {
                     onAutoSaveSram()
                 }
                 if ((frameCount and 1) == 0) onPipTick()
