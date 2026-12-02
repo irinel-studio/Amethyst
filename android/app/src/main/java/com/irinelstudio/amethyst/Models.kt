@@ -189,12 +189,17 @@ object RomHeader {
         "AXV" to "Pokemon - Ruby Version",
         "AXP" to "Pokemon - Sapphire Version",
         "BKA" to "Pokemon Mystery Dungeon - Red Rescue Team",
+        "B24" to "Pokemon - FireRed Version",
+        "B96" to "Pokemon - LeafGreen Version",
         "AMK" to "Mario Kart - Super Circuit",
         "BZM" to "Legend of Zelda, The - The Minish Cap",
         "AZL" to "Legend of Zelda, The - A Link to the Past & Four Swords",
+        "FMZ" to "Legend of Zelda, The - The Minish Cap",
         "AMZ" to "Metroid - Zero Mission",
         "AMT" to "Metroid Fusion",
         "A2D" to "Super Mario Advance 2 - Super Mario World",
+        "AA2" to "Super Mario Advance",
+        "AMA" to "Super Mario Advance",
         "A3A" to "Super Mario Advance 3 - Yoshi's Island",
         "AX4" to "Super Mario Advance 4 - Super Mario Bros. 3",
         "A88" to "Mario & Luigi - Superstar Saga",
@@ -202,17 +207,87 @@ object RomHeader {
         "A7K" to "Kirby - Nightmare in Dream Land",
         "AE7" to "Fire Emblem",
         "BE8" to "Fire Emblem - The Sacred Stones",
+        "AFJ" to "Fire Emblem - Fuuin no Tsurugi",
         "AGS" to "Golden Sun",
         "AGF" to "Golden Sun - The Lost Age",
         "AWR" to "Advance Wars",
         "AW2" to "Advance Wars 2 - Black Hole Rising",
+        "A2C" to "Castlevania - Aria of Sorrow",
         "AAM" to "Castlevania - Aria of Sorrow",
         "ACV" to "Castlevania - Circle of the Moon",
         "ACH" to "Castlevania - Harmony of Dissonance",
         "ASN" to "Sonic Advance",
         "A2N" to "Sonic Advance 2",
-        "B3N" to "Sonic Advance 3"
+        "B3N" to "Sonic Advance 3",
+        "A3S" to "Sonic Battle",
+        "A2T" to "Final Fantasy Tactics Advance",
+        "AFX" to "Final Fantasy Tactics Advance",
+        "B4F" to "Final Fantasy IV Advance",
+        "BZ5" to "Final Fantasy V Advance",
+        "BZ6" to "Final Fantasy VI Advance",
+        "BFF" to "Final Fantasy I & II - Dawn of Souls",
+        "BDZ" to "Dragon Ball Z - Buu's Fury",
+        "ALG" to "Dragon Ball Z - The Legacy of Goku",
+        "AL2" to "Dragon Ball Z - The Legacy of Goku II",
+        "BDR" to "Dragon Ball - Advanced Adventure",
+        "BDB" to "Dragon Ball Z - Supersonic Warriors",
+        "ARE" to "Mega Man Battle Network",
+        "AE2" to "Mega Man Battle Network 2",
+        "A6B" to "Mega Man Battle Network 3 - Blue Version",
+        "A3X" to "Mega Man Battle Network 3 - White Version",
+        "B4B" to "Mega Man Battle Network 4 - Blue Moon",
+        "B4W" to "Mega Man Battle Network 4 - Red Sun",
+        "BRB" to "Mega Man Battle Network 5 - Team ProtoMan",
+        "BRK" to "Mega Man Battle Network 5 - Team Colonel",
+        "BR5" to "Mega Man Battle Network 6 - Cybeast Falzar",
+        "BR6" to "Mega Man Battle Network 6 - Cybeast Gregar",
+        "ARZ" to "Mega Man Zero",
+        "A62" to "Mega Man Zero 2",
+        "BZ3" to "Mega Man Zero 3",
+        "B4Z" to "Mega Man Zero 4",
+        "A3U" to "Mother 3",
+        "A87" to "Wario Land 4",
+        "AWW" to "WarioWare, Inc. - Mega Microgame$!",
+        "RZW" to "WarioWare - Twisted!",
+        "A5D" to "Donkey Kong Country",
+        "BD2" to "Donkey Kong Country 2",
+        "B3D" to "Donkey Kong Country 3",
+        "B6D" to "DK - King of Swing",
+        "AYN" to "Harvest Moon - Friends of Mineral Town",
+        "BFG" to "Harvest Moon - More Friends of Mineral Town",
+        "BMG" to "Mario Golf - Advance Tour",
+        "BTM" to "Mario Tennis - Power Tour",
+        "BMV" to "Mario vs. Donkey Kong",
+        "BMK" to "Mario Party Advance",
+        "AY9" to "Yu-Gi-Oh! - The Eternal Duelist Soul",
+        "BYG" to "Yu-Gi-Oh! GX - Duel Academy",
+        "AYW" to "Yu-Gi-Oh! - Worldwide Edition - Stairway to the Destined Duel",
+        "A86" to "Sword of Mana",
+        "B8C" to "Kingdom Hearts - Chain of Memories",
+        "ATO" to "Tactics Ogre - The Knight of Lodis",
+        "U3I" to "Boktai - The Sun Is in Your Hand",
+        "U32" to "Boktai 2 - Solar Boy Django",
+        "B9M" to "Mother 1+2",
+        "AST" to "Starfy",
+        "BFV" to "F-Zero - GP Legend",
+        "AFZ" to "F-Zero - Maximum Velocity",
+        "BCR" to "Crash Bandicoot - The Huge Adventure",
+        "BC2" to "Crash Bandicoot 2 - N-Tranced",
+        "AYS" to "Yoshi Topsy-Turvy",
+        "KHP" to "Yoshi Topsy-Turvy"
     )
+
+    fun gbaOfficialByCode(d: ByteArray): String? {
+        if (d.size < 0xB0) return null
+        val code4 = buildString {
+            for (i in 0xAC until 0xB0) {
+                val c = d[i].toInt() and 0xFF
+                if (c in 0x20..0x7E) append(c.toChar())
+            }
+        }.uppercase()
+        if (code4.length < 3) return null
+        return GBA_CODE_MAP[code4.substring(0, 3)]
+    }
 
     fun origTitle(d: ByteArray, fileName: String): String {
         val baseFile = fileName.replace(Regex("\\.[^.]+$"), "")
@@ -223,17 +298,11 @@ object RomHeader {
             .replace(Regex("\\s+"), " ")
             .trim()
         val lowerFile = cleanFile.lowercase()
-        val isHackName = Regex("\\b(radical|unbound|glazed|kaizo|clover|gaia|renegade|blazed|theta|flora|platinum|dark rising|liquid crystal|prism|brown|coral|polished|orange|redux|hack|pt-br|traduzido)\\b").containsMatchIn(lowerFile)
+        val isRomHack = Regex("\\b(radical|unbound|glazed|kaizo|clover|gaia|renegade|blazed|theta|flora|platinum|dark rising|liquid crystal|prism|brown|coral|polished|orange|redux|hack|randomizer|emerald rogue|inclement|sinking sapphire)\\b").containsMatchIn(lowerFile)
         val isGba = isGbaRom(d, fileName)
         if (isGba && d.size >= 0xB0) {
-            val code4 = buildString {
-                for (i in 0xAC until 0xB0) {
-                    val c = d[i].toInt() and 0xFF
-                    if (c in 0x20..0x7E) append(c.toChar())
-                }
-            }.uppercase()
-            if (!isHackName && code4.length >= 3) {
-                GBA_CODE_MAP[code4.substring(0, 3)]?.let { return it }
+            if (!isRomHack) {
+                gbaOfficialByCode(d)?.let { return it }
             }
             if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$")) && cleanFile != cleanFile.uppercase()) {
                 return cleanFile
@@ -257,7 +326,7 @@ object RomHeader {
         }
         val raw = rawHeader(d)
         val up = raw.uppercase()
-        if (!isHackName) {
+        if (!isRomHack) {
             HD_MAP[up]?.let { return it }
         }
         if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
@@ -963,13 +1032,17 @@ object MetadataScraper {
     suspend fun scrape(game: GameMeta, storage: AmethystStorage, force: Boolean): GameMeta =
         withContext(Dispatchers.IO) {
             if (game.metaOk && !force) return@withContext game
-            val clean = game.title
+            val romBytes = storage.loadRomBytes(game.id)
+            val romOfficial = if (romBytes != null && game.sys == "gba") RomHeader.gbaOfficialByCode(romBytes) else null
+            val effectiveTitle = if (romOfficial != null && (game.title.length <= 14 || game.title.contains("PT-BR", ignoreCase = true) || game.title.equals("PK FR", ignoreCase = true))) romOfficial else game.title
+            val clean = effectiveTitle
                 .replace(Regex("^\\d{3,4}\\s*-\\s*"), "")
                 .replace(Regex("\\s*[(\\[][^)\\]]*[)\\]]"), "")
                 .trim()
-                .ifEmpty { game.title }
+                .ifEmpty { effectiveTitle }
             val norm = Normalizer.normalize(clean, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "")
             val bases = linkedSetOf(clean, norm, if (norm.contains(" - ")) norm else norm.replaceFirst(Regex("^(\\S+)\\s+"), "$1 - "))
+            if (romOfficial != null) bases.add(romOfficial)
             if (norm.startsWith("The ", ignoreCase = true)) {
                 val rest = norm.substring(4)
                 bases.add(rest.replaceFirst(" - ", ", The - ").let { if (it.contains(", The")) it else "$rest, The" })
@@ -988,30 +1061,35 @@ object MetadataScraper {
             }
             val regs = if (game.sys == "gba") {
                 listOf(
-                    " (USA, Europe)",
                     " (USA)",
+                    " (USA, Europe)",
+                    " (USA) (Rev 1)",
                     " (USA, Australia)",
                     " (Europe) (En,Fr,De,Es,It)",
+                    " (Europe) (En,Ja,Fr,De,Es,It)",
                     " (Europe)",
                     " (World)",
-                    " (USA) (Rev 1)"
+                    " (Japan)"
                 )
             } else {
                 listOf(" (USA, Europe) (SGB Enhanced)", " (USA, Europe)", " (USA)", " (World)", " (Europe)")
             }
             val cands = mutableListOf<String>()
-            if (game.title.contains("(")) cands.add(game.title)
+            if (effectiveTitle.contains("(")) cands.add(effectiveTitle)
             for (b in bases) for (rg in regs) cands.add(b + rg)
 
             var coverFilePath = if (force) "" else game.coverPath
-            for (c in cands) {
-                val san = enc(c.replace(Regex("[&*/:<>?\\\\|\"]"), "_"))
-                val png = httpGet("https://raw.githubusercontent.com/libretro-thumbnails/$pl/master/Named_Boxarts/$san.png")
-                if (png != null && png.size > 100) {
-                    val out = File(storage.coverDir, game.id.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".png")
-                    out.writeBytes(png)
-                    coverFilePath = out.absolutePath
-                    break
+            for (folder in listOf("Named_Boxarts", "Named_Titles", "Named_Snaps")) {
+                if (coverFilePath.isNotEmpty()) break
+                for (c in cands) {
+                    val san = enc(c.replace(Regex("[&*/:<>?\\\\|\"]"), "_"))
+                    val png = httpGet("https://raw.githubusercontent.com/libretro-thumbnails/$pl/master/$folder/$san.png")
+                    if (png != null && png.size > 100) {
+                        val out = File(storage.coverDir, game.id.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".png")
+                        out.writeBytes(png)
+                        coverFilePath = out.absolutePath
+                        break
+                    }
                 }
             }
 
@@ -1089,6 +1167,7 @@ object MetadataScraper {
             }
 
             game.copy(
+                title = effectiveTitle,
                 coverPath = coverFilePath,
                 desc = desc,
                 rating = rating,

@@ -1158,19 +1158,31 @@ fun SettingsModal(
                             }
                         }
 
-                        val mbcName = when (cartInfo.getOrNull(0) ?: 0) {
-                            1 -> "MBC1"
-                            3 -> if ((cartInfo.getOrNull(1) ?: 0) == 1) "MBC3 + RTC" else "MBC3"
-                            5 -> "MBC5"
-                            else -> "ROM Pura"
-                        }
-                        val modeName = if ((cartInfo.getOrNull(2) ?: 0) == 1) "CGB" else "DMG"
                         val romKb = (cartInfo.getOrNull(3) ?: 0) / 1024
                         val sramKb = (cartInfo.getOrNull(4) ?: 0) / 1024
+                        val cartDesc = if (activeGame?.sys == "gba" || (cartInfo.getOrNull(2) ?: 0) == 2) {
+                            val savType = when (cartInfo.getOrNull(0) ?: 1) {
+                                2 -> "Flash 64K"
+                                3 -> "Flash 128K"
+                                4 -> "EEPROM"
+                                else -> "SRAM"
+                            }
+                            val rtcTag = if ((cartInfo.getOrNull(1) ?: 0) == 1) " + RTC" else ""
+                            "GBA · $savType (${sramKb}KB)$rtcTag · ${romKb}KB ROM"
+                        } else {
+                            val mbcName = when (cartInfo.getOrNull(0) ?: 0) {
+                                1 -> "MBC1"
+                                3 -> if ((cartInfo.getOrNull(1) ?: 0) == 1) "MBC3 + RTC" else "MBC3"
+                                5 -> "MBC5"
+                                else -> "ROM Pura"
+                            }
+                            val modeName = if ((cartInfo.getOrNull(2) ?: 0) == 1) "CGB" else "DMG"
+                            "$mbcName · $modeName · ${romKb}KB ROM · ${sramKb}KB SRAM"
+                        }
                         SetSectionHeader("CARTUCHO E SESSÃO")
                         SetSectionCard {
                             Text(
-                                "$mbcName · $modeName · ${romKb}KB ROM · ${sramKb}KB SRAM",
+                                cartDesc,
                                 color = Color(0xFF9C98AE),
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
@@ -1317,7 +1329,7 @@ fun SettingsModal(
                         SetSectionCard {
                             SetChoiceRow("Pular quadros", listOf("Não", "Auto", "1", "2"), settings.fs) { onUpdateSettings(settings.copy(fs = it)) }
                             SetDivider()
-                            SetChoiceRow("Velocidade Turbo", listOf("2x", "3x", "4x"), settings.spd) { onUpdateSettings(settings.copy(spd = it)) }
+                            SetChoiceRow("Velocidade Turbo", listOf("2x", "3x", "4x", "6x", "8x", "10x"), settings.spd) { onUpdateSettings(settings.copy(spd = it)) }
                             SetDivider()
                             SetSwitchRow("Habilitar Slow Motion", "Mostrar opção 0.5x no menu do jogo", settings.slowMo) { onUpdateSettings(settings.copy(slowMo = it)) }
                             SetDivider()
@@ -1392,7 +1404,7 @@ fun SettingsModal(
                             SetDivider()
                             SetSwitchRow("Relógio e bateria na tela", "Mostra hora e carga durante o jogo", settings.showClockBat) { onUpdateSettings(settings.copy(showClockBat = it)) }
                             SetDivider()
-                            SetSwitchRow("Selo de velocidade", "Indica 2x/3x/4x ou 0.5x quando ativo", settings.showFfBadge) { onUpdateSettings(settings.copy(showFfBadge = it)) }
+                            SetSwitchRow("Selo de velocidade", "Indica 2x–10x ou 0.5x quando ativo", settings.showFfBadge) { onUpdateSettings(settings.copy(showFfBadge = it)) }
                             SetDivider()
                             SetSwitchRow("Confirmar antes de reiniciar", "Evita reinício acidental no menu", settings.confirmReset) { onUpdateSettings(settings.copy(confirmReset = it)) }
                         }
@@ -1527,9 +1539,9 @@ fun ProfileModal(
         Column(
             modifier = (if (isWide) Modifier.widthIn(max = 600.dp).fillMaxWidth(0.92f).fillMaxHeight(0.92f)
             else Modifier.fillMaxWidth(0.95f).fillMaxHeight(0.90f))
-                .clip(RoundedCornerShape(18.dp))
-                .background(Brush.verticalGradient(listOf(Color(0xFF1D172E), Color(0xFF120F1D))))
-                .border(1.5.dp, Color(0xFF4D3E78), RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(22.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF211838), Color(0xFF130F21), Color(0xFF0C0A16))))
+                .border(2.dp, Brush.linearGradient(listOf(Color(0xFF9A78E6), Color(0xFFFFD23F), Color(0xFF4FF08A))), RoundedCornerShape(22.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1539,55 +1551,87 @@ fun ProfileModal(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Sleek Trainer Card Header
-            Row(
+            // Premium Collector Trainer Card Header
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Brush.horizontalGradient(listOf(Color(0xFF33245E), Color(0xFF1F173B))))
-                    .border(1.dp, Color(0xFF5D4894), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF472D80), Color(0xFF2A1D4D), Color(0xFF1D1536))))
+                    .border(1.dp, Color(0x88FFD23F), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 11.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AmethystGemIcon(Modifier.size(20.dp))
-                    Column {
-                        Text("TRAINER CARD", color = Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
-                        Text(profile.id, color = Color(0xFFB5AACF), fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Color(0x33FFFFFF))
+                                .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(9.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AmethystGemIcon(Modifier.size(20.dp))
+                        }
+                        Column {
+                            Text("AMETHYST · TRAINER CARD", color = Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Black, fontSize = 12.sp, letterSpacing = 0.8.sp)
+                            Text("ID ${profile.id}", color = Color(0xFFD5C4FF), fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "LV.$lv",
+                            color = Color(0xFF120D1F),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp,
+                            modifier = Modifier.background(Brush.horizontalGradient(listOf(Color(0xFFFFE066), Color(0xFFFFB703))), RoundedCornerShape(8.dp)).padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                        Text(
+                            rank.uppercase(),
+                            color = Color(0xFFFFE680),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x44000000)).border(1.dp, Color(0x66FFD23F), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
                 }
-                Text(
-                    "LV.$lv · $rank",
-                    color = Color(0xFF120D1F),
-                    fontWeight = FontWeight.Black,
-                    fontSize = 11.sp,
-                    modifier = Modifier.background(Color(0xFFFFD23F), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)
-                )
             }
 
             // Avatar + Name + XP Bar
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0x66161126))
+                    .border(1.dp, Color(0xFF342954), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(88.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF0E0B18))
-                        .border(2.dp, Color(0xFF8B67D9), RoundedCornerShape(14.dp))
+                        .size(92.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.radialGradient(listOf(Color(0xFF2D2150), Color(0xFF0E0B18))))
+                        .border(2.dp, Brush.linearGradient(listOf(Color(0xFFFFD23F), Color(0xFF9A78E6))), RoundedCornerShape(16.dp))
                         .clickable { onPickPhoto() },
                     contentAlignment = Alignment.Center
                 ) {
                     if (photoBmp != null) {
                         Image(photoBmp, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     } else {
-                        PixelAvatarCanvas(profile.av, Modifier.fillMaxSize(0.78f))
+                        PixelAvatarCanvas(profile.av, Modifier.fillMaxSize(0.76f))
                     }
                     Text(
-                        "Foto",
+                        "ALTERAR FOTO",
                         color = Color.White,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xB8080510)).padding(vertical = 2.dp)
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC090612)).padding(vertical = 3.dp)
                     )
                 }
 
@@ -1601,33 +1645,37 @@ fun ProfileModal(
                             }
                         },
                         singleLine = true,
-                        textStyle = TextStyle(color = Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 17.sp),
+                        textStyle = TextStyle(color = Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Black, fontSize = 17.sp),
                         cursorBrush = SolidColor(Color(0xFFFFD23F)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF100C1C), RoundedCornerShape(8.dp))
-                            .border(1.dp, Color(0xFF342A54), RoundedCornerShape(8.dp))
+                            .background(Color(0xFF0E0A19), RoundedCornerShape(9.dp))
+                            .border(1.dp, Color(0xFF473773), RoundedCornerShape(9.dp))
                             .padding(horizontal = 10.dp, vertical = 7.dp)
                     )
-                    // XP Progress bar
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    // XP Progress bar with percentage
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("EXPERIÊNCIA", color = Color(0xFF9C8FC4), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            Text("${(xpPct * 100).toInt()}% → LV.${(lv + 1).coerceAtMost(99)}", color = Color(0xFF4FF08A), fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                        }
                         Box(
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)).background(Color(0xFF241C3B))
+                            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(99.dp)).background(Color(0xFF241C3B))
                         ) {
                             Box(
-                                modifier = Modifier.fillMaxHeight().fillMaxWidth(xpPct).background(Brush.horizontalGradient(listOf(Color(0xFF9A78E6), Color(0xFF4FF08A))))
+                                modifier = Modifier.fillMaxHeight().fillMaxWidth(xpPct).background(Brush.horizontalGradient(listOf(Color(0xFF9A78E6), Color(0xFF4FF08A), Color(0xFFFFD23F))))
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         for (i in 0..3) {
                             val on = profile.photoPath.isEmpty() && profile.av == i
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(if (on) Color(0xFF3B2A63) else Color(0xFF201836))
-                                    .border(1.5.dp, if (on) Color(0xFFFFD23F) else Color(0xFF342A54), RoundedCornerShape(7.dp))
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (on) Color(0xFF3E2D6B) else Color(0xFF1D1630))
+                                    .border(1.5.dp, if (on) Color(0xFFFFD23F) else Color(0xFF342A54), RoundedCornerShape(8.dp))
                                     .clickable { onUpdateProfile(profile.copy(av = i, photoPath = "")) }
                                     .padding(4.dp)
                             ) {
@@ -1642,14 +1690,16 @@ fun ProfileModal(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF100C1C))
-                    .border(1.dp, Color(0xFF2B2344), RoundedCornerShape(10.dp))
-                    .padding(vertical = 10.dp),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF141024), Color(0xFF1A1430), Color(0xFF141024))))
+                    .border(1.dp, Color(0xFF382D5C), RoundedCornerShape(12.dp))
+                    .padding(vertical = 11.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 TrainerStat("${games.size}", "JOGOS")
+                Box(Modifier.width(1.dp).height(28.dp).background(Color(0xFF2C2348)))
                 TrainerStat(formatPlaytime(totMs), "TEMPO")
+                Box(Modifier.width(1.dp).height(28.dp).background(Color(0xFF2C2348)))
                 TrainerStat("$unlockedCnt / 6", "INSÍGNIAS")
             }
 

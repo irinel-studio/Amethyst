@@ -161,6 +161,7 @@ inline u8 Bus::read8(u32 a) {
     if (region >= 0x8 && region <= 0xD) {
         const u32 o = a & 0x1FFFFFFu;
         if (has_rtc && (gpio_ctrl_ & 1) && o >= 0xC4u && o <= 0xC9u) return read_slow8(a);
+        if (has_eeprom_ && region == 0xD && (rom.size() <= 0x1000000u || a >= 0x0DFFFF00u)) return read_slow8(a);
         if (o < rom.size()) return rom[o];
         return read_slow8(a);
     }
@@ -175,6 +176,7 @@ inline u16 Bus::read16(u32 a) {
     if (region >= 0x8 && region <= 0xD) {
         const u32 o = a & 0x1FFFFFFu;
         if (has_rtc && (gpio_ctrl_ & 1) && o >= 0xC4u && o <= 0xC9u) return read_slow16(a);
+        if (has_eeprom_ && region == 0xD && (rom.size() <= 0x1000000u || a >= 0x0DFFFF00u)) return read_slow16(a);
         if (o + 2 <= rom.size()) { u16 v; std::memcpy(&v, &rom[o], 2); return v; }
         return read_slow16(a);
     }
@@ -189,6 +191,7 @@ inline u32 Bus::read32(u32 a) {
     if (region >= 0x8 && region <= 0xD) {
         const u32 o = a & 0x1FFFFFFu;
         if (has_rtc && (gpio_ctrl_ & 1) && o >= 0xC4u && o <= 0xC9u) return read_slow32(a);
+        if (has_eeprom_ && region == 0xD && (rom.size() <= 0x1000000u || a >= 0x0DFFFF00u)) return read_slow32(a);
         if (o + 4 <= rom.size()) { u32 v; std::memcpy(&v, &rom[o], 4); return v; }
         return read_slow32(a);
     }
@@ -269,6 +272,7 @@ private:
     u32 bank_sp_[6] = {}, bank_lr_[6] = {}, spsr_[6] = {};
     u32 fiq_hi_[5] = {}, usr_hi_[5] = {};
     u16 wait_mask_ = 0;                            // IntrWait / VBlankIntrWait (HLE)
+    u32 wait_pc_ = 0;
     int cycles_ = 1;
 
     using ArmHandler = void (*)(CPU&, u32);

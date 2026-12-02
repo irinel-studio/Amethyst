@@ -56,7 +56,7 @@ class AmethystRenderer(
         val running = getRunning()
         val ff = getFastForward()
         val slow = getSlowMotion() && !ff
-        val mul = if (ff) (listOf(2, 3, 4).getOrElse(s.spd) { 4 }) else 1
+        val mul = if (ff) (listOf(2, 3, 4, 6, 8, 10).getOrElse(s.spd) { 4 }) else 1
 
         NativeCore.syncEmuState(
             running = running,

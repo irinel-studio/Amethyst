@@ -401,7 +401,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             if (settings.showFfBadge && inGame && (fastForward || slowMotion)) {
-                                val spdTxt = if (fastForward) "${listOf(2, 3, 4).getOrElse(settings.spd) { 4 }}x" else "0.5x"
+                                val spdTxt = if (fastForward) "${listOf(2, 3, 4, 6, 8, 10).getOrElse(settings.spd) { 4 }}x" else "0.5x"
                                 Text(
                                     spdTxt,
                                     color = Color(0xFFFFD23F),
@@ -591,6 +591,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onResetGame = {
+                            if (settings.asv != 0) persistSram(true)
                             NativeCore.reset()
                             activeGame?.let { g ->
                                 storage.loadSram(g.sramKey)?.let { NativeCore.setSram(it) }

@@ -1032,6 +1032,7 @@ void CPU::reset(bool skip_bios) {
     for (auto& x : r) x = 0;
     for (int i = 0; i < 6; ++i) bank_sp_[i] = bank_lr_[i] = spsr_[i] = 0;
     wait_mask_ = 0;
+    wait_pc_ = 0;
     if (skip_bios || !bus.bios_loaded) {
         cpsr = 0x1F;                                   // SYS
         r[13] = 0x03007F00; bank_sp_[2] = 0x03007FA0; bank_sp_[3] = 0x03007FE0;
@@ -1161,6 +1162,7 @@ bool CPU::swi_hle(u32 n) {
             bus.io[kIME >> 1] = 1;
             cpsr &= ~0x80u;
             wait_mask_ = (u16)flags;
+            wait_pc_ = r[15];
             return true;
         }
         case 0x06: case 0x07: {                                          // Div / DivArm
@@ -1401,7 +1403,7 @@ int CPU::step() {
         enter_exception(0x12, 0x18, r[15] + 4);
         return 3;
     }
-    if (wait_mask_) {
+    if (wait_mask_ && r[15] == wait_pc_) {
         u16 f = bus.read16(0x03007FF8);
         if (f & wait_mask_) { bus.write16(0x03007FF8, f & ~wait_mask_); wait_mask_ = 0; }
         else { bus.halted = true; return 4; }
@@ -2475,7 +2477,7 @@ bool CPU::serialize(std::vector<u8>& out) const {
     st_put(out, r); st_put(out, cpsr);
     st_put(out, bank_sp_); st_put(out, bank_lr_); st_put(out, spsr_);
     st_put(out, fiq_hi_); st_put(out, usr_hi_);
-    st_put(out, wait_mask_); st_put(out, cycles_);
+    st_put(out, wait_mask_); st_put(out, wait_pc_); st_put(out, cycles_);
     return true;
 }
 
@@ -2483,7 +2485,7 @@ bool CPU::deserialize(const u8* data, size_t len, size_t& pos) {
     return st_get(data, len, pos, r) && st_get(data, len, pos, cpsr) &&
            st_get(data, len, pos, bank_sp_) && st_get(data, len, pos, bank_lr_) && st_get(data, len, pos, spsr_) &&
            st_get(data, len, pos, fiq_hi_) && st_get(data, len, pos, usr_hi_) &&
-           st_get(data, len, pos, wait_mask_) && st_get(data, len, pos, cycles_);
+           st_get(data, len, pos, wait_mask_) && st_get(data, len, pos, wait_pc_) && st_get(data, len, pos, cycles_);
 }
 
 std::vector<u8> GBA::save_state() const {

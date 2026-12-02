@@ -59,7 +59,8 @@ void emuThreadLoop() {
 
         // Audio Master Clock: o preenchimento do Ring Buffer do AAudio dita o ritmo do emulador,
         // tornando o áudio completamente imune a bloqueios (stalls) do eglSwapBuffers na GPU Mali.
-        const bool useAudioClock = !mute && !slow && ffMul == 1 && gAudio.isActive();
+        // No modo Fast Forward (ffMul > 1), executa ffMul frames por tick mantendo o áudio em velocidade 1x sem bugar.
+        const bool useAudioClock = !mute && !slow && gAudio.isActive();
         if (useAudioClock) {
             const int highWater = gAudio.prebufferFrames() + 900;
             if (gAudio.available() >= highWater) {
@@ -68,7 +69,7 @@ void emuThreadLoop() {
                 continue;
             }
         } else {
-            const double factor = (ffMul > 1) ? static_cast<double>(ffMul) : (slow ? 0.5 : 1.0);
+            const double factor = slow ? 0.5 : 1.0;
             const auto frameDur = std::chrono::duration_cast<clock::duration>(
                 std::chrono::duration<double, std::milli>((1000.0 / 59.7275) / factor));
             auto now = clock::now();
@@ -85,15 +86,11 @@ void emuThreadLoop() {
             }
         }
 
-        bool skipRender = false;
-        if (ffMul > 1) {
-            skipRender = ((frameIdx % static_cast<uint32_t>(ffMul)) != static_cast<uint32_t>(ffMul - 1));
-        } else if (batSaver && (frameIdx & 1u)) {
-            skipRender = true;
-        } else if (fsMode == 2 && (frameIdx & 1u)) {
-            skipRender = true;
-        } else if (fsMode == 3 && (frameIdx % 3u) != 0u) {
-            skipRender = true;
+        bool baseSkipRender = false;
+        if (ffMul == 1) {
+            if (batSaver && (frameIdx & 1u)) baseSkipRender = true;
+            else if (fsMode == 2 && (frameIdx & 1u)) baseSkipRender = true;
+            else if (fsMode == 3 && (frameIdx % 3u) != 0u) baseSkipRender = true;
         }
         ++frameIdx;
 
@@ -101,31 +98,42 @@ void emuThreadLoop() {
         int pubW = 160, pubH = 144;
         {
             std::lock_guard<std::mutex> lk(gMutex);
-            if (gIsGba) {
-                gGba.set_keys(gGbaKeys.load(std::memory_order_relaxed));
-                gGba.run_frame(&gAudio, mute, vol, ffMul, skipRender);
-                if (!skipRender) {
-                    std::memcpy(gTripleVideo.writeBuffer(), gGba.framebuffer(), gba::kScreenW * gba::kScreenH * sizeof(uint32_t));
-                    pubW = gba::kScreenW;
-                    pubH = gba::kScreenH;
-                    publish = true;
-                }
-            } else if (gLinkActive) {
-                GbCore::runLinkFrame(gCore, gCore2, gActivePlayer, skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
-                if (!skipRender) {
-                    GbCore& active = (gActivePlayer == 1) ? gCore2 : gCore;
-                    std::memcpy(gTripleVideo.writeBuffer(), active.framebuffer(), 160 * 144 * sizeof(uint32_t));
-                    pubW = 160;
-                    pubH = 144;
-                    publish = true;
-                }
-            } else {
-                gCore.runFrame(skipRender, &gAudio, mute, vol, ffMul, lowAudioQ);
-                if (!skipRender) {
-                    std::memcpy(gTripleVideo.writeBuffer(), gCore.framebuffer(), 160 * 144 * sizeof(uint32_t));
-                    pubW = 160;
-                    pubH = 144;
-                    publish = true;
+            const int subSteps = std::min(10, ffMul);
+            for (int sub = 0; sub < subSteps; ++sub) {
+                const bool isLastSub = (sub == subSteps - 1);
+                const bool skipRender = (ffMul > 1) ? !isLastSub : baseSkipRender;
+                // No Fast Forward, emite áudio 1x normal apenas quando o buffer precisa ou no último sub-frame,
+                // evitando som acelerado/cortado e mantendo as músicas no ritmo normal enquanto o jogo acelera até 10x.
+                const bool wantAudio = !mute && (ffMul == 1 ||
+                    (gAudio.isActive() ? (gAudio.available() < gAudio.prebufferFrames() + 300) : isLastSub));
+                const bool subMute = !wantAudio;
+
+                if (gIsGba) {
+                    gGba.set_keys(gGbaKeys.load(std::memory_order_relaxed));
+                    gGba.run_frame(&gAudio, subMute, vol, 1, skipRender);
+                    if (!skipRender) {
+                        std::memcpy(gTripleVideo.writeBuffer(), gGba.framebuffer(), gba::kScreenW * gba::kScreenH * sizeof(uint32_t));
+                        pubW = gba::kScreenW;
+                        pubH = gba::kScreenH;
+                        publish = true;
+                    }
+                } else if (gLinkActive) {
+                    GbCore::runLinkFrame(gCore, gCore2, gActivePlayer, skipRender, &gAudio, subMute, vol, 1, lowAudioQ);
+                    if (!skipRender) {
+                        GbCore& active = (gActivePlayer == 1) ? gCore2 : gCore;
+                        std::memcpy(gTripleVideo.writeBuffer(), active.framebuffer(), 160 * 144 * sizeof(uint32_t));
+                        pubW = 160;
+                        pubH = 144;
+                        publish = true;
+                    }
+                } else {
+                    gCore.runFrame(skipRender, &gAudio, subMute, vol, 1, lowAudioQ);
+                    if (!skipRender) {
+                        std::memcpy(gTripleVideo.writeBuffer(), gCore.framebuffer(), 160 * 144 * sizeof(uint32_t));
+                        pubW = 160;
+                        pubH = 144;
+                        publish = true;
+                    }
                 }
             }
         }
@@ -370,12 +378,13 @@ Java_com_irinelstudio_amethyst_NativeCore_setRtcData(JNIEnv* env, jclass, jbyteA
 JNIEXPORT jintArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_getCartInfo(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
+    jint gbaSavKind = gGba.bus.has_eeprom_ ? 4 : (gGba.bus.save_kind == 2 ? 3 : (gGba.bus.save_kind == 1 ? 2 : 1));
     jint buf[5] = {
-        gIsGba ? 1 : gCore.getMbc(),
-        gIsGba ? 0 : (gCore.hasRtc() ? 1 : 0),
+        gIsGba ? gbaSavKind : gCore.getMbc(),
+        gIsGba ? (gGba.bus.has_rtc ? 1 : 0) : (gCore.hasRtc() ? 1 : 0),
         gIsGba ? 2 : (gCore.isCgb() ? 1 : 0),
         static_cast<jint>(gIsGba ? gGba.bus.rom.size() : gCore.getRomSize()),
-        static_cast<jint>(gIsGba ? gGba.bus.sram.size() : gCore.getSramSize())
+        static_cast<jint>(gIsGba ? gGba.bus.save_size() : gCore.getSramSize())
     };
     jintArray arr = env->NewIntArray(5);
     if (arr) env->SetIntArrayRegion(arr, 0, 5, buf);
