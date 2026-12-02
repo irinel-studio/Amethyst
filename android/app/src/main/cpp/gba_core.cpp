@@ -55,6 +55,7 @@ void Bus::reset() {
     if (!flash.empty()) std::fill(flash.begin(), flash.end(), 0xFF);
     flash_state = 0; flash_bank = 0; flash_id = false;
     bg2_ref_x = bg2_ref_y = bg3_ref_x = bg3_ref_y = 0;
+    io[0] = 0x0080; // DISPCNT após boot da BIOS (Forced Blank ativo)
     io[0x20 >> 1] = 0x0100; io[0x26 >> 1] = 0x0100;
     io[0x30 >> 1] = 0x0100; io[0x36 >> 1] = 0x0100;
     io[0x88 >> 1] = 0x0200;
@@ -943,6 +944,7 @@ bool CPU::swi_hle(u32 n) {
             }
             if (f & 0x80) {
                 for (u32 a = 0; a < 0x60; a += 2) bus.io[a >> 1] = 0;
+                bus.io[0] = 0x0080; // BIOS RegisterRamReset mantém Forced Blank ativo em DISPCNT
                 bus.bg2_ref_x = bus.bg2_ref_y = bus.bg3_ref_x = bus.bg3_ref_y = 0;
                 bus.io[0x20 >> 1] = 0x0100; bus.io[0x26 >> 1] = 0x0100;
                 bus.io[0x30 >> 1] = 0x0100; bus.io[0x36 >> 1] = 0x0100;

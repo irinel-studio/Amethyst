@@ -131,9 +131,6 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
         r = w - prebufferFrames_ - 512u;
         av = prebufferFrames_ + 512u;
     }
-    if (av == 0) {
-        primed_ = false;
-    }
     for (int32_t i = 0; i < numFrames; ++i) {
         if (av > 0) {
             lastL_ = bufL_[r & kBufMask];
