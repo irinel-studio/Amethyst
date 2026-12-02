@@ -349,6 +349,7 @@ Java_com_irinelstudio_amethyst_NativeCore_setCheats(JNIEnv* env, jclass, jobject
         }
     }
     gCore.setCheats(list);
+    gGba.set_cheats(list);
 }
 
 JNIEXPORT jbyteArray JNICALL

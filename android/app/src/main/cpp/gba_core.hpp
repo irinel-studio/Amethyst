@@ -324,6 +324,7 @@ public:
     int  pull_audio(int16_t* stereo, int frames, int out_sample_rate = 48000);
     void set_keys(u16 pressed_mask) { bus.keyinput = (u16)(~pressed_mask & 0x3FF); }
     void set_audio_filter(int mode) { audio_filter_ = mode; } // 0=Nítido 8kHz, 1=Suave 4.5kHz, 2=Puro
+    void set_cheats(const std::vector<std::string>& codes);
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
     std::vector<u8> save_state() const;
     bool load_state(const u8* data, size_t len);
@@ -357,6 +358,14 @@ private:
     int audio_filter_ = 0;
     int line_cycles_ = 0, vcount_ = 0, frame_cycles_ = 0;
     bool in_hblank_ = false;
+
+    struct GbaCheat {
+        u8 kind = 0; // 0=w8, 1=w16, 2=w32, 3=rom16, 4=cond_eq16, 5=cond_ne16, 6=nop
+        u32 addr = 0;
+        u32 val = 0;
+    };
+    std::vector<GbaCheat> cheats_;
+    void apply_cheats();
 };
 
 }  // namespace gba

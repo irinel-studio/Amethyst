@@ -1967,6 +1967,7 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
         }
     }
     frame_cycles_ -= kFrame;
+    if (!cheats_.empty()) apply_cheats();
 }
 
 void GBA::advance_video(int cycles, bool skipRender) {
@@ -2529,6 +2530,141 @@ bool GBA::load_state(const u8* data, size_t len) {
         return false;
     apu_wr_ = apu_rd_ = 0;
     return true;
+}
+
+namespace {
+bool parse_hex_u32(const char* s, size_t len, u32& out) {
+    if (!len || len > 8) return false;
+    u32 v = 0;
+    for (size_t i = 0; i < len; ++i) {
+        char ch = s[i];
+        u32 d = 0;
+        if (ch >= '0' && ch <= '9') d = (u32)(ch - '0');
+        else if (ch >= 'A' && ch <= 'F') d = (u32)(ch - 'A' + 10);
+        else if (ch >= 'a' && ch <= 'f') d = (u32)(ch - 'a' + 10);
+        else return false;
+        v = (v << 4) | d;
+    }
+    out = v;
+    return true;
+}
+
+void ar_v1_decrypt(u32& op, u32& val) {
+    static constexpr u32 kKey[4] = {0x09F4FBBDu, 0x9681884Au, 0x352027E9u, 0xF3DEE5A7u};
+    u32 sum = 0xC6EF3720u;
+    for (int i = 0; i < 32; ++i) {
+        val -= ((op << 4) + kKey[2]) ^ (op + sum) ^ ((op >> 5) + kKey[3]);
+        op -= ((val << 4) + kKey[0]) ^ (val + sum) ^ ((val >> 5) + kKey[1]);
+        sum -= 0x9E3779B9u;
+    }
+}
+} // namespace
+
+void GBA::set_cheats(const std::vector<std::string>& codes) {
+    cheats_.clear();
+    for (const auto& raw : codes) {
+        std::string hex;
+        hex.reserve(raw.size());
+        for (char ch : raw) {
+            if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F') || (ch >= 'a' && ch <= 'f')) {
+                hex.push_back(ch);
+            } else if ((ch == '\n' || ch == '\r') && !hex.empty()) {
+                if (hex.size() == 12 || hex.size() == 16) {
+                    u32 w1 = 0, w2 = 0;
+                    if (parse_hex_u32(hex.data(), 8, w1) && parse_hex_u32(hex.data() + 8, hex.size() - 8, w2)) {
+                        if (hex.size() == 12) {
+                            u32 type = w1 >> 28;
+                            u32 addr = 0x02000000u | (w1 & 0x00FFFFFFu);
+                            if ((w1 >> 24) == 0x03 || (w1 >> 24) == 0x33 || (w1 >> 24) == 0x83 || (w1 >> 24) == 0xD3 || (w1 >> 24) == 0x73)
+                                addr = 0x03000000u | (w1 & 0x00007FFFu);
+                            if (type == 3) cheats_.push_back({0, addr, w2 & 0xFFu});
+                            else if (type == 8) cheats_.push_back({1, addr, w2 & 0xFFFFu});
+                            else if (type == 6) cheats_.push_back({3, 0x08000000u | (w1 & 0x01FFFFFFu), w2 & 0xFFFFu});
+                            else if (type == 0xD) cheats_.push_back({4, addr, w2 & 0xFFFFu});
+                            else if (type == 7) cheats_.push_back({5, addr, w2 & 0xFFFFu});
+                        } else {
+                            u8 top = (u8)(w1 >> 24);
+                            if (top >= 0x02 && top <= 0x09) {
+                                if (top == 0x08 || top == 0x09) cheats_.push_back({3, w1, w2 & 0xFFFFu});
+                                else if (w2 <= 0xFFu) cheats_.push_back({0, w1, w2});
+                                else if (w2 <= 0xFFFFu) cheats_.push_back({1, w1, w2});
+                                else cheats_.push_back({2, w1, w2});
+                            } else {
+                                u32 op = w1, val = w2;
+                                ar_v1_decrypt(op, val);
+                                u8 arType = (u8)(op >> 24);
+                                u32 arAddr = (op & 0x00FFFFFFu) | (((op >> 20) & 0xFu) == 3 ? 0x03000000u : 0x02000000u);
+                                if (arType == 0x00 && op != 0) cheats_.push_back({0, arAddr, val & 0xFFu});
+                                else if (arType == 0x02) cheats_.push_back({1, arAddr, val & 0xFFFFu});
+                                else if (arType == 0x04) cheats_.push_back({2, arAddr, val});
+                            }
+                        }
+                    }
+                    hex.clear();
+                } else {
+                    hex.clear();
+                }
+            }
+        }
+        if (hex.size() == 12 || hex.size() == 16) {
+            u32 w1 = 0, w2 = 0;
+            if (parse_hex_u32(hex.data(), 8, w1) && parse_hex_u32(hex.data() + 8, hex.size() - 8, w2)) {
+                if (hex.size() == 12) {
+                    u32 type = w1 >> 28;
+                    u32 addr = 0x02000000u | (w1 & 0x00FFFFFFu);
+                    if ((w1 >> 24) == 0x03 || (w1 >> 24) == 0x33 || (w1 >> 24) == 0x83 || (w1 >> 24) == 0xD3 || (w1 >> 24) == 0x73)
+                        addr = 0x03000000u | (w1 & 0x00007FFFu);
+                    if (type == 3) cheats_.push_back({0, addr, w2 & 0xFFu});
+                    else if (type == 8) cheats_.push_back({1, addr, w2 & 0xFFFFu});
+                    else if (type == 6) cheats_.push_back({3, 0x08000000u | (w1 & 0x01FFFFFFu), w2 & 0xFFFFu});
+                    else if (type == 0xD) cheats_.push_back({4, addr, w2 & 0xFFFFu});
+                    else if (type == 7) cheats_.push_back({5, addr, w2 & 0xFFFFu});
+                } else {
+                    u8 top = (u8)(w1 >> 24);
+                    if (top >= 0x02 && top <= 0x09) {
+                        if (top == 0x08 || top == 0x09) cheats_.push_back({3, w1, w2 & 0xFFFFu});
+                        else if (w2 <= 0xFFu) cheats_.push_back({0, w1, w2});
+                        else if (w2 <= 0xFFFFu) cheats_.push_back({1, w1, w2});
+                        else cheats_.push_back({2, w1, w2});
+                    } else {
+                        u32 op = w1, val = w2;
+                        ar_v1_decrypt(op, val);
+                        u8 arType = (u8)(op >> 24);
+                        u32 arAddr = (op & 0x00FFFFFFu) | (((op >> 20) & 0xFu) == 3 ? 0x03000000u : 0x02000000u);
+                        if (arType == 0x00 && op != 0) cheats_.push_back({0, arAddr, val & 0xFFu});
+                        else if (arType == 0x02) cheats_.push_back({1, arAddr, val & 0xFFFFu});
+                        else if (arType == 0x04) cheats_.push_back({2, arAddr, val});
+                    }
+                }
+            }
+        }
+    }
+}
+
+void GBA::apply_cheats() {
+    for (size_t i = 0; i < cheats_.size(); ++i) {
+        const auto& c = cheats_[i];
+        switch (c.kind) {
+            case 0: bus.write8(c.addr, (u8)c.val); break;
+            case 1: bus.write16(c.addr, (u16)c.val); break;
+            case 2: bus.write32(c.addr, c.val); break;
+            case 3: {
+                u32 off = c.addr & 0x01FFFFFEu;
+                if (off + 2 <= bus.rom.size()) {
+                    u16 v = (u16)c.val;
+                    std::memcpy(&bus.rom[off], &v, 2);
+                }
+                break;
+            }
+            case 4:
+                if (bus.read16(c.addr) != (u16)c.val) ++i;
+                break;
+            case 5:
+                if (bus.read16(c.addr) == (u16)c.val) ++i;
+                break;
+            default: break;
+        }
+    }
 }
 
 }  // namespace gba

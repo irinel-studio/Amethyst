@@ -1099,14 +1099,15 @@ fun SettingsModal(
                         }
 
                         if (activeGame != null) {
-                            SetSectionHeader("CHEATS (GAMESHARK / GAMEGENIE)")
+                            SetSectionHeader(if (activeGame.sys == "gba") "CHEATS (GAMESHARK / CODEBREAKER / AR)" else "CHEATS (GAMESHARK / GAMEGENIE)")
                             SetSectionCard {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         BasicTextField(
                                             value = cheatInput,
                                             onValueChange = { cheatInput = it.uppercase() },
-                                            singleLine = true,
+                                            singleLine = false,
+                                            maxLines = 4,
                                             textStyle = TextStyle(color = Color.White, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
                                             cursorBrush = SolidColor(Color(0xFF9A78E6)),
                                             modifier = Modifier
@@ -1115,7 +1116,10 @@ fun SettingsModal(
                                                 .border(1.dp, Color(0xFF2D2A3A), RoundedCornerShape(8.dp))
                                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                                             decorationBox = { inner ->
-                                                if (cheatInput.isEmpty()) Text("Ex: 010FF6C5 ou XXX-YYY-ZZZ", color = Color(0xFF6E6A80), fontSize = 11.sp)
+                                                if (cheatInput.isEmpty()) {
+                                                    val hint = if (activeGame.sys == "gba") "Ex: 82025840 0044 ou XXXXXXXX YYYYYYYY" else "Ex: 010FF6C5 ou XXX-YYY-ZZZ"
+                                                    Text(hint, color = Color(0xFF6E6A80), fontSize = 11.sp)
+                                                }
                                                 inner()
                                             }
                                         )
