@@ -542,10 +542,16 @@ fun AmethystHomeScreen(
                             }
 
                             // Games Carousel / Grid
-                            if (gridView) {
+                            AnimatedContent(
+                                targetState = gridView,
+                                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+                                label = "gridSwitch",
+                                modifier = if (isCompactHeight) Modifier.fillMaxWidth() else Modifier.weight(1f).fillMaxWidth()
+                            ) { isGrid ->
+                            if (isGrid) {
                                 LazyVerticalGrid(
                                     columns = GridCells.Adaptive(124.dp),
-                                    modifier = if (isCompactHeight) Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 360.dp) else Modifier.weight(1f).fillMaxWidth(),
+                                    modifier = if (isCompactHeight) Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 360.dp) else Modifier.fillMaxSize(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
@@ -557,7 +563,7 @@ fun AmethystHomeScreen(
                                 }
                             } else {
                                 LazyRow(
-                                    modifier = if (isCompactHeight) Modifier.fillMaxWidth().height(164.dp) else Modifier.weight(1f).fillMaxWidth(),
+                                    modifier = if (isCompactHeight) Modifier.fillMaxWidth().height(164.dp) else Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(horizontal = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -573,6 +579,7 @@ fun AmethystHomeScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -968,14 +975,20 @@ fun SettingsModal(
             }
             HorizontalDivider(color = Color(0xFF252330), thickness = 1.dp)
 
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
+                label = "settingsTab",
+                modifier = Modifier.weight(1f)
+            ) { curTab ->
             Column(
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                when (tab) {
+                when (curTab) {
                     "Jogo" -> {
                         SetSectionHeader("ESTADOS SALVOS")
                         SetSectionCard {
@@ -1254,6 +1267,12 @@ fun SettingsModal(
                             SetSwitchRow("Botão Rewind na tela", "Atalho rápido no canto superior", settings.rwBtn) { onUpdateSettings(settings.copy(rwBtn = it)) }
                             SetDivider()
                             SetSwitchRow("Quick Save / Load na tela", "Botões QS e QL no canto superior", settings.qslBtn) { onUpdateSettings(settings.copy(qslBtn = it)) }
+                            SetDivider()
+                            SetSwitchRow("Permitir diagonais no D-Pad", "Habilita 8 direções no direcional virtual", settings.dpadDiagonal) { onUpdateSettings(settings.copy(dpadDiagonal = it)) }
+                            SetDivider()
+                            SetChoiceRow("Força da vibração", listOf("Fraca", "Média", "Forte"), settings.hapticStrength) { onUpdateSettings(settings.copy(hapticStrength = it)) }
+                            SetDivider()
+                            SetChoiceRow("Frequência Auto-Fire", listOf("10 Hz", "15 Hz", "25 Hz"), settings.turboSpeed) { onUpdateSettings(settings.copy(turboSpeed = it)) }
                         }
 
                         SetSectionHeader("GAMEPAD E TECLADO")
@@ -1353,6 +1372,22 @@ fun SettingsModal(
                             SetSwitchRow("Habilitar Slow Motion", "Mostrar opção 0.5x no menu do jogo", settings.slowMo) { onUpdateSettings(settings.copy(slowMo = it)) }
                             SetDivider()
                             SetSwitchRow("Economia de bateria", "Limita renderização visual para 30 FPS", settings.batSaver) { onUpdateSettings(settings.copy(batSaver = it)) }
+                            SetDivider()
+                            SetChoiceRow("Limite de FPS", listOf("60 FPS", "59.7 Hz", "Livre"), settings.fpsLimitMode) { onUpdateSettings(settings.copy(fpsLimitMode = it)) }
+                            SetDivider()
+                            SetSwitchRow("Sincronia VSync", "Evita rasgos de imagem na tela", settings.vsyncMode) { onUpdateSettings(settings.copy(vsyncMode = it)) }
+                            SetDivider()
+                            SetSwitchRow("Escala Inteira Pixel-Perfect", "Mantém pixels exatos sem distorção", settings.integerScale) { onUpdateSettings(settings.copy(integerScale = it)) }
+                            SetDivider()
+                            SetSwitchRow("Vinheta Retro", "Escurecimento suave nas bordas da tela", settings.vignette) { onUpdateSettings(settings.copy(vignette = it)) }
+                            SetDivider()
+                            SetSliderPref("Nitidez Extra", "${(settings.sharpness * 100).toInt()}%", settings.sharpness, 0f..1f) { onUpdateSettings(settings.copy(sharpness = it)) }
+                            SetDivider()
+                            SetChoiceRow("Temperatura de Cor", listOf("Neutra", "Quente", "Fria"), settings.colorTemp) { onUpdateSettings(settings.copy(colorTemp = it)) }
+                            SetDivider()
+                            SetChoiceRow("Curva Gamma", listOf("Padrão", "GBA Real", "Alto"), settings.gammaMode) { onUpdateSettings(settings.copy(gammaMode = it)) }
+                            SetDivider()
+                            SetChoiceRow("Colunas da Grade", listOf("Auto", "3", "4", "5"), settings.gridColumns) { onUpdateSettings(settings.copy(gridColumns = it)) }
                         }
                     }
 
@@ -1370,6 +1405,12 @@ fun SettingsModal(
                             SetChoiceRow("Buffer", listOf("Baixo", "Normal", "Seguro"), settings.lat) { onUpdateSettings(settings.copy(lat = it)) }
                             SetDivider()
                             SetSwitchRow("Pausar em chamadas", "Respeitar foco de áudio do sistema", settings.audioFocus) { onUpdateSettings(settings.copy(audioFocus = it)) }
+                            SetDivider()
+                            SetSwitchRow("Silenciar no Turbo", "Mudo automático durante Fast Forward", settings.muteInFf) { onUpdateSettings(settings.copy(muteInFf = it)) }
+                            SetDivider()
+                            SetSliderPref("Reforço de Graves", "${(settings.audioBass * 100).toInt()}%", settings.audioBass, 0f..1f) { onUpdateSettings(settings.copy(audioBass = it)) }
+                            SetDivider()
+                            SetSliderPref("Separação Estéreo", "${(settings.audioStereoSep * 100).toInt()}%", settings.audioStereoSep, 0f..1f) { onUpdateSettings(settings.copy(audioStereoSep = it)) }
                         }
                     }
 
@@ -1382,9 +1423,17 @@ fun SettingsModal(
                             if (settingsSys != "gba") {
                                 SetDivider()
                                 SetChoiceRow("Modelo de hardware", listOf("Auto", "DMG", "CGB"), settings.sysm) { onUpdateSettings(settings.copy(sysm = it)) }
+                                SetDivider()
+                                SetSwitchRow("Logo inicial GB/GBC", "Simular boot ROM ao iniciar", settings.gbBootRom) { onUpdateSettings(settings.copy(gbBootRom = it)) }
+                                SetDivider()
+                                SetSwitchRow("Colorizar jogos DMG", "Aplica paleta colorida automática", settings.gbColorizeDmg) { onUpdateSettings(settings.copy(gbColorizeDmg = it)) }
                             } else {
                                 SetDivider()
                                 SetChoiceRow("Tipo de Save GBA", listOf("Auto", "SRAM", "F64", "F128", "EEP"), settings.gbaSaveType) { onUpdateSettings(settings.copy(gbaSaveType = it)) }
+                                SetDivider()
+                                SetSwitchRow("Pular intro BIOS GBA", "Inicia o jogo diretamente sem logo", settings.gbaBiosSkip) { onUpdateSettings(settings.copy(gbaBiosSkip = it)) }
+                                SetDivider()
+                                SetSwitchRow("Otimizar Idle-Loop GBA", "Economiza CPU em esperas do jogo", settings.gbaIdleLoop) { onUpdateSettings(settings.copy(gbaIdleLoop = it)) }
                                 SetDivider()
                                 SetSwitchRow("Forçar RTC (Relógio)", "Ativa chip S-3511A mesmo sem tag no cabeçalho", settings.gbaRtcForce) { onUpdateSettings(settings.copy(gbaRtcForce = it)) }
                                 SetDivider()
@@ -1500,6 +1549,7 @@ fun SettingsModal(
                         }
                     }
                 }
+            }
             }
         }
     }

@@ -99,6 +99,36 @@ data class AppSettings(
     val themeId: Int = 0,           // 0=Ametista, 1=Grafite, 2=Índigo, 3=Esmeralda
     val linkPip: Boolean = true,
     val linkP2SeparateSav: Boolean = true,
+    val fpsLimitMode: Int = 0,      // 0=60 FPS, 1=59.7Hz Real, 2=Ilimitado
+    val vsyncMode: Boolean = true,
+    val integerScale: Boolean = false,
+    val vignette: Boolean = false,
+    val sharpness: Float = 0f,
+    val colorTemp: Int = 0,         // 0=Neutra, 1=Quente, 2=Fria
+    val gammaMode: Int = 0,         // 0=Padrão, 1=GBA Real, 2=Alto Contraste
+    val autoPauseBg: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    val hideNavBar: Boolean = true,
+    val confirmExit: Boolean = false,
+    val autoLoadLast: Boolean = false,
+    val saveToast: Boolean = true,
+    val cheatAutoApply: Boolean = true,
+    val dpadDiagonal: Boolean = true,
+    val hapticStrength: Int = 1,    // 0=Fraca, 1=Média, 2=Forte
+    val turboSpeed: Int = 1,        // 0=10Hz, 1=15Hz, 2=25Hz
+    val muteInFf: Boolean = false,
+    val audioBass: Float = 0f,
+    val audioStereoSep: Float = 1f,
+    val rewindInterval: Int = 1,    // 0=0.5s, 1=0.75s, 2=1.5s
+    val rewindSlots: Int = 1,       // 0=12, 1=24, 2=48
+    val gbaBiosSkip: Boolean = true,
+    val gbaIdleLoop: Boolean = true,
+    val gbBootRom: Boolean = false,
+    val gbColorizeDmg: Boolean = true,
+    val screenshotFmt: Int = 0,     // 0=PNG, 1=JPEG
+    val showBatteryIcon: Boolean = true,
+    val hudCompact: Boolean = false,
+    val gridColumns: Int = 0,       // 0=Auto, 1=3, 2=4, 3=5
     val lay: Map<String, LayoutItem> = emptyMap(),
     val layPort: Map<String, LayoutItem> = emptyMap(),
     val keymap: Map<String, Int> = emptyMap()
@@ -688,6 +718,36 @@ class AmethystStorage(private val ctx: Context) {
                 themeId = o.optInt("themeId", 0),
                 linkPip = o.optBoolean("linkPip", true),
                 linkP2SeparateSav = o.optBoolean("linkP2SeparateSav", true),
+                fpsLimitMode = o.optInt("fpsLimitMode", 0),
+                vsyncMode = o.optBoolean("vsyncMode", true),
+                integerScale = o.optBoolean("integerScale", false),
+                vignette = o.optBoolean("vignette", false),
+                sharpness = o.optDouble("sharpness", 0.0).toFloat(),
+                colorTemp = o.optInt("colorTemp", 0),
+                gammaMode = o.optInt("gammaMode", 0),
+                autoPauseBg = o.optBoolean("autoPauseBg", true),
+                keepScreenOn = o.optBoolean("keepScreenOn", true),
+                hideNavBar = o.optBoolean("hideNavBar", true),
+                confirmExit = o.optBoolean("confirmExit", false),
+                autoLoadLast = o.optBoolean("autoLoadLast", false),
+                saveToast = o.optBoolean("saveToast", true),
+                cheatAutoApply = o.optBoolean("cheatAutoApply", true),
+                dpadDiagonal = o.optBoolean("dpadDiagonal", true),
+                hapticStrength = o.optInt("hapticStrength", 1),
+                turboSpeed = o.optInt("turboSpeed", 1),
+                muteInFf = o.optBoolean("muteInFf", false),
+                audioBass = o.optDouble("audioBass", 0.0).toFloat(),
+                audioStereoSep = o.optDouble("audioStereoSep", 1.0).toFloat(),
+                rewindInterval = o.optInt("rewindInterval", 1),
+                rewindSlots = o.optInt("rewindSlots", 1),
+                gbaBiosSkip = o.optBoolean("gbaBiosSkip", true),
+                gbaIdleLoop = o.optBoolean("gbaIdleLoop", true),
+                gbBootRom = o.optBoolean("gbBootRom", false),
+                gbColorizeDmg = o.optBoolean("gbColorizeDmg", true),
+                screenshotFmt = o.optInt("screenshotFmt", 0),
+                showBatteryIcon = o.optBoolean("showBatteryIcon", true),
+                hudCompact = o.optBoolean("hudCompact", false),
+                gridColumns = o.optInt("gridColumns", 0),
                 lay = parseLayout(o.optJSONObject("lay")),
                 layPort = parseLayout(o.optJSONObject("layPort")),
                 keymap = keymap
@@ -751,6 +811,36 @@ class AmethystStorage(private val ctx: Context) {
             put("themeId", s.themeId)
             put("linkPip", s.linkPip)
             put("linkP2SeparateSav", s.linkP2SeparateSav)
+            put("fpsLimitMode", s.fpsLimitMode)
+            put("vsyncMode", s.vsyncMode)
+            put("integerScale", s.integerScale)
+            put("vignette", s.vignette)
+            put("sharpness", s.sharpness.toDouble())
+            put("colorTemp", s.colorTemp)
+            put("gammaMode", s.gammaMode)
+            put("autoPauseBg", s.autoPauseBg)
+            put("keepScreenOn", s.keepScreenOn)
+            put("hideNavBar", s.hideNavBar)
+            put("confirmExit", s.confirmExit)
+            put("autoLoadLast", s.autoLoadLast)
+            put("saveToast", s.saveToast)
+            put("cheatAutoApply", s.cheatAutoApply)
+            put("dpadDiagonal", s.dpadDiagonal)
+            put("hapticStrength", s.hapticStrength)
+            put("turboSpeed", s.turboSpeed)
+            put("muteInFf", s.muteInFf)
+            put("audioBass", s.audioBass.toDouble())
+            put("audioStereoSep", s.audioStereoSep.toDouble())
+            put("rewindInterval", s.rewindInterval)
+            put("rewindSlots", s.rewindSlots)
+            put("gbaBiosSkip", s.gbaBiosSkip)
+            put("gbaIdleLoop", s.gbaIdleLoop)
+            put("gbBootRom", s.gbBootRom)
+            put("gbColorizeDmg", s.gbColorizeDmg)
+            put("screenshotFmt", s.screenshotFmt)
+            put("showBatteryIcon", s.showBatteryIcon)
+            put("hudCompact", s.hudCompact)
+            put("gridColumns", s.gridColumns)
             put("lay", layoutToJson(s.lay))
             put("layPort", layoutToJson(s.layPort))
             put("keymap", kmObj)

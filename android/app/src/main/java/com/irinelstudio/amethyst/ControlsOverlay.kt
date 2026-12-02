@@ -672,25 +672,27 @@ private fun Dpad3D(
             }
         } else {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
+            // Margem interna de 6% para que o socket 3D e a inclinação nunca cortem as pontas
+            val pad = size.width * 0.06f
+            val w = size.width - pad * 2f
+            val h = size.height - pad * 2f
             val arm = w / 3f
             val rBezel = arm * 0.48f
             val rCap = arm * 0.36f
             val ext = arm * 0.13f
 
             // Socket outer bezel
-            drawRoundRect(Color(0xFF3B2D63), Offset(w * 0.28f, -h * 0.04f), Size(w * 0.44f, h * 1.08f), CornerRadius(rBezel))
-            drawRoundRect(Color(0xFF3B2D63), Offset(-w * 0.04f, h * 0.28f), Size(w * 1.08f, h * 0.44f), CornerRadius(rBezel))
+            drawRoundRect(Color(0xFF3B2D63), Offset(pad + w * 0.28f, pad - h * 0.03f), Size(w * 0.44f, h * 1.06f), CornerRadius(rBezel))
+            drawRoundRect(Color(0xFF3B2D63), Offset(pad - w * 0.03f, pad + h * 0.28f), Size(w * 1.06f, h * 0.44f), CornerRadius(rBezel))
 
             // Dark recessed well
-            drawRoundRect(Color(0xFF130E1F), Offset(w * 0.305f, -h * 0.02f), Size(w * 0.39f, h * 1.04f), CornerRadius(rCap))
-            drawRoundRect(Color(0xFF130E1F), Offset(-w * 0.02f, h * 0.305f), Size(w * 1.04f, h * 0.39f), CornerRadius(rCap))
+            drawRoundRect(Color(0xFF130E1F), Offset(pad + w * 0.305f, pad - h * 0.01f), Size(w * 0.39f, h * 1.02f), CornerRadius(rCap))
+            drawRoundRect(Color(0xFF130E1F), Offset(pad - w * 0.01f, pad + h * 0.305f), Size(w * 1.02f, h * 0.39f), CornerRadius(rCap))
 
             // 3D extrusion skirt
             val skirtY = ext * (0.28f + pr * 0.06f)
-            drawRoundRect(Color(0xFF1A1426), Offset(w * 0.333f, skirtY), Size(w * 0.334f, h), CornerRadius(rCap))
-            drawRoundRect(Color(0xFF1A1426), Offset(0f, h * 0.333f + skirtY), Size(w, h * 0.334f), CornerRadius(rCap))
+            drawRoundRect(Color(0xFF1A1426), Offset(pad + w * 0.333f, pad + skirtY), Size(w * 0.334f, h), CornerRadius(rCap))
+            drawRoundRect(Color(0xFF1A1426), Offset(pad, pad + h * 0.333f + skirtY), Size(w, h * 0.334f), CornerRadius(rCap))
         }
 
         // Raised 3D cross cap (GPU transform animated)
@@ -699,20 +701,21 @@ private fun Dpad3D(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val e = size.width / 3f * 0.14f
+                    val e = size.width / 3f * 0.12f
                     translationX = ry * e * 0.2f
-                    translationY = e * (-0.9f + pr * 0.6f) - rx * e * 0.2f
-                    rotationX = rx * 14f
-                    rotationY = ry * 14f
+                    translationY = e * (-0.75f + pr * 0.55f) - rx * e * 0.2f
+                    rotationX = rx * 12f
+                    rotationY = ry * 12f
                     cameraDistance = 12f * density
                 }
         ) {
-            val w = size.width
-            val h = size.height
+            val pad = size.width * 0.06f
+            val w = size.width - pad * 2f
+            val h = size.height - pad * 2f
             val arm = w / 3f
             val rCap = arm * 0.36f
-            drawRoundRect(capBrush, Offset(w * 0.333f, 0f), Size(w * 0.334f, h), CornerRadius(rCap))
-            drawRoundRect(capBrush, Offset(0f, h * 0.333f), Size(w, h * 0.334f), CornerRadius(rCap))
+            drawRoundRect(capBrush, Offset(pad + w * 0.333f, pad), Size(w * 0.334f, h), CornerRadius(rCap))
+            drawRoundRect(capBrush, Offset(pad, pad + h * 0.333f), Size(w, h * 0.334f), CornerRadius(rCap))
 
             // Center dish
             drawCircle(
@@ -872,32 +875,33 @@ private fun ShoulderButton3D(
         }
         return
     }
-    val ty by animateFloatAsState(if (pressed) 0.06f else -0.04f, tween(50), label = "trigPress")
+    val ty by animateFloatAsState(if (pressed) 0.06f else -0.05f, tween(50), label = "trigPress")
+    val pillShape = RoundedCornerShape(999.dp)
     val bezelBrush = remember { Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))) }
     val capBrushPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
     val capBrushNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
     Box(
         modifier = Modifier
             .size(width = width, height = height)
-            .clip(shape)
+            .clip(pillShape)
             .background(bezelBrush)
-            .border(3.dp, Color(0xFF3B2D63), shape),
+            .border(2.5.dp, Color(0xFF3B2D63), pillShape),
         contentAlignment = Alignment.Center
     ) {
-        // 3D base shadow rim (matching ActionButton3D & Dpad3D)
+        // 3D base shadow rim (estilo Start/A/B)
         Box(
             modifier = Modifier
-                .fillMaxSize(0.84f)
-                .graphicsLayer { translationY = size.height * 0.08f }
-                .clip(innerShape)
+                .fillMaxSize(0.86f)
+                .graphicsLayer { translationY = size.height * 0.07f }
+                .clip(pillShape)
                 .background(Color(0xFF2B1D4D))
         )
-        // Raised 3D cap (matching ActionButton3D)
+        // Raised 3D pill cap
         Box(
             modifier = Modifier
-                .fillMaxSize(0.84f)
+                .fillMaxSize(0.86f)
                 .graphicsLayer { translationY = size.height * ty }
-                .clip(innerShape)
+                .clip(pillShape)
                 .background(if (pressed) capBrushPressed else capBrushNormal),
             contentAlignment = Alignment.Center
         ) {
@@ -906,7 +910,7 @@ private fun ShoulderButton3D(
                 color = Color(0xFF23183A),
                 fontWeight = FontWeight.Black,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 16.sp
+                fontSize = 15.sp
             )
         }
     }
