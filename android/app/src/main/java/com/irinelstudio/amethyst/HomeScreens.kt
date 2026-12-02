@@ -1248,7 +1248,7 @@ fun SettingsModal(
 
                         SetSectionHeader("COMPORTAMENTO")
                         SetSectionCard {
-                            SetChoiceRow("Estilo dos botões", listOf("3D Clássico", "Simples (My Boy)"), settings.btnStyle) { onUpdateSettings(settings.copy(btnStyle = it)) }
+                            SetChoiceRow("Estilo dos botões", listOf("3D Clássico", "Simples"), settings.btnStyle) { onUpdateSettings(settings.copy(btnStyle = it)) }
                             SetDivider()
                             SetSwitchRow("Inverter botões A / B", "Troca a posição de A e B na tela", settings.swapAB) { onUpdateSettings(settings.copy(swapAB = it)) }
                             SetDivider()

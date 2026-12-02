@@ -93,7 +93,7 @@ data class AppSettings(
     val showFfBadge: Boolean = true,
     val confirmReset: Boolean = true,
     val quickResumeHub: Boolean = true,
-    val btnStyle: Int = 0,          // 0=3D Clássico, 1=Simples (My Boy)
+    val btnStyle: Int = 0,          // 0=3D Clássico, 1=Simples
     val swapAB: Boolean = false,
     val autoFireBtn: Boolean = false,
     val themeId: Int = 0,           // 0=Ametista, 1=Grafite, 2=Índigo, 3=Esmeralda
