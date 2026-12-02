@@ -943,6 +943,9 @@ bool CPU::swi_hle(u32 n) {
             }
             if (f & 0x80) {
                 for (u32 a = 0; a < 0x60; a += 2) bus.io[a >> 1] = 0;
+                bus.bg2_ref_x = bus.bg2_ref_y = bus.bg3_ref_x = bus.bg3_ref_y = 0;
+                bus.io[0x20 >> 1] = 0x0100; bus.io[0x26 >> 1] = 0x0100;
+                bus.io[0x30 >> 1] = 0x0100; bus.io[0x36 >> 1] = 0x0100;
             }
             return true;
         }
@@ -1587,6 +1590,8 @@ void GBA::reset() {
     apu_cyc_acc_ = 0;
     apu_prev_l_ = apu_prev_r_ = apu_curr_l_ = apu_curr_r_ = 0.0f;
     apu_lp_l_ = apu_lp_r_ = 0.0f;
+    apu_bq_z1_l_ = apu_bq_z2_l_ = 0.0f;
+    apu_bq_z1_r_ = apu_bq_z2_r_ = 0.0f;
     resamp_pos_ = pull_pos_ = 0.0;
     pull_prev_l_ = pull_prev_r_ = 0;
     dc_in_l_ = dc_in_r_ = dc_out_l_ = dc_out_r_ = 0.0f;
@@ -1655,19 +1660,29 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
             float sL = 0.0f, sR = 0.0f;
             bus.step_apu_32768(sL, sR);
 
-            // Filtro passa-baixa de reconstrução (~8 kHz @ 32768 Hz) para remover chiado de aliasing DirectSound/Ch4
-            apu_lp_l_ += (sL - apu_lp_l_) * 0.38f;
-            apu_lp_r_ += (sR - apu_lp_r_) * 0.38f;
+            // Filtro passa-baixa Butterworth 2ª ordem (~4.5 kHz @ 32768 Hz) para eliminar chiado de aliasing DirectSound (~13.4 kHz) sem abafar a música
+            static constexpr float kB0 = 0.113755f, kB1 = 0.227510f, kB2 = 0.113755f;
+            static constexpr float kA1 = -0.846058f, kA2 = 0.301077f;
+            const float fL = kB0 * sL + apu_bq_z1_l_;
+            apu_bq_z1_l_ = kB1 * sL - kA1 * fL + apu_bq_z2_l_;
+            apu_bq_z2_l_ = kB2 * sL - kA2 * fL;
+            const float fR = kB0 * sR + apu_bq_z1_r_;
+            apu_bq_z1_r_ = kB1 * sR - kA1 * fR + apu_bq_z2_r_;
+            apu_bq_z2_r_ = kB2 * sR - kA2 * fR;
+            apu_lp_l_ = fL;
+            apu_lp_r_ = fR;
 
             apu_prev_l_ = apu_curr_l_;
             apu_prev_r_ = apu_curr_r_;
-            apu_curr_l_ = apu_lp_l_;
-            apu_curr_r_ = apu_lp_r_;
+            apu_curr_l_ = fL;
+            apu_curr_r_ = fR;
 
             if (((apu_wr_ - apu_rd_) & kApuRingMask) < (u32)(kApuRingSize - 2)) {
                 const u32 idx = (apu_wr_ & kApuRingMask) * 2u;
-                apu_ring_[idx] = (int16_t)(sL * 32767.0f);
-                apu_ring_[idx + 1] = (int16_t)(sR * 32767.0f);
+                float cL = fL > 0.98f ? 0.98f : (fL < -0.98f ? -0.98f : fL);
+                float cR = fR > 0.98f ? 0.98f : (fR < -0.98f ? -0.98f : fR);
+                apu_ring_[idx] = (int16_t)(cL * 32767.0f);
+                apu_ring_[idx + 1] = (int16_t)(cR * 32767.0f);
                 ++apu_wr_;
             }
 
@@ -1822,8 +1837,8 @@ void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_pri
             int px = rx >> 8, py = ry >> 8;
             if (wrap) { px &= (dim - 1); py &= (dim - 1); }
             if (px >= 0 && py >= 0 && px < dim && py < dim) {
-                u8 tile = bus.vram[(scrbase + (py >> 3) * tpr + (px >> 3)) & 0x17FFF];
-                u8 cidx = bus.vram[(charbase + tile * 64 + (py & 7) * 8 + (px & 7)) & 0x17FFF];
+                u8 tile = bus.vram[(scrbase + (py >> 3) * tpr + (px >> 3)) & 0xFFFFu];
+                u8 cidx = bus.vram[(charbase + tile * 64 + (py & 7) * 8 + (px & 7)) & 0xFFFFu];
                 if (cidx) { out[x] = rgb555_lut_[rd<u16>(&bus.pal[cidx * 2]) & 0x7FFFu]; prio[x] = bg_prio; layer[x] = lbit; }
             }
         }
