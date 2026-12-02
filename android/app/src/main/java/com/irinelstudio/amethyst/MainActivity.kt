@@ -603,7 +603,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onResetGame = {
-                            if (settings.asv != 0) persistSram(true)
+                            persistSram(true)
                             NativeCore.reset()
                             activeGame?.let { g ->
                                 storage.loadSram(g.sramKey)?.let { NativeCore.setSram(it) }
@@ -861,11 +861,24 @@ class MainActivity : ComponentActivity() {
                 NativeCore.loadGbaBios(null)
             }
         }
+        if (g.sramKey.isEmpty()) {
+            val fixedKey = "${g.sys}:${g.id}"
+            val updatedGame = g.copy(sramKey = fixedKey)
+            games = games.map { if (it.id == g.id) updatedGame else it }
+            storage.saveGames(games)
+            return launchGame(updatedGame)
+        }
         NativeCore.loadRom(rom, forceModel)
         if (g.sys == "gba") {
             NativeCore.setGbaOptions(loadedSet.gbaSaveType, loadedSet.gbaRtcForce)
         }
-        storage.loadSram(g.sramKey)?.let { NativeCore.setSram(it) }
+        val loadedSav = storage.loadSram(g.sramKey)
+        if (loadedSav != null) {
+            NativeCore.setSram(loadedSav)
+            AppLog.info("Save carregado: ${g.title} (${loadedSav.size}B, key=${g.sramKey})")
+        } else {
+            AppLog.info("Sem save prévio: ${g.title} (key=${g.sramKey})")
+        }
         storage.loadRtc(g.sramKey)?.let { NativeCore.setRtcData(it) }
         NativeCore.setCheats(g.cheats.toTypedArray())
         applyPalette(loadedSet)
@@ -896,7 +909,7 @@ class MainActivity : ComponentActivity() {
         running = false
         NativeCore.setAudioPaused(true)
         persistPlaySession(captureCover = true)
-        if (settings.asv != 0) persistSram(true)
+        persistSram(true)
         if (settings.autoState) {
             activeGame?.let { g ->
                 NativeCore.saveState()?.let { storage.saveState(g.sramKey, it, 99) }
@@ -968,7 +981,7 @@ class MainActivity : ComponentActivity() {
         NativeCore.stopAudio()
         abandonFocus()
         persistPlaySession(captureCover = true)
-        if (settings.asv != 0) persistSram(true)
+        persistSram(true)
         if (linkActive) stopLinkSession()
         if (settings.autoState) {
             activeGame?.let { g ->
@@ -989,6 +1002,7 @@ class MainActivity : ComponentActivity() {
         if (linkActive) persistLinkP2(force)
         val sram = NativeCore.getSramIfDirty(force) ?: return
         storage.saveSram(g.sramKey, sram)
+        if (force) AppLog.info("Save gravado: ${g.title} (${sram.size}B, key=${g.sramKey})")
     }
 
     private fun persistPlaySession(captureCover: Boolean) {
