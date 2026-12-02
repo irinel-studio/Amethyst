@@ -47,6 +47,9 @@ inline uint32_t cc15(uint16_t c) {
 } // namespace
 
 GbCore::GbCore() {
+    for (int i = 0; i < 2048; ++i) {
+        invPeriod_[i] = 1.0f / static_cast<float>(2048 - i);
+    }
     rom_.assign(0x8000, 0);
     setDmgPalette(0);
     reset();
@@ -225,6 +228,10 @@ void GbCore::updatePages() {
     readPage_[0xD] = wram_ + sbOff_;
     readPage_[0xE] = wram_;
     readPage_[0xF] = nullptr;
+    for (int i = 0; i < 16; ++i) writePage_[i] = nullptr;
+    writePage_[0xC] = wram_;
+    writePage_[0xD] = wram_ + sbOff_;
+    writePage_[0xE] = wram_;
 }
 
 void GbCore::setBank(int b) {
@@ -361,6 +368,10 @@ uint8_t GbCore::rb(uint16_t a) const {
 }
 
 void GbCore::wb(uint16_t a, uint8_t v) {
+    if (uint8_t* wp = writePage_[a >> 12]) {
+        wp[a & 0x0FFF] = v;
+        return;
+    }
     if (a < 0x8000) {
         if (!mbc_) return;
         if (mbc_ == 2) {
@@ -474,6 +485,7 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 sb_ = (v & 7) ? (v & 7) : 1;
                 sbOff_ = static_cast<size_t>(sb_) << 12;
                 readPage_[0xD] = wram_ + sbOff_;
+                writePage_[0xD] = wram_ + sbOff_;
                 return;
             case 0xFF40: {
                 bool wasOn = (io_[0x40] & 128) != 0;
@@ -513,7 +525,7 @@ void GbCore::s16(int p, uint16_t v) {
 uint8_t GbCore::f8() {
     cyc_ += 4;
     const uint8_t* p = readPage_[pc_ >> 12];
-    uint8_t v = p ? p[pc_ & 0x0FFF] : rb(pc_);
+    uint8_t v = __builtin_expect(p != nullptr && !hasRomCheats_, 1) ? p[pc_ & 0x0FFF] : rb(pc_);
     pc_ = static_cast<uint16_t>(pc_ + 1);
     return v;
 }
@@ -837,19 +849,20 @@ void GbCore::lineCGB(int y) {
             int chunk = std::min(8 - startBit, xEnd - x);
             if (chunk == 8) {
                 uint16_t rowBits = static_cast<uint16_t>(kExpand.t[b0] | (kExpand.t[b1] << 1));
+                const uint32_t* palPtr = &bgc_[palO];
                 if (flX) {
                     for (int k = 0; k < 8; ++k) {
                         uint8_t ci = static_cast<uint8_t>((rowBits >> (k * 2)) & 3);
                         bgi_[x + k] = ci;
                         bga_[x + k] = pri;
-                        fb_[o + x + k] = bgc_[palO + ci];
+                        fb_[o + x + k] = palPtr[ci];
                     }
                 } else {
                     for (int k = 0; k < 8; ++k) {
                         uint8_t ci = static_cast<uint8_t>((rowBits >> ((7 - k) * 2)) & 3);
                         bgi_[x + k] = ci;
                         bga_[x + k] = pri;
-                        fb_[o + x + k] = bgc_[palO + ci];
+                        fb_[o + x + k] = palPtr[ci];
                     }
                 }
                 x += 8;
@@ -992,7 +1005,7 @@ void GbCore::gen(AudioEngine* audio, const AudioFrameParams& ap) {
     if (apu_.pw) {
         if (apu_.on[0]) {
             int x = ((io_[0x14] & 7) << 8) | io_[0x13];
-            float inc = ap.invS1 / static_cast<float>(2048 - x);
+            float inc = ap.invS1 * invPeriod_[x];
             if (inc < 0.5f) {
                 float ph = apu_.ph[0] + inc;
                 if (ph >= 1.0f) ph -= 1.0f;
@@ -1002,7 +1015,7 @@ void GbCore::gen(AudioEngine* audio, const AudioFrameParams& ap) {
         }
         if (apu_.on[1]) {
             int x = ((io_[0x19] & 7) << 8) | io_[0x18];
-            float inc = ap.invS1 / static_cast<float>(2048 - x);
+            float inc = ap.invS1 * invPeriod_[x];
             if (inc < 0.5f) {
                 float ph = apu_.ph[1] + inc;
                 if (ph >= 1.0f) ph -= 1.0f;
@@ -1012,7 +1025,7 @@ void GbCore::gen(AudioEngine* audio, const AudioFrameParams& ap) {
         }
         if (apu_.on[2]) {
             int x = ((io_[0x1E] & 7) << 8) | io_[0x1D];
-            float inc = ap.invS2 / static_cast<float>(2048 - x);
+            float inc = ap.invS2 * invPeriod_[x];
             if (inc < 0.5f) {
                 float ph = apu_.ph[2] + inc;
                 if (ph >= 1.0f) ph -= 1.0f;
@@ -1071,7 +1084,7 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
         }
     }
     div_ = static_cast<uint16_t>(div_ + c);
-    if (serialActive_) {
+    if (__builtin_expect(serialActive_, 0)) {
         serialCycles_ -= cp;
         if (serialCycles_ <= 0) {
             serialActive_ = false;
@@ -1114,7 +1127,7 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
         if ((L & 32) && (cgb_ || (L & 1)) && ly_ >= io_[0x4A] && (static_cast<int>(io_[0x4B]) - 7) < 160) {
             ++wly_;
         }
-        if (hon_) {
+        if (__builtin_expect(hon_, 0)) {
             hcopy(16);
             if (--hrem_ <= 0) hon_ = false;
         }

@@ -53,6 +53,8 @@ private:
     };
 
     const uint8_t* readPage_[16]{};
+    uint8_t* writePage_[16]{};
+    float invPeriod_[2048]{};
     bool frameDirty_ = true;
     std::vector<uint8_t> rom_;
     size_t romMask_ = 0x7FFF;
