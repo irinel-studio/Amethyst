@@ -127,7 +127,11 @@ fun ControlsAndEditorOverlay(
             val ty = l.y / 100f * hPx
             return baseMod
                 .offset { IntOffset(tx.roundToInt(), ty.roundToInt()) }
-                .graphicsLayer { scaleX = l.s; scaleY = l.s }
+                .graphicsLayer {
+                    scaleX = l.s
+                    scaleY = l.s
+                    if (alphaVal < 0.99f) alpha = alphaVal
+                }
                 .then(
                     if (editMode) {
                         val isSel = selectedEd == key
@@ -159,7 +163,8 @@ fun ControlsAndEditorOverlay(
         }
 
         if (alphaVal > 0f) {
-            Box(modifier = Modifier.fillMaxSize().alpha(alphaVal)) {
+            // Sem .alpha() no container full-screen (evita offscreen FBO na GPU Mali; alpha aplicado por botão no graphicsLayer)
+            Box(modifier = Modifier.fillMaxSize()) {
                 // 3D D-Pad
                 val dpSizeDp = with(density) { (baseC * 3f).toDp() }
                 val dpBottomPad = if (isLandscape) 22.dp else 76.dp
@@ -638,6 +643,7 @@ private fun Dpad3D(
         )
     ) {
         if (simpleStyle) {
+            val triPath = remember { Path() }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -649,15 +655,15 @@ private fun Dpad3D(
                 drawRoundRect(Color(0x66FFFFFF), Offset(0f, h * 0.333f), Size(w, h * 0.334f), CornerRadius(r), style = Stroke(width = 2.5f))
                 fun tri(cx: Float, cy: Float, active: Boolean, dir: Int) {
                     val s = arm * 0.2f
-                    val p = Path()
+                    triPath.reset()
                     when (dir) {
-                        0 -> { p.moveTo(cx, cy - s); p.lineTo(cx + s, cy + s); p.lineTo(cx - s, cy + s) }
-                        1 -> { p.moveTo(cx, cy + s); p.lineTo(cx + s, cy - s); p.lineTo(cx - s, cy - s) }
-                        2 -> { p.moveTo(cx - s, cy); p.lineTo(cx + s, cy - s); p.lineTo(cx + s, cy + s) }
-                        else -> { p.moveTo(cx + s, cy); p.lineTo(cx - s, cy - s); p.lineTo(cx - s, cy + s) }
+                        0 -> { triPath.moveTo(cx, cy - s); triPath.lineTo(cx + s, cy + s); triPath.lineTo(cx - s, cy + s) }
+                        1 -> { triPath.moveTo(cx, cy + s); triPath.lineTo(cx + s, cy - s); triPath.lineTo(cx - s, cy - s) }
+                        2 -> { triPath.moveTo(cx - s, cy); triPath.lineTo(cx + s, cy - s); triPath.lineTo(cx + s, cy + s) }
+                        else -> { triPath.moveTo(cx + s, cy); triPath.lineTo(cx - s, cy - s); triPath.lineTo(cx - s, cy + s) }
                     }
-                    p.close()
-                    drawPath(p, if (active) Color(0xFFFFFFFF) else Color(0x88FFFFFF))
+                    triPath.close()
+                    drawPath(triPath, if (active) Color(0xFFFFFFFF) else Color(0x88FFFFFF))
                 }
                 tri(w * 0.5f, arm * 0.5f, (mask and 4) != 0, 0)
                 tri(w * 0.5f, arm * 2.5f, (mask and 8) != 0, 1)
@@ -688,6 +694,7 @@ private fun Dpad3D(
         }
 
         // Raised 3D cross cap (GPU transform animated)
+        val capBrush = remember { Brush.verticalGradient(listOf(Color(0xFF49405E), Color(0xFF322A44), Color(0xFF272136))) }
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -704,7 +711,6 @@ private fun Dpad3D(
             val h = size.height
             val arm = w / 3f
             val rCap = arm * 0.36f
-            val capBrush = Brush.verticalGradient(listOf(Color(0xFF49405E), Color(0xFF322A44), Color(0xFF272136)))
             drawRoundRect(capBrush, Offset(w * 0.333f, 0f), Size(w * 0.334f, h), CornerRadius(rCap))
             drawRoundRect(capBrush, Offset(0f, h * 0.333f), Size(w, h * 0.334f), CornerRadius(rCap))
 
@@ -786,10 +792,14 @@ private fun ActionButton3D(
         return
     }
 
+    val bezelBrush = remember { Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))) }
+    val capBrushPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
+    val capBrushNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
+
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))))
+            .background(bezelBrush)
             .border(3.dp, Color(0xFF3B2D63), CircleShape)
             .then(baseTouchMod),
         contentAlignment = Alignment.Center
@@ -808,12 +818,7 @@ private fun ActionButton3D(
                 .fillMaxSize(0.84f)
                 .graphicsLayer { translationY = size.height * ty }
                 .clip(CircleShape)
-                .background(
-                    Brush.verticalGradient(
-                        if (pressed) listOf(Color(0xFF7D5EC0), Color(0xFF51358A))
-                        else listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))
-                    )
-                ),
+                .background(if (pressed) capBrushPressed else capBrushNormal),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -868,11 +873,14 @@ private fun ShoulderButton3D(
         return
     }
     val ty by animateFloatAsState(if (pressed) 0.06f else -0.04f, tween(50), label = "trigPress")
+    val bezelBrush = remember { Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))) }
+    val capBrushPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
+    val capBrushNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
     Box(
         modifier = Modifier
             .size(width = width, height = height)
             .clip(shape)
-            .background(Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))))
+            .background(bezelBrush)
             .border(3.dp, Color(0xFF3B2D63), shape),
         contentAlignment = Alignment.Center
     ) {
@@ -890,12 +898,7 @@ private fun ShoulderButton3D(
                 .fillMaxSize(0.84f)
                 .graphicsLayer { translationY = size.height * ty }
                 .clip(innerShape)
-                .background(
-                    Brush.verticalGradient(
-                        if (pressed) listOf(Color(0xFF7D5EC0), Color(0xFF51358A))
-                        else listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))
-                    )
-                ),
+                .background(if (pressed) capBrushPressed else capBrushNormal),
             contentAlignment = Alignment.Center
         ) {
             Text(

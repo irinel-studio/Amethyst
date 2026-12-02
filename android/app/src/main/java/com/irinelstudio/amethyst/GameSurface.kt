@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.roundToInt
 
 class RewindBuffer(private val capacity: Int = 24) {
     private val ring = ArrayDeque<ByteArray>(capacity)
@@ -97,6 +98,39 @@ class AmethystRenderer(
     }
 }
 
+private fun applyMaliSurfaceScale(view: GLSurfaceView, viewW: Int, viewH: Int, resScale: Int, fx: Int) {
+    if (viewW <= 0 || viewH <= 0) return
+    var targetW = viewW
+    var targetH = viewH
+    val useFull = (resScale == 1) || (resScale == 0 && fx != 0)
+    if (!useFull) {
+        when (resScale) {
+            2 -> {
+                targetW = (viewW * 0.75f).roundToInt().coerceAtLeast(minOf(viewW, 480))
+                targetH = (viewH * (targetW.toFloat() / viewW)).roundToInt().coerceAtLeast(1)
+            }
+            3 -> {
+                targetW = (viewW * 0.50f).roundToInt().coerceAtLeast(minOf(viewW, 400))
+                targetH = (viewH * (targetW.toFloat() / viewW)).roundToInt().coerceAtLeast(1)
+            }
+            else -> {
+                if (viewW > 960) {
+                    targetW = 960
+                    targetH = (viewH * (960f / viewW)).roundToInt().coerceAtLeast(1)
+                }
+            }
+        }
+    }
+    val key = "$viewW:$viewH:$targetW:$targetH:$useFull"
+    if (view.tag == key) return
+    view.tag = key
+    if (useFull || (targetW == viewW && targetH == viewH)) {
+        view.holder.setSizeFromLayout()
+    } else {
+        view.holder.setFixedSize(targetW, targetH)
+    }
+}
+
 @Composable
 fun GameGlSurface(
     modifier: Modifier = Modifier,
@@ -110,11 +144,17 @@ fun GameGlSurface(
     onPipTick: () -> Unit = {},
     onViewReady: (GLSurfaceView) -> Unit
 ) {
+    val curSettings = getSettings()
+    val curRunning = getRunning()
     AndroidView(
         modifier = modifier,
         factory = { ctx: Context ->
             GLSurfaceView(ctx).apply {
                 setEGLContextClientVersion(3)
+                try {
+                    // EGL 888-0-0-0 elimina Depth/Stencil/Alpha do tile buffer da GPU Mali TBDR
+                    setEGLConfigChooser(8, 8, 8, 0, 0, 0)
+                } catch (_: Exception) {}
                 preserveEGLContextOnPause = true
                 setRenderer(
                     AmethystRenderer(
@@ -128,8 +168,22 @@ fun GameGlSurface(
                         onPipTick = onPipTick
                     )
                 )
-                renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                addOnLayoutChangeListener { v, left, top, right, bottom, _, _, _, _ ->
+                    val sNow = getSettings()
+                    applyMaliSurfaceScale(v as GLSurfaceView, right - left, bottom - top, sNow.resScale, sNow.fx)
+                }
+                renderMode = if (getRunning()) GLSurfaceView.RENDERMODE_CONTINUOUSLY else GLSurfaceView.RENDERMODE_WHEN_DIRTY
                 onViewReady(this)
+            }
+        },
+        update = { view ->
+            val targetMode = if (curRunning) GLSurfaceView.RENDERMODE_CONTINUOUSLY else GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            if (view.renderMode != targetMode) {
+                view.renderMode = targetMode
+            }
+            applyMaliSurfaceScale(view, view.width, view.height, curSettings.resScale, curSettings.fx)
+            if (!curRunning) {
+                view.requestRender()
             }
         }
     )

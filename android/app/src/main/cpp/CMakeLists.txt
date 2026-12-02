@@ -18,6 +18,10 @@ target_compile_options(amethyst PRIVATE
     -fno-exceptions
     -fno-rtti
     -fomit-frame-pointer
+    -fvisibility=hidden
+    -fno-math-errno
+    -ffp-contract=fast
+    -funroll-loops
     -flto
     -Wall
     -Wextra
@@ -25,6 +29,8 @@ target_compile_options(amethyst PRIVATE
 
 target_link_options(amethyst PRIVATE
     -flto
+    -Wl,--gc-sections
+    -Wl,--exclude-libs,ALL
 )
 
 target_link_libraries(amethyst

@@ -100,7 +100,7 @@ private val GbcColor = Color(0xFFA283EE)
 private val GbaColor = Color(0xFF63B3ED)
 
 private object CoverBmpCache {
-    val lru = LruCache<String, ImageBitmap>(48)
+    val lru = LruCache<String, ImageBitmap>(36)
 }
 
 @Composable
@@ -118,7 +118,18 @@ fun rememberDiskBitmap(path: String): ImageBitmap? {
                     try {
                         val f = File(path)
                         if (f.exists()) {
-                            BitmapFactory.decodeFile(path)?.asImageBitmap()?.also {
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(path, bounds)
+                            var sample = 1
+                            val maxDim = 512
+                            while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+                                sample *= 2
+                            }
+                            val opts = BitmapFactory.Options().apply {
+                                inSampleSize = sample
+                                inPreferredConfig = Bitmap.Config.ARGB_8888
+                            }
+                            BitmapFactory.decodeFile(path, opts)?.asImageBitmap()?.also {
                                 CoverBmpCache.lru.put(path, it)
                             }
                         } else null
@@ -184,13 +195,14 @@ fun AmethystHomeScreen(
             .fillMaxSize()
             .background(BgDark)
     ) {
-        // Ambient cover backdrop
+        // Ambient cover backdrop (usa alpha nativo do Image sem FBO offscreen full-screen na GPU Mali)
         if (bgBitmap != null) {
             Image(
                 bitmap = bgBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().alpha(0.32f)
+                alpha = 0.32f,
+                modifier = Modifier.fillMaxSize()
             )
         }
         Box(
@@ -1328,6 +1340,8 @@ fun SettingsModal(
 
                         SetSectionHeader("DESEMPENHO E VELOCIDADE")
                         SetSectionCard {
+                            SetChoiceRow("Escala GPU Mali", listOf("Auto", "100%", "75%", "50%"), settings.resScale) { onUpdateSettings(settings.copy(resScale = it)) }
+                            SetDivider()
                             SetChoiceRow("Pular quadros", listOf("Não", "Auto", "1", "2"), settings.fs) { onUpdateSettings(settings.copy(fs = it)) }
                             SetDivider()
                             SetChoiceRow("Velocidade Turbo", listOf("2x", "3x", "4x", "6x", "8x", "10x"), settings.spd) { onUpdateSettings(settings.copy(spd = it)) }

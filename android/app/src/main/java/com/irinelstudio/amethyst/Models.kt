@@ -75,6 +75,7 @@ data class AppSettings(
     val spd: Int = 2,     // 0=2x, 1=3x, 2=4x
     val slowMo: Boolean = false,
     val batSaver: Boolean = false,
+    val resScale: Int = 0, // 0=Auto Mali, 1=100%, 2=75%, 3=50% Batata
     val vol: Float = 1.0f, // up to 1.5f boost
     val mute: Boolean = false,
     val aq: Int = 1,      // 0=Econômica, 1=Padrão
@@ -663,6 +664,7 @@ class AmethystStorage(private val ctx: Context) {
                 spd = o.optInt("spd", 2),
                 slowMo = o.optBoolean("slowMo", false),
                 batSaver = o.optBoolean("batSaver", false),
+                resScale = o.optInt("resScale", 0),
                 vol = o.optDouble("vol", 1.0).toFloat().coerceIn(0f, 1.5f),
                 mute = o.optBoolean("mute", false),
                 aq = o.optInt("aq", 1),
@@ -725,6 +727,7 @@ class AmethystStorage(private val ctx: Context) {
             put("spd", s.spd)
             put("slowMo", s.slowMo)
             put("batSaver", s.batSaver)
+            put("resScale", s.resScale)
             put("vol", s.vol.toDouble())
             put("mute", s.mute)
             put("aq", s.aq)

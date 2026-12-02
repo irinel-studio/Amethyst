@@ -10,7 +10,9 @@ public:
     void destroy();
 
 private:
-    GLuint prog_ = 0;
+    GLuint progFast_ = 0;
+    GLuint progFx_ = 0;
+    GLuint activeProg_ = 0;
     GLuint tex_[2]{0, 0};
     int curTex_ = 0;
     int fbW_ = 160;
