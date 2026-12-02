@@ -36,13 +36,21 @@ jobs:
             echo "$KEYSTORE_B64" | base64 -d > /tmp/amethyst.p12
             export AMETHYST_KEYSTORE=/tmp/amethyst.p12
           fi
-          gradle assembleRelease --no-daemon
+          gradle assembleRelease assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk Amethyst-release.apk
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk Amethyst-release.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk Amethyst-debug.apk
 
       - name: Upload Amethyst APK
         uses: actions/upload-artifact@v4
         with:
           name: Amethyst-APK
           path: Amethyst-release.apk
+
+      - name: Upload Amethyst Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amethyst-Debug-APK
+          path: Amethyst-debug.apk

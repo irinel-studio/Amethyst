@@ -61,6 +61,9 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            ndk {
+                abiFilters += "x86_64"
+            }
         }
     }
 
