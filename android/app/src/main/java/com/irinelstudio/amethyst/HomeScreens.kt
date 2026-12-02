@@ -804,6 +804,9 @@ fun SettingsModal(
     onEditLayout: () -> Unit,
     onPickFolder: () -> Unit,
     onPickFiles: () -> Unit,
+    hasGbaBios: Boolean = false,
+    onPickGbaBios: () -> Unit = {},
+    onClearGbaBios: () -> Unit = {},
     onClearStates: () -> Unit,
     onResetDefaults: () -> Unit,
     mappingKeyTarget: String?,
@@ -1253,7 +1256,7 @@ fun SettingsModal(
                     "Vídeo" -> {
                         SetSectionHeader("TELA E PROPORÇÃO")
                         SetSectionCard {
-                            SetChoiceRow("Proporção", listOf("Original", "Preencher"), settings.fit) { onUpdateSettings(settings.copy(fit = it)) }
+                            SetChoiceRow("Proporção", listOf("Original", "Preencher", "Pixel"), settings.fit) { onUpdateSettings(settings.copy(fit = it)) }
                             SetDivider()
                             SetSwitchRow("Moldura do portátil", "Exibir borda ao redor da tela 10:9", settings.bezel) { onUpdateSettings(settings.copy(bezel = it)) }
                             SetDivider()
@@ -1269,14 +1272,18 @@ fun SettingsModal(
 
                         SetSectionHeader("CALIBRAÇÃO DE COR")
                         SetSectionCard {
+                            SetSwitchRow("Correção de Cor LCD", "Compensa cores estouradas de GBC/GBA na tela OLED", settings.lcdColor) { onUpdateSettings(settings.copy(lcdColor = it)) }
+                            SetDivider()
                             SetSliderPref("Brilho", "${(settings.bright * 100).toInt()}%", settings.bright, 0.7f..1.3f) { onUpdateSettings(settings.copy(bright = it)) }
                             SetDivider()
                             SetSliderPref("Contraste", "${(settings.contrast * 100).toInt()}%", settings.contrast, 0.7f..1.4f) { onUpdateSettings(settings.copy(contrast = it)) }
                             SetDivider()
                             SetSliderPref("Saturação", "${(settings.sat * 100).toInt()}%", settings.sat, 0.5f..1.4f) { onUpdateSettings(settings.copy(sat = it)) }
-                            SetDivider()
-                            SetChoiceRow("Paleta GB", listOf("Verde", "Cinza", "Âmbar", "Contraste", "Custom"), settings.pal) { onUpdateSettings(settings.copy(pal = it)) }
-                            if (settings.pal == 4) {
+                            if (settingsSys != "gba") {
+                                SetDivider()
+                                SetChoiceRow("Paleta GB", listOf("Verde", "Cinza", "Âmbar", "Contraste", "Custom"), settings.pal) { onUpdateSettings(settings.copy(pal = it)) }
+                            }
+                            if (settingsSys != "gba" && settings.pal == 4) {
                                 SetDivider()
                                 val presets = listOf(0xFF9BBC0FL, 0xFF8BAC0FL, 0xFF306230L, 0xFF0F380FL, 0xFFE6D6FFL, 0xFF9A78E6L, 0xFF4B327EL, 0xFF18102CL, 0xFFFFFFFFL, 0xFFFFB86CL, 0xFF8F3D00L, 0xFF220B00L)
                                 Row(
@@ -1327,6 +1334,8 @@ fun SettingsModal(
                             SetDivider()
                             SetChoiceRow("Qualidade", listOf("Econômica", "Padrão"), settings.aq) { onUpdateSettings(settings.copy(aq = it)) }
                             SetDivider()
+                            SetChoiceRow("Filtro de Som", listOf("Nítido", "Suave", "Puro"), settings.audioFilter) { onUpdateSettings(settings.copy(audioFilter = it)) }
+                            SetDivider()
                             SetChoiceRow("Buffer", listOf("Baixo", "Normal", "Seguro"), settings.lat) { onUpdateSettings(settings.copy(lat = it)) }
                             SetDivider()
                             SetSwitchRow("Pausar em chamadas", "Respeitar foco de áudio do sistema", settings.audioFocus) { onUpdateSettings(settings.copy(audioFocus = it)) }
@@ -1342,6 +1351,21 @@ fun SettingsModal(
                             if (settingsSys != "gba") {
                                 SetDivider()
                                 SetChoiceRow("Modelo de hardware", listOf("Auto", "DMG", "CGB"), settings.sysm) { onUpdateSettings(settings.copy(sysm = it)) }
+                            } else {
+                                SetDivider()
+                                SetChoiceRow("Tipo de Save GBA", listOf("Auto", "SRAM", "F64", "F128", "EEP"), settings.gbaSaveType) { onUpdateSettings(settings.copy(gbaSaveType = it)) }
+                                SetDivider()
+                                SetSwitchRow("Forçar RTC (Relógio)", "Ativa chip S-3511A mesmo sem tag no cabeçalho", settings.gbaRtcForce) { onUpdateSettings(settings.copy(gbaRtcForce = it)) }
+                                SetDivider()
+                                SetPrefButton(
+                                    if (hasGbaBios) "BIOS GBA: Externa Ativa (Trocar)" else "Importar gba_bios.bin (Opcional)",
+                                    if (hasGbaBios) "Toque para escolher outra BIOS de 16KB" else "Padrão usa BIOS HLE 100% original do Amethyst",
+                                    onClick = onPickGbaBios
+                                )
+                                if (hasGbaBios) {
+                                    SetDivider()
+                                    SetPrefButton("Remover BIOS externa", "Voltar a usar BIOS HLE integrada", danger = true, onClick = onClearGbaBios)
+                                }
                             }
                         }
 

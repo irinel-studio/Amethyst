@@ -19,6 +19,7 @@ uniform lowp sampler2D tp;
 uniform mediump vec2 k;
 uniform mediump float g;
 uniform mediump vec3 adj;
+uniform lowp float lcd;
 in mediump vec2 v;
 in mediump vec2 w;
 out lowp vec4 o;
@@ -26,6 +27,14 @@ void main() {
     lowp vec3 c = texture(t, v).rgb;
     if (g > 0.01) {
         c = mix(c, texture(tp, v).rgb, g);
+    }
+    if (lcd > 0.5) {
+        c = pow(max(c, vec3(0.0)), vec3(1.16));
+        c = vec3(
+            0.86 * c.r + 0.10 * c.g + 0.04 * c.b,
+            0.05 * c.r + 0.85 * c.g + 0.10 * c.b,
+            0.02 * c.r + 0.12 * c.g + 0.86 * c.b
+        );
     }
     if (adj.x != 1.0 || adj.y != 1.0 || adj.z != 1.0) {
         c = (c - 0.5) * adj.y + 0.5;
@@ -69,6 +78,7 @@ void GlRenderer::init() {
     uR_ = glGetUniformLocation(prog_, "r");
     uGhost_ = glGetUniformLocation(prog_, "g");
     uAdj_ = glGetUniformLocation(prog_, "adj");
+    uLcd_ = glGetUniformLocation(prog_, "lcd");
 
     glGenVertexArrays(1, &vao_);
     glBindVertexArray(vao_);
@@ -159,6 +169,7 @@ void GlRenderer::render(const uint32_t* fb, int fbW, int fbH, bool linearFilter,
     if (fx_ != fxMask) {
         fx_ = fxMask;
         glUniform2f(uK_, (fxMask & 2) ? 0.45f : 0.0f, (fxMask & 1) ? 0.55f : 0.0f);
+        glUniform1f(uLcd_, (fxMask & 4) ? 1.0f : 0.0f);
     }
     if (lastGhost_ != ghost) {
         lastGhost_ = ghost;

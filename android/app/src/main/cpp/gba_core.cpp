@@ -118,7 +118,19 @@ const u8* Bus::save_data() const {
 size_t Bus::save_size() const {
     if (has_eeprom_ && !eeprom_.empty()) return eeprom_.size();
     if (save_kind != 0 && !flash.empty()) return flash.size();
-    return sram.size();
+    return 0x8000u; // 32KB SRAM padrão GBA
+}
+
+void Bus::apply_save_override(int kind) {
+    if (kind == 1) { // SRAM
+        save_kind = 0; has_eeprom_ = false; flash.clear(); eeprom_.clear();
+    } else if (kind == 2) { // Flash 64K
+        save_kind = 1; has_eeprom_ = false; eeprom_.clear(); flash.assign(64 * 1024, 0xFF);
+    } else if (kind == 3) { // Flash 128K
+        save_kind = 2; has_eeprom_ = false; eeprom_.clear(); flash.assign(128 * 1024, 0xFF);
+    } else if (kind == 4) { // EEPROM
+        save_kind = 0; has_eeprom_ = true; flash.clear(); eeprom_.assign(8192, 0xFF);
+    }
 }
 
 void Bus::load_save_data(const u8* data, size_t len) {
@@ -303,7 +315,7 @@ template <class T> T Bus::read_slow(u32 a) {
                     b = full < flash.size() ? flash[full] : 0xFF;
                 }
             } else {
-                b = sram[off];
+                b = sram[off & 0x7FFFu];
             }
             return (T)((u32)b * ((u32)(T)~T(0) / 255u));
         }
@@ -416,7 +428,7 @@ template <class T> void Bus::write_slow(u32 a, T v) {
                     flash_state = 0;
                 } else flash_state = 0;
             } else {
-                sram[off] = b;
+                sram[off & 0x7FFFu] = b;
                 save_dirty = true;
             }
             break;
@@ -738,8 +750,8 @@ void Bus::step_apu_32768(float& outL, float& outR) {
         if (sndL & (0x1000 << c)) pL += chS[c];
         if (sndL & (0x0100 << c)) pR += chS[c];
     }
-    pL *= ((float)((sndL >> 4) & 7) / 7.0f) * 0.06f * psgScale;
-    pR *= ((float)(sndL & 7) / 7.0f) * 0.06f * psgScale;
+    pL *= ((float)((sndL >> 4) & 7) / 7.0f) * 0.085f * psgScale;
+    pR *= ((float)(sndL & 7) / 7.0f) * 0.085f * psgScale;
 
     float dsL = 0.0f, dsR = 0.0f;
     if (sndH & 0x0300) {
@@ -1099,7 +1111,10 @@ void CPU::undefined() { enter_exception(0x1B, 0x04, r[15]); }
 
 // ---- SWI (HLE de algumas funções da BIOS) -----------------------------------
 void CPU::do_swi(u32 n) {
-    if (!bus.bios_loaded && swi_hle(n)) return;
+    if (!bus.bios_loaded && swi_hle(n)) {
+        bus.last_bios_op = 0xE3A02004u;
+        return;
+    }
     enter_exception(0x13, 0x08, r[15]);
 }
 
@@ -1899,15 +1914,21 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
             float sL = 0.0f, sR = 0.0f;
             bus.step_apu_32768(sL, sR);
 
-            // Filtro passa-baixa Butterworth 2ª ordem (~4.5 kHz @ 32768 Hz) para eliminar chiado de aliasing DirectSound (~13.4 kHz) sem abafar a música
-            static constexpr float kB0 = 0.113755f, kB1 = 0.227510f, kB2 = 0.113755f;
-            static constexpr float kA1 = -0.846058f, kA2 = 0.301077f;
-            const float fL = kB0 * sL + apu_bq_z1_l_;
-            apu_bq_z1_l_ = kB1 * sL - kA1 * fL + apu_bq_z2_l_;
-            apu_bq_z2_l_ = kB2 * sL - kA2 * fL;
-            const float fR = kB0 * sR + apu_bq_z1_r_;
-            apu_bq_z1_r_ = kB1 * sR - kA1 * fR + apu_bq_z2_r_;
-            apu_bq_z2_r_ = kB2 * sR - kA2 * fR;
+            float fL = sL, fR = sR;
+            if (audio_filter_ != 2) {
+                // Butterworth 2ª ordem @ 32768 Hz: 0 = Nítido (~8.0 kHz), 1 = Suave (~4.5 kHz)
+                const float b0 = (audio_filter_ == 1) ? 0.113755f : 0.282462f;
+                const float b1 = (audio_filter_ == 1) ? 0.227510f : 0.564924f;
+                const float b2 = b0;
+                const float a1 = (audio_filter_ == 1) ? -0.846058f : -0.042038f;
+                const float a2 = (audio_filter_ == 1) ? 0.301077f : 0.171886f;
+                fL = b0 * sL + apu_bq_z1_l_;
+                apu_bq_z1_l_ = b1 * sL - a1 * fL + apu_bq_z2_l_;
+                apu_bq_z2_l_ = b2 * sL - a2 * fL;
+                fR = b0 * sR + apu_bq_z1_r_;
+                apu_bq_z1_r_ = b1 * sR - a1 * fR + apu_bq_z2_r_;
+                apu_bq_z2_r_ = b2 * sR - a2 * fR;
+            }
             apu_lp_l_ = fL;
             apu_lp_r_ = fR;
 

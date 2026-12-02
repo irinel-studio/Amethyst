@@ -21,6 +21,7 @@ private:
     GLint uTexPrev_ = -1;
     GLint uGhost_ = -1;
     GLint uAdj_ = -1;
+    GLint uLcd_ = -1;
     bool linear_ = false;
     int fx_ = -1;
     float lastGhost_ = -1.0f;

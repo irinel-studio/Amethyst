@@ -422,6 +422,22 @@ Java_com_irinelstudio_amethyst_NativeCore_setAudioPaused(JNIEnv*, jclass, jboole
     gAudio.setPaused(paused);
 }
 
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_setAudioFilter(JNIEnv*, jclass, jint mode) {
+    gGba.set_audio_filter(mode);
+    gCore.setAudioFilter(mode);
+    gCore2.setAudioFilter(mode);
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_setGbaOptions(JNIEnv*, jclass, jint saveType, jboolean forceRtc) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    if (gIsGba) {
+        if (saveType > 0) gGba.bus.apply_save_override(saveType);
+        if (forceRtc) gGba.bus.has_rtc = true;
+    }
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_getSramIfDirty(JNIEnv* env, jclass, jboolean force) {
     std::lock_guard<std::mutex> lk(gMutex);

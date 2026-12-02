@@ -21,6 +21,7 @@ public:
     void setCustomDmgPalette(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3);
     void setCheats(const std::vector<std::string>& codes);
     void setAutoSave(bool enabled) { autoSave_ = enabled; }
+    void setAudioFilter(int mode) { audioFilter_ = mode; } // 0=Nítido, 1=Suave, 2=Puro
 
     bool isEramDirty() const { return eramDirty_; }
     void clearEramDirty() { eramDirty_ = false; }
@@ -157,6 +158,9 @@ private:
     float ak_ = 0.0f;
     float hp0_ = 0.0f;
     float hp1_ = 0.0f;
+    float lp0_ = 0.0f;
+    float lp1_ = 0.0f;
+    int audioFilter_ = 0;
 
     void setBank(int b);
     void updatePages();

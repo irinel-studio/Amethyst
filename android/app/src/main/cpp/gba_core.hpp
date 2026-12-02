@@ -116,6 +116,7 @@ public:
     const u8* save_data() const;
     size_t    save_size() const;
     void      load_save_data(const u8* data, size_t len);
+    void      apply_save_override(int kind);       // 0=Auto, 1=SRAM, 2=Flash64, 3=Flash128, 4=EEPROM
     bool      serialize(std::vector<u8>& out) const;
     bool      deserialize(const u8* data, size_t len, size_t& pos);
 
@@ -317,6 +318,7 @@ public:
     void run_frame(AudioEngine* audio = nullptr, bool mute = false, float vol = 1.0f, int ffMul = 1, bool skipRender = false);
     int  pull_audio(int16_t* stereo, int frames, int out_sample_rate = 48000);
     void set_keys(u16 pressed_mask) { bus.keyinput = (u16)(~pressed_mask & 0x3FF); }
+    void set_audio_filter(int mode) { audio_filter_ = mode; } // 0=Nítido 8kHz, 1=Suave 4.5kHz, 2=Puro
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
     std::vector<u8> save_state() const;
     bool load_state(const u8* data, size_t len);
@@ -347,6 +349,7 @@ private:
     double pull_pos_ = 0.0;
     int16_t pull_prev_l_ = 0, pull_prev_r_ = 0;
     float dc_in_l_ = 0.0f, dc_in_r_ = 0.0f, dc_out_l_ = 0.0f, dc_out_r_ = 0.0f;
+    int audio_filter_ = 0;
     int line_cycles_ = 0, vcount_ = 0, frame_cycles_ = 0;
     bool in_hblank_ = false;
 };

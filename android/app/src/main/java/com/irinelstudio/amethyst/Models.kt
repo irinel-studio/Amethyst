@@ -68,6 +68,7 @@ data class AppSettings(
     val bright: Float = 1.0f,
     val contrast: Float = 1.0f,
     val sat: Float = 1.0f,
+    val lcdColor: Boolean = false,
     val pal: Int = 0,     // 0..3 presets, 4=Custom
     val customPal: List<Long> = listOf(0xFF9BBC0FL, 0xFF8BAC0FL, 0xFF306230L, 0xFF0F380FL),
     val fs: Int = 1,      // 0=Não, 1=Auto, 2=1, 3=2
@@ -77,9 +78,12 @@ data class AppSettings(
     val vol: Float = 1.0f, // up to 1.5f boost
     val mute: Boolean = false,
     val aq: Int = 1,      // 0=Econômica, 1=Padrão
+    val audioFilter: Int = 0, // 0=Nítido, 1=Suave, 2=Puro
     val lat: Int = 1,     // 0=Baixo, 1=Normal, 2=Seguro
     val audioFocus: Boolean = true,
     val sysm: Int = 0,    // 0=Auto, 1=DMG, 2=CGB
+    val gbaSaveType: Int = 0, // 0=Auto, 1=SRAM, 2=Flash 64K, 3=Flash 128K, 4=EEPROM
+    val gbaRtcForce: Boolean = false,
     val asv: Int = 1,     // 0=Não, 1=15s, 2=Pausa
     val autoState: Boolean = false,
     val rewindOn: Boolean = true,
@@ -583,6 +587,7 @@ class AmethystStorage(private val ctx: Context) {
                 bright = o.optDouble("bright", 1.0).toFloat(),
                 contrast = o.optDouble("contrast", 1.0).toFloat(),
                 sat = o.optDouble("sat", 1.0).toFloat(),
+                lcdColor = o.optBoolean("lcdColor", false),
                 pal = o.optInt("pal", 0),
                 customPal = customPal,
                 fs = o.optInt("fs", 1),
@@ -592,9 +597,12 @@ class AmethystStorage(private val ctx: Context) {
                 vol = o.optDouble("vol", 1.0).toFloat().coerceIn(0f, 1.5f),
                 mute = o.optBoolean("mute", false),
                 aq = o.optInt("aq", 1),
+                audioFilter = o.optInt("audioFilter", 0),
                 lat = o.optInt("lat", 1),
                 audioFocus = o.optBoolean("audioFocus", true),
                 sysm = o.optInt("sysm", 0),
+                gbaSaveType = o.optInt("gbaSaveType", 0),
+                gbaRtcForce = o.optBoolean("gbaRtcForce", false),
                 asv = o.optInt("asv", 1),
                 autoState = o.optBoolean("autoState", false),
                 rewindOn = o.optBoolean("rewindOn", true),
@@ -641,6 +649,7 @@ class AmethystStorage(private val ctx: Context) {
             put("bright", s.bright.toDouble())
             put("contrast", s.contrast.toDouble())
             put("sat", s.sat.toDouble())
+            put("lcdColor", s.lcdColor)
             put("pal", s.pal)
             put("customPal", cpArr)
             put("fs", s.fs)
@@ -650,9 +659,12 @@ class AmethystStorage(private val ctx: Context) {
             put("vol", s.vol.toDouble())
             put("mute", s.mute)
             put("aq", s.aq)
+            put("audioFilter", s.audioFilter)
             put("lat", s.lat)
             put("audioFocus", s.audioFocus)
             put("sysm", s.sysm)
+            put("gbaSaveType", s.gbaSaveType)
+            put("gbaRtcForce", s.gbaRtcForce)
             put("asv", s.asv)
             put("autoState", s.autoState)
             put("rewindOn", s.rewindOn)

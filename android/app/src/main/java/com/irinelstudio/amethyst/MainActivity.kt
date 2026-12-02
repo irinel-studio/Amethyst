@@ -194,6 +194,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val pickGbaBios = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes != null && bytes.size == 16384) {
+                java.io.File(filesDir, "gba_bios.bin").writeBytes(bytes)
+                NativeCore.loadGbaBios(bytes)
+                showToast("BIOS GBA (16KB) ativada")
+            } else {
+                showToast("BIOS inválida (precisa ter exatamente 16KB)")
+            }
+        }
+    }
+
     private val exportBackupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
             contentResolver.openOutputStream(uri)?.use { storage.exportFullBackupZip(it) }
@@ -323,6 +336,11 @@ class MainActivity : ComponentActivity() {
                             val screenAspect = if (activeGame?.sys == "gba") 240f / 160f else 160f / 144f
                             val screenMod = if (settings.fit == 1 && !settings.bezel) {
                                 Modifier.fillMaxSize()
+                            } else if (settings.fit == 2) {
+                                val nw = if (activeGame?.sys == "gba") 240 else 160
+                                val nh = if (activeGame?.sys == "gba") 160 else 144
+                                val mult = minOf((zoneW / nw).toInt(), (zoneH / nh).toInt()).coerceAtLeast(1)
+                                with(density) { Modifier.size((nw * mult).toDp(), (nh * mult).toDp()) }
                             } else {
                                 val boxAspect = if (zoneH > 0f) zoneW / zoneH else screenAspect
                                 if (boxAspect > screenAspect) {
@@ -593,6 +611,13 @@ class MainActivity : ComponentActivity() {
                         },
                         onPickFolder = { pickFolder.launch(null) },
                         onPickFiles = { pickFiles.launch(arrayOf("*/*")) },
+                        hasGbaBios = java.io.File(filesDir, "gba_bios.bin").let { it.exists() && it.length() == 16384L },
+                        onPickGbaBios = { pickGbaBios.launch(arrayOf("*/*")) },
+                        onClearGbaBios = {
+                            java.io.File(filesDir, "gba_bios.bin").delete()
+                            NativeCore.loadGbaBios(null)
+                            showToast("Usando HLE original do Amethyst")
+                        },
                         onClearStates = {
                             storage.clearAllStates()
                             showToast("Estados salvos limpos")
@@ -717,6 +742,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyPalette(s: AppSettings) {
+        NativeCore.setAudioFilter(s.audioFilter)
         if (s.pal == 4 && s.customPal.size >= 4) {
             NativeCore.setCustomDmgPalette(
                 s.customPal[0].toInt(),
@@ -823,6 +849,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         NativeCore.loadRom(rom, forceModel)
+        if (g.sys == "gba") {
+            NativeCore.setGbaOptions(loadedSet.gbaSaveType, loadedSet.gbaRtcForce)
+        }
         storage.loadSram(g.sramKey)?.let { NativeCore.setSram(it) }
         storage.loadRtc(g.sramKey)?.let { NativeCore.setRtcData(it) }
         NativeCore.setCheats(g.cheats.toTypedArray())

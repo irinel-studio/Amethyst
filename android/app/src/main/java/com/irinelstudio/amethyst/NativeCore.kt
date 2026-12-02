@@ -36,6 +36,8 @@ object NativeCore {
     external fun startAudio(bufferMode: Int): Boolean
     external fun stopAudio()
     external fun setAudioPaused(paused: Boolean)
+    external fun setAudioFilter(mode: Int)
+    external fun setGbaOptions(saveType: Int, forceRtc: Boolean)
     external fun getSramIfDirty(force: Boolean): ByteArray?
     external fun setSram(sram: ByteArray)
     external fun getRtcData(): ByteArray?

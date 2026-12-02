@@ -1048,6 +1048,13 @@ void GbCore::gen(AudioEngine* audio, const AudioFrameParams& ap) {
     hp0_ += (l - hp0_) * 0.002f;
     hp1_ += (r - hp1_) * 0.002f;
     float sampleL = l - hp0_, sampleR = r - hp1_;
+    if (audioFilter_ != 2) {
+        const float alpha = (audioFilter_ == 1) ? 0.48f : 0.80f; // 0=Nítido (~11kHz), 1=Suave (~5kHz)
+        lp0_ += (sampleL - lp0_) * alpha;
+        lp1_ += (sampleR - lp1_) * alpha;
+        sampleL = lp0_;
+        sampleR = lp1_;
+    }
     audio->pushSample(sampleL, sampleR);
     if (ap.lowQ) audio->pushSample(sampleL, sampleR);
 }

@@ -68,7 +68,8 @@ class AmethystRenderer(
             fsMode = s.fs,
             batSaver = s.batSaver
         )
-        NativeCore.glRender(s.lin == 1, s.fx, s.ghost, s.bright, s.contrast, s.sat)
+        val fxFlags = s.fx or (if (s.lcdColor) 4 else 0)
+        NativeCore.glRender(s.lin == 1, fxFlags, s.ghost, s.bright, s.contrast, s.sat)
 
         if (running) {
             val delta = NativeCore.consumeFrameDelta()
