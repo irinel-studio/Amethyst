@@ -108,6 +108,8 @@ public:
     u16  keyinput = 0x3FF;                         // ativo em 0
     bool halted = false;
     bool bios_loaded = false;
+    u32  last_bios_op = 0xE129F000u;
+    u32  cpu_pc = 0x08000000u;
 
 private:
     u8  read_slow8(u32 a);
@@ -268,9 +270,9 @@ public:
 private:
     void advance_video(int cycles, bool skipRender);
     void render_scanline(int y);
-    void draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask);
-    void draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask);
-    void draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* obj_win, const u8* win_mask, bool check_win, bool* has_semi = nullptr);
+    void draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_col, u8* under_prio, u8* under_layer, u8 bg_prio, const u8* win_mask);
+    void draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_col, u8* under_prio, u8* under_layer, u8 bg_prio, const u8* win_mask);
+    void draw_sprites(int y, u32* out, u8* prio, u8* obj_semi, u8* obj_win, u8* obj_has, const u8* win_mask, bool check_win);
 
     static constexpr int kApuRingSize = 4096;
     static constexpr int kApuRingMask = kApuRingSize - 1;

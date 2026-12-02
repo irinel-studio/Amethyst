@@ -66,6 +66,7 @@ void Bus::reset() {
     for (auto& c : psg) c = PsgCh{};
     frame_seq_acc = frame_seq_step = 0;
     keyinput = 0x3FF; halted = false;
+    last_bios_op = 0xE129F000u; cpu_pc = 0x08000000u;
     active_timers_mask = 0;
     for (auto& t : timers_) t = Timer{};
     for (auto& d : dma_) d = Dma{};
@@ -123,7 +124,11 @@ template <class T> T Bus::read_slow(u32 a) {
         return (T)v;
     }
     switch (region) {
-        case 0x0: return a < 0x4000 ? rd<T>(&bios[a]) : T(0);
+        case 0x0: {
+            if (a >= 0x4000) return T(0);
+            if (cpu_pc >= 0x4000) return (T)(last_bios_op >> ((a & 3u) * 8u));
+            return rd<T>(&bios[a]);
+        }
         case 0x2: return rd<T>(&ewram[a & 0x3FFFF]);
         case 0x3: return rd<T>(&iwram[a & 0x7FFF]);
         case 0x4: return io_read<T>(a);
@@ -221,10 +226,12 @@ template <class T> void Bus::write_slow(u32 a, T v) {
             if (save_kind != 0 && !flash.empty()) {
                 if (flash_state == 0xA0) {
                     u32 full = ((u32)flash_bank << 16) | off;
-                    if (full < flash.size()) flash[full] = b;
+                    if (full < flash.size()) flash[full] &= b;
                     flash_state = 0;
                 } else if (flash_state == 0xB0 && off == 0) {
                     flash_bank = b & 1; flash_state = 0;
+                } else if (b == 0xF0 && flash_state == 0) {
+                    flash_id = false;
                 } else if (off == 0x5555 && b == 0xAA) flash_state = 1;
                 else if (off == 0x2AAA && b == 0x55 && flash_state == 1) flash_state = 2;
                 else if (flash_state == 2 && off == 0x5555) {
@@ -305,7 +312,17 @@ u16 Bus::io_read16(u32 off) {
 void Bus::io_write16(u32 off, u16 v) {
     off &= 0x3FE;
     const u32 idx = off >> 1;
-    if (off == kDISPSTAT) { io[idx] = (u16)((io[idx] & 7) | (v & 0xFFF8)); return; }
+    if (off == kDISPSTAT) {
+        u16 nv = (u16)((io[idx] & 7) | (v & 0xFFF8));
+        if ((nv >> 8) == io[kVCOUNT >> 1]) {
+            nv |= 4;
+            if (nv & 0x20) request_irq(Irq::VCount);
+        } else {
+            nv &= (u16)~4;
+        }
+        io[idx] = nv;
+        return;
+    }
     if (off == kVCOUNT || off == kKEYINPUT) return;
     if (off == kIF) { io[idx] &= (u16)~v; return; }
     if (off == kIME) { io[idx] = v & 1; return; }
@@ -924,9 +941,15 @@ void CPU::do_swi(u32 n) {
 
 bool CPU::swi_hle(u32 n) {
     switch (n) {
-        case 0x00:                                                       // SoftReset
-            r[15] = 0x08000000; cpsr = 0x1F; r[13] = 0x03007F00;
+        case 0x00: {                                                     // SoftReset
+            u8 flag = bus.read8(0x03007FFA);
+            std::fill(bus.iwram.end() - 0x200, bus.iwram.end(), 0);
+            for (int i = 0; i < 15; ++i) r[i] = 0;
+            cpsr = 0x1F;
+            r[13] = 0x03007F00; bank_sp_[2] = 0x03007FA0; bank_sp_[3] = 0x03007FE0;
+            r[15] = flag ? 0x02000000u : 0x08000000u;
             return true;
+        }
         case 0x01: {                                                     // RegisterRamReset
             u32 f = r[0];
             if (f & 0x01) bus.ewram.fill(0);
@@ -1101,9 +1124,10 @@ bool CPU::swi_hle(u32 n) {
                     u8 node = bus.read8(treeBase + nodeOff);
                     u32 dir = (w >> b) & 1u;
                     bool leaf = dir ? ((node & 0x40) != 0) : ((node & 0x80) != 0);
-                    u32 nextOff = (nodeOff & ~1u) + (((u32)(node & 0x3F) + 1u) * 2u) + dir;
+                    u32 nodeAddr = treeBase + nodeOff;
+                    u32 nextAddr = (nodeAddr & ~1u) + (((u32)(node & 0x3F) + 1u) * 2u) + dir;
                     if (leaf) {
-                        u8 val = bus.read8(treeBase + nextOff);
+                        u8 val = bus.read8(nextAddr);
                         outWord |= (u32)val << outBits;
                         outBits += (int)bitSize;
                         if (outBits >= 32) {
@@ -1114,7 +1138,7 @@ bool CPU::swi_hle(u32 n) {
                         }
                         nodeOff = 0;
                     } else {
-                        nodeOff = nextOff;
+                        nodeOff = nextAddr - treeBase;
                     }
                 }
             }
@@ -1171,6 +1195,10 @@ bool CPU::swi_hle(u32 n) {
             }
             return true;
         }
+        case 0x19: {                                                     // SoundBias
+            bus.io[0x88 >> 1] = r[0] ? 0x0200u : 0x0000u;
+            return true;
+        }
         case 0x1F: {                                                     // MidiKey2Freq
             u32 wa = r[0];
             u8 mk = (u8)(r[1] & 0xFF);
@@ -1201,12 +1229,15 @@ int CPU::step() {
     }
     cycles_ = 1;
     u32 pc = r[15];
+    bus.cpu_pc = pc;
     if (thumb()) {
         u16 op = bus.read16(pc);
+        if (pc < 0x4000) bus.last_bios_op = (u32)op | ((u32)op << 16);
         r[15] = pc + 2;
         exec_thumb(op);
     } else {
         u32 op = bus.read32(pc);
+        if (pc < 0x4000) bus.last_bios_op = op;
         r[15] = pc + 4;
         u32 cond = op >> 28;
         if (cond == 14 || check_cond(cond)) exec_arm(op);
@@ -1754,7 +1785,25 @@ void GBA::advance_video(int cycles, bool skipRender) {
     }
 }
 
-void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask) {
+static inline void plot_pixel(int x, u32 col, u8 rank, u8 lbit, u8 semi,
+                              u32* out, u8* prio, u8* layer, u8* obj_semi,
+                              u32* under_col, u8* under_prio, u8* under_layer) {
+    if (rank < prio[x]) {
+        under_col[x] = out[x];
+        under_prio[x] = prio[x];
+        under_layer[x] = layer[x];
+        out[x] = col;
+        prio[x] = rank;
+        layer[x] = lbit;
+        if (obj_semi) obj_semi[x] = semi;
+    } else if (rank < under_prio[x]) {
+        under_col[x] = col;
+        under_prio[x] = rank;
+        under_layer[x] = lbit;
+    }
+}
+
+void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_col, u8* under_prio, u8* under_layer, u8 bg_prio, const u8* win_mask) {
     const u16 cnt = bus.io[(0x08 >> 1) + bg];
     const u32 charbase = ((cnt >> 2) & 3) * 0x4000, scrbase = ((cnt >> 8) & 31) * 0x800;
     const bool bpp8 = (cnt & 0x80) != 0;
@@ -1766,6 +1815,7 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio,
     const u32 yblk = (size >= 2) ? ((ty >> 5) << (size == 3 ? 1 : 0)) : 0;
     const u32 rowBase = scrbase + yblk * 0x800 + (ty & 31) * 64;
     const u8 lbit = (u8)(1u << bg);
+    const u8 rank = (u8)((bg_prio << 3) | (1 + bg));
     const u8* vram = bus.vram.data();
     const u8* pal = bus.pal.data();
     const u32 wideMask = (size & 1) ? 1 : 0;
@@ -1786,13 +1836,12 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio,
             const u32 rowAddr = charbase + tile * 64 + py * 8;
             if (rowAddr + 8 <= 0x18000) {
                 for (int k = 0; k < span; ++k, ++x) {
-                    if (!(win_mask[x] & lbit) || prio[x] <= bg_prio) continue;
+                    if (!(win_mask[x] & lbit) || under_prio[x] <= rank) continue;
                     const u32 px = hflip ? (7 - (fx0 + k)) : (fx0 + k);
                     const u8 idx = vram[rowAddr + px];
                     if (idx) {
-                        out[x] = rgb555_lut_[rd<u16>(&pal[idx * 2]) & 0x7FFFu];
-                        prio[x] = bg_prio;
-                        layer[x] = lbit;
+                        plot_pixel(x, rgb555_lut_[rd<u16>(&pal[idx * 2]) & 0x7FFFu], rank, lbit, 0,
+                                   out, prio, layer, nullptr, under_col, under_prio, under_layer);
                     }
                 }
             } else {
@@ -1805,13 +1854,12 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio,
                 if (rowBits == 0) { x += span; continue; }
                 const u8* palBank = &pal[((u32)(e >> 12) * 16) * 2];
                 for (int k = 0; k < span; ++k, ++x) {
-                    if (!(win_mask[x] & lbit) || prio[x] <= bg_prio) continue;
+                    if (!(win_mask[x] & lbit) || under_prio[x] <= rank) continue;
                     const u32 px = hflip ? (7 - (fx0 + k)) : (fx0 + k);
                     const u32 idx = (rowBits >> (px * 4)) & 15u;
                     if (idx) {
-                        out[x] = rgb555_lut_[rd<u16>(&palBank[idx * 2]) & 0x7FFFu];
-                        prio[x] = bg_prio;
-                        layer[x] = lbit;
+                        plot_pixel(x, rgb555_lut_[rd<u16>(&palBank[idx * 2]) & 0x7FFFu], rank, lbit, 0,
+                                   out, prio, layer, nullptr, under_col, under_prio, under_layer);
                     }
                 }
             } else {
@@ -1821,7 +1869,7 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio,
     }
 }
 
-void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_prio, const u8* win_mask) {
+void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_col, u8* under_prio, u8* under_layer, u8 bg_prio, const u8* win_mask) {
     (void)y;
     const u16 cnt = bus.io[(0x08 >> 1) + bg];
     const u32 charbase = ((cnt >> 2) & 3) * 0x4000, scrbase = ((cnt >> 8) & 31) * 0x800;
@@ -1830,18 +1878,22 @@ void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_pri
     const bool wrap = (cnt & 0x2000) != 0;
     const u32 base = (bg == 2 ? 0x20 : 0x30) >> 1;
     const u8 lbit = (u8)(1u << bg);
+    const u8 rank = (u8)((bg_prio << 3) | (1 + bg));
     s16 pa = (s16)bus.io[base + 0], pb = (s16)bus.io[base + 1];
     s16 pc = (s16)bus.io[base + 2], pd = (s16)bus.io[base + 3];
     s32 rx = (bg == 2) ? bus.bg2_ref_x : bus.bg3_ref_x;
     s32 ry = (bg == 2) ? bus.bg2_ref_y : bus.bg3_ref_y;
     for (int x = 0; x < kScreenW; ++x) {
-        if ((win_mask[x] & lbit) && prio[x] > bg_prio) {
+        if ((win_mask[x] & lbit) && under_prio[x] > rank) {
             int px = rx >> 8, py = ry >> 8;
             if (wrap) { px &= (dim - 1); py &= (dim - 1); }
             if (px >= 0 && py >= 0 && px < dim && py < dim) {
                 u8 tile = bus.vram[(scrbase + (py >> 3) * tpr + (px >> 3)) & 0xFFFFu];
                 u8 cidx = bus.vram[(charbase + tile * 64 + (py & 7) * 8 + (px & 7)) & 0xFFFFu];
-                if (cidx) { out[x] = rgb555_lut_[rd<u16>(&bus.pal[cidx * 2]) & 0x7FFFu]; prio[x] = bg_prio; layer[x] = lbit; }
+                if (cidx) {
+                    plot_pixel(x, rgb555_lut_[rd<u16>(&bus.pal[cidx * 2]) & 0x7FFFu], rank, lbit, 0,
+                               out, prio, layer, nullptr, under_col, under_prio, under_layer);
+                }
             }
         }
         rx += pa; ry += pc;
@@ -1850,14 +1902,13 @@ void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u8 bg_pri
     else { bus.bg3_ref_x += pb; bus.bg3_ref_y += pd; }
 }
 
-void GBA::draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* obj_win, const u8* win_mask, bool check_win, bool* has_semi) {
+void GBA::draw_sprites(int y, u32* out, u8* prio, u8* obj_semi, u8* obj_win, u8* obj_has, const u8* win_mask, bool check_win) {
     const u16 dc = bus.io[kDISPCNT >> 1];
     const bool map1d = (dc & 0x40) != 0;
     const u32 min_addr = ((dc & 7) >= 3) ? 0x14000u : 0x10000u;
     const bool win_pass = (out == nullptr);
     static constexpr int kW[4][4] = {{8,16,32,64},{16,32,32,64},{8,8,16,32},{8,8,8,8}};
     static constexpr int kH[4][4] = {{8,16,32,64},{8,8,16,32},{16,32,32,64},{8,8,8,8}};
-    bool found_semi = false;
     for (int i = 127; i >= 0; --i) {
         const u16 a0 = rd<u16>(&bus.oam[i * 8 + 0]);
         const u8 mode = (u8)((a0 >> 10) & 3);
@@ -1895,10 +1946,7 @@ void GBA::draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* o
 
         for (int lx = lx0; lx < lx1; ++lx) {
             const int x = sx + lx;
-            if (!win_pass) {
-                if (check_win && !(win_mask[x] & 0x10)) continue;
-                if (sprio > prio[x]) continue;
-            }
+            if (!win_pass && check_win && !(win_mask[x] & 0x10)) continue;
             int tx, ty;
             if (aff) {
                 tx = ((pa * (lx - (bw >> 1)) + pb * (ly - (bh >> 1))) >> 8) + (w >> 1);
@@ -1932,13 +1980,11 @@ void GBA::draw_sprites(int y, u32* out, u8* prio, u8* layer, u8* obj_semi, u8* o
                 if (win_pass) { obj_win[x] = 1; continue; }
                 out[x] = rgb555_lut_[rd<u16>(&palBank[cidx * 2]) & 0x7FFFu];
                 prio[x] = sprio;
-                layer[x] = 0x10;
-                if (mode == 1) { obj_semi[x] = 1; found_semi = true; }
-                else obj_semi[x] = 0;
+                obj_has[x] = 1;
+                obj_semi[x] = (mode == 1) ? 1 : 0;
             }
         }
     }
-    if (has_semi && found_semi) *has_semi = true;
 }
 
 void GBA::render_scanline(int y) {
@@ -1947,10 +1993,13 @@ void GBA::render_scanline(int y) {
     const u32 backdrop = rgb555_lut_[rd<u16>(&bus.pal[0]) & 0x7FFFu];
     if (dc & 0x80) { for (int x = 0; x < kScreenW; ++x) out[x] = 0xFFFFFFFFu; return; }  // forced blank
 
-    std::array<u8, kScreenW> prio, layer, bg_under_layer{}, obj_semi{}, obj_win{}, win_mask;
-    std::array<u32, kScreenW> bg_under{};
-    prio.fill(4);
+    std::array<u8, kScreenW> prio, layer, bg_under_prio, bg_under_layer, obj_semi{}, obj_win{}, win_mask;
+    std::array<u32, kScreenW> bg_under;
+    prio.fill(0xFF);
     layer.fill(0x20); // bit 5 = backdrop
+    bg_under_prio.fill(0xFF);
+    bg_under_layer.fill(0x20);
+    bg_under.fill(backdrop);
 
     const bool any_win = (dc & 0xE000u) != 0;
     if (!any_win) {
@@ -1961,7 +2010,7 @@ void GBA::render_scanline(int y) {
         const u8 win0in = (u8)(bus.io[0x48 >> 1] & 0x3F);
         const u8 win1in = (u8)((bus.io[0x48 >> 1] >> 8) & 0x3F);
         if ((dc & 0x8000u) && (dc & 0x1000u)) {
-            draw_sprites(y, nullptr, nullptr, nullptr, nullptr, obj_win.data(), nullptr, false, nullptr);
+            draw_sprites(y, nullptr, nullptr, nullptr, obj_win.data(), nullptr, nullptr, false);
         }
         auto in_win = [&](int widx) -> bool {
             u16 v = bus.io[(0x44 + widx * 2) >> 1];
@@ -1983,47 +2032,56 @@ void GBA::render_scanline(int y) {
 
     const u32 frame = (dc & 0x10) ? 0xA000 : 0;
     for (int x = 0; x < kScreenW; ++x) out[x] = backdrop;
+    const u8 bg2_rank = (u8)(((bus.io[(0x08 >> 1) + 2] & 3) << 3) | 3);
     switch (dc & 7) {
         case 0:
             for (int bg = 0; bg < 4; ++bg)
                 if (dc & (0x100 << bg))
-                    draw_text_bg(bg, y, out, prio.data(), layer.data(), (u8)(bus.io[(0x08 >> 1) + bg] & 3), win_mask.data());
+                    draw_text_bg(bg, y, out, prio.data(), layer.data(), bg_under.data(), bg_under_prio.data(), bg_under_layer.data(), (u8)(bus.io[(0x08 >> 1) + bg] & 3), win_mask.data());
             break;
         case 1:
             for (int bg = 0; bg < 2; ++bg)
                 if (dc & (0x100 << bg))
-                    draw_text_bg(bg, y, out, prio.data(), layer.data(), (u8)(bus.io[(0x08 >> 1) + bg] & 3), win_mask.data());
-            if (dc & 0x400) draw_affine_bg(2, y, out, prio.data(), layer.data(), (u8)(bus.io[(0x08 >> 1) + 2] & 3), win_mask.data());
+                    draw_text_bg(bg, y, out, prio.data(), layer.data(), bg_under.data(), bg_under_prio.data(), bg_under_layer.data(), (u8)(bus.io[(0x08 >> 1) + bg] & 3), win_mask.data());
+            if (dc & 0x400) draw_affine_bg(2, y, out, prio.data(), layer.data(), bg_under.data(), bg_under_prio.data(), bg_under_layer.data(), (u8)(bus.io[(0x08 >> 1) + 2] & 3), win_mask.data());
             break;
         case 2:
-            if (dc & 0x400) draw_affine_bg(2, y, out, prio.data(), layer.data(), (u8)(bus.io[(0x08 >> 1) + 2] & 3), win_mask.data());
-            if (dc & 0x800) draw_affine_bg(3, y, out, prio.data(), layer.data(), (u8)(bus.io[(0x08 >> 1) + 3] & 3), win_mask.data());
+            if (dc & 0x400) draw_affine_bg(2, y, out, prio.data(), layer.data(), bg_under.data(), bg_under_prio.data(), bg_under_layer.data(), (u8)(bus.io[(0x08 >> 1) + 2] & 3), win_mask.data());
+            if (dc & 0x800) draw_affine_bg(3, y, out, prio.data(), layer.data(), bg_under.data(), bg_under_prio.data(), bg_under_layer.data(), (u8)(bus.io[(0x08 >> 1) + 3] & 3), win_mask.data());
             break;
         case 3:
-            for (int x = 0; x < kScreenW; ++x) if (win_mask[x] & 4) { out[x] = rgb555_lut_[rd<u16>(&bus.vram[(y * 240 + x) * 2]) & 0x7FFFu]; prio[x] = 2; layer[x] = 4; }
+            if (dc & 0x400) for (int x = 0; x < kScreenW; ++x) if (win_mask[x] & 4)
+                plot_pixel(x, rgb555_lut_[rd<u16>(&bus.vram[(y * 240 + x) * 2]) & 0x7FFFu], bg2_rank, 4, 0, out, prio.data(), layer.data(), nullptr, bg_under.data(), bg_under_prio.data(), bg_under_layer.data());
             break;
         case 4:
-            for (int x = 0; x < kScreenW; ++x) if (win_mask[x] & 4) {
+            if (dc & 0x400) for (int x = 0; x < kScreenW; ++x) if (win_mask[x] & 4) {
                 u8 idx = bus.vram[frame + y * 240 + x];
-                if (idx) { out[x] = rgb555_lut_[rd<u16>(&bus.pal[idx * 2]) & 0x7FFFu]; prio[x] = 2; layer[x] = 4; }
+                if (idx) plot_pixel(x, rgb555_lut_[rd<u16>(&bus.pal[idx * 2]) & 0x7FFFu], bg2_rank, 4, 0, out, prio.data(), layer.data(), nullptr, bg_under.data(), bg_under_prio.data(), bg_under_layer.data());
             }
             break;
         case 5:
-            for (int x = 0; x < kScreenW; ++x)
-                if ((win_mask[x] & 4) && x < 160 && y < 128) { out[x] = rgb555_lut_[rd<u16>(&bus.vram[frame + (y * 160 + x) * 2]) & 0x7FFFu]; prio[x] = 2; layer[x] = 4; }
+            if (dc & 0x400) for (int x = 0; x < kScreenW; ++x) if ((win_mask[x] & 4) && x < 160 && y < 128)
+                plot_pixel(x, rgb555_lut_[rd<u16>(&bus.vram[frame + (y * 160 + x) * 2]) & 0x7FFFu], bg2_rank, 4, 0, out, prio.data(), layer.data(), nullptr, bg_under.data(), bg_under_prio.data(), bg_under_layer.data());
             break;
         default: break;
     }
 
+    bool any_semi = false;
+    if (dc & 0x1000) {
+        std::array<u32, kScreenW> obj_col{};
+        std::array<u8, kScreenW> obj_prio{}, obj_semi_buf{}, obj_has{};
+        draw_sprites(y, obj_col.data(), obj_prio.data(), obj_semi_buf.data(), obj_win.data(), obj_has.data(), win_mask.data(), any_win);
+        for (int x = 0; x < kScreenW; ++x) {
+            if (!obj_has[x]) continue;
+            if (obj_semi_buf[x]) any_semi = true;
+            plot_pixel(x, obj_col[x], (u8)(obj_prio[x] << 3), 0x10, obj_semi_buf[x],
+                       out, prio.data(), layer.data(), obj_semi.data(),
+                       bg_under.data(), bg_under_prio.data(), bg_under_layer.data());
+        }
+    }
+
     const u16 bldcnt = bus.io[0x50 >> 1];
     const u8 bmode = (u8)((bldcnt >> 6) & 3);
-    if (bmode == 1 || (dc & 0x1000)) {
-        std::memcpy(bg_under.data(), out, kScreenW * 4);
-        std::memcpy(bg_under_layer.data(), layer.data(), kScreenW);
-    }
-    bool any_semi = false;
-    if (dc & 0x1000) draw_sprites(y, out, prio.data(), layer.data(), obj_semi.data(), obj_win.data(), win_mask.data(), any_win, &any_semi);
-
     if (bmode != 0 || any_semi) {
         const u16 bldalpha = bus.io[0x52 >> 1];
         const int eva = std::min(16, (int)(bldalpha & 0x1F));
@@ -2031,11 +2089,13 @@ void GBA::render_scanline(int y) {
         const int evy = std::min(16, (int)(bus.io[0x54 >> 1] & 0x1F));
         const u8 target2 = (u8)(bldcnt >> 8);
         for (int x = 0; x < kScreenW; ++x) {
-            if (!(win_mask[x] & 0x20)) continue;
             const bool semi = obj_semi[x] != 0;
             const bool is1st = (bldcnt & layer[x]) != 0;
             const bool is2nd = (target2 & bg_under_layer[x]) != 0;
-            const u8 eff = (semi && is2nd) ? 1 : (is1st ? ((bmode == 1 && !is2nd) ? 0 : bmode) : 0);
+            const bool allow_fx = (win_mask[x] & 0x20) != 0;
+            u8 eff = 0;
+            if (semi && is2nd) eff = 1;
+            else if (allow_fx && is1st) eff = (bmode == 1 && !is2nd) ? 0 : bmode;
             if (eff == 0) continue;
             const u32 c1 = out[x];
             const u32 r1 = c1 & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = (c1 >> 16) & 0xFF;
