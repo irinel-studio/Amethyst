@@ -62,13 +62,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.0.2-build${GITHUB_RUN_NUMBER}"
+          TAG="v3.0.3-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 3.0.2 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 3.0.3 (build ${GITHUB_RUN_NUMBER})
 
-          - Botões L e R descem no modo paisagem, sem encostar no menu nem no fast forward.
-          - Opacidade por controle no editor de layout (slider "Opacidade" ao selecionar um botão).
-          - A barra de configuração do editor pode ser arrastada pela alça ≡.
+          - Ícone novo (gema glitch) e logo novo dentro do app.
+          - Nova animação de abertura com a gema, o nome digitado e saída com fade.
+          - Corrigida a tela branca piscando no Golden Sun: L e R não ficam mais apertados o tempo todo em jogos de GBA, o que também faz os botões L e R da tela funcionarem.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 3.0.2" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 3.0.3" --latest --notes-file notes.md

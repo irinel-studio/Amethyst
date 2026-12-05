@@ -2551,20 +2551,55 @@ private fun BadgeMedal(name: String, color: Color, unlocked: Boolean, modifier: 
     }
 }
 
+// Logo do Amethyst: gema "glitch" (mesmo desenho do ícone do app, ic_launcher_foreground.xml).
+// glitch = 1 desenha o logo final; valores maiores aumentam o deslocamento das faixas;
+// offsets (5 valores, em unidades do ícone) somam um tremor extra por faixa, usado na abertura.
+private val GemFacets: List<Pair<Color, FloatArray>> = listOf(
+    Color(0xFFB48CFF) to floatArrayOf(30.0f, 44.0f, 43.4f, 30.0f, 49.2f, 44.0f),
+    Color(0xFFE6D6FF) to floatArrayOf(43.4f, 30.0f, 64.6f, 30.0f, 58.8f, 44.0f, 49.2f, 44.0f),
+    Color(0xFF9466F2) to floatArrayOf(64.6f, 30.0f, 78.0f, 44.0f, 58.8f, 44.0f),
+    Color(0xFF7442DB) to floatArrayOf(30.0f, 44.0f, 49.2f, 44.0f, 54.0f, 80.0f),
+    Color(0xFF5A2BBE) to floatArrayOf(49.2f, 44.0f, 58.8f, 44.0f, 54.0f, 80.0f),
+    Color(0xFF3E1890) to floatArrayOf(58.8f, 44.0f, 78.0f, 44.0f, 54.0f, 80.0f)
+)
+// Faixas horizontais: topo, base, deslocamento da gema, deslocamento e cor do "fantasma" colorido.
+private val GemBands = listOf(
+    floatArrayOf(28f, 46f, 0f, 0f),
+    floatArrayOf(46f, 52f, -5f, -7f),
+    floatArrayOf(52f, 66f, 0f, 0f),
+    floatArrayOf(66f, 71f, 4f, 6f),
+    floatArrayOf(71f, 82f, 0f, 0f)
+)
+private val GemGhostColors = listOf(Color.Transparent, Color(0xFFFF4FD8), Color.Transparent, Color(0xFF38E1FF), Color.Transparent)
+
 @Composable
-fun AmethystGemIcon(modifier: Modifier) {
+fun AmethystGemIcon(modifier: Modifier, glitch: Float = 1f, offsets: FloatArray? = null) {
     Canvas(modifier = modifier) {
-        val w = size.width; val h = size.height
-        val p1 = Path().apply {
-            moveTo(w * 0.50f, h * 0.08f); lineTo(w * 0.85f, h * 0.34f)
-            lineTo(w * 0.72f, h * 0.90f); lineTo(w * 0.28f, h * 0.90f); lineTo(w * 0.15f, h * 0.34f); close()
+        // A gema ocupa x 30..78 e y 28..82 no ícone de 108; centraliza esse recorte no espaço disponível.
+        val sc = minOf(size.width / 50f, size.height / 54f)
+        val ox = size.width / 2f - 54f * sc
+        val oy = size.height / 2f - 55f * sc
+        fun facetPath(pts: FloatArray, dx: Float) = Path().apply {
+            moveTo(ox + (pts[0] + dx) * sc, oy + pts[1] * sc)
+            var i = 2
+            while (i < pts.size) { lineTo(ox + (pts[i] + dx) * sc, oy + pts[i + 1] * sc); i += 2 }
+            close()
         }
-        drawPath(p1, Color(0xFF7A55C4))
-        val p2 = Path().apply {
-            moveTo(w * 0.50f, h * 0.08f); lineTo(w * 0.85f, h * 0.34f)
-            lineTo(w * 0.50f, h * 0.52f); lineTo(w * 0.15f, h * 0.34f); close()
+        GemBands.forEachIndexed { bi, b ->
+            val extra = offsets?.getOrNull(bi) ?: 0f
+            val gemDx = b[2] * glitch + extra
+            val ghostDx = b[3] * glitch + extra * 1.4f
+            val top = oy + b[0] * sc
+            val bottom = oy + b[1] * sc
+            drawContext.canvas.save()
+            drawContext.canvas.clipRect(0f, top, size.width, bottom)
+            val ghost = GemGhostColors[bi]
+            if (ghost != Color.Transparent && ghostDx != 0f) {
+                GemFacets.forEach { (_, pts) -> drawPath(facetPath(pts, ghostDx), ghost) }
+            }
+            GemFacets.forEach { (c, pts) -> drawPath(facetPath(pts, gemDx), c) }
+            drawContext.canvas.restore()
         }
-        drawPath(p2, Color(0xFFB088FF))
     }
 }
 
