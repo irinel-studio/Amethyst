@@ -46,7 +46,7 @@ private:
         bool active = false;
         bool lowQ = false;
         float vol = 1.0f;
-        float cps = 95.1f;
+        int32_t cpsFx = 95 << 16;   // ciclos por amostra de som, em ponto fixo 16.16 (soma exata)
         float invS1 = 0.0f;
         float invS2 = 0.0f;
         float invS3 = 0.0f;
@@ -167,7 +167,7 @@ private:
         int fc = 0;
         uint8_t pw = 1;
     } apu_;
-    float ak_ = 0.0f;
+    int32_t ak_ = 0;   // acumulador de ciclos até a próxima amostra de som (16.16)
     float hp0_ = 0.0f;
     float hp1_ = 0.0f;
     float lp0_ = 0.0f;
@@ -186,8 +186,20 @@ private:
     void syncTimer(int upTo);
     void tickTimer(int c);
     void timaInc();
-    uint8_t rd(uint16_t a) { cyc_ += 4; if (__builtin_expect((a & 0xFFFC) == 0xFF04, 0)) syncTimer(cyc_ - kTimerAccessLag); return rb(a); }
-    void wr(uint16_t a, uint8_t v) { cyc_ += 4; if (__builtin_expect((a & 0xFFFC) == 0xFF04, 0)) syncTimer(cyc_ - kTimerAccessLag); wb(a, v); }
+    // O hardware (vídeo, som, timer) anda em lote: os ciclos das instruções ficam pendentes até o próximo
+    // evento (fim de linha, amostra de som, tique do timer...). Qualquer acesso a FF00-FF7F/FFFF primeiro
+    // põe o hardware em dia, então o jogo sempre enxerga o mesmo estado que veria instrução a instrução.
+    static bool isHwReg(uint16_t a) { return a >= 0xFF00 && (a < 0xFF80 || a == 0xFFFF); }
+    void hwSync(uint16_t a) {
+        flushPending();
+        if ((a & 0xFFFC) == 0xFF04) syncTimer(cyc_ - kTimerAccessLag);
+    }
+    uint8_t rd(uint16_t a) { cyc_ += 4; if (__builtin_expect(isHwReg(a), 0)) hwSync(a); return rb(a); }
+    void wr(uint16_t a, uint8_t v) {
+        cyc_ += 4;
+        if (__builtin_expect(isHwReg(a), 0)) { hwSync(a); wb(a, v); budget_ = 0; return; }
+        wb(a, v);
+    }
     uint16_t hl() const { return (static_cast<uint16_t>(r_[4]) << 8) | r_[5]; }
     uint8_t g(int i) { return i == 6 ? rd(hl()) : r_[i]; }
     void s(int i, uint8_t v) { if (i == 6) wr(hl(), v); else r_[i] = v; }
@@ -208,7 +220,23 @@ private:
     void lineCGB(int y);
     AudioFrameParams buildAudioParams(AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) const;
     int runSlice(int targetCycles, bool skipRender, AudioEngine* audio, const AudioFrameParams& ap);
-    void adv(int c, bool skipRender, AudioEngine* audio, const AudioFrameParams& ap);
+    void adv(int c, int timerCycles);
+    int calcBudget() const;
+    void flushPending() {
+        if (pend_ > 0) {
+            adv(pend_, pendT_);
+            pend_ = 0;
+            pendT_ = 0;
+            budget_ = calcBudget();
+        }
+    }
+    // Lote de ciclos ainda não aplicados ao hardware (veja rd/wr) e o parâmetro do quadro atual.
+    int pend_ = 0;
+    int pendT_ = 0;
+    int budget_ = 0;
+    bool curSkip_ = false;
+    AudioEngine* curAudio_ = nullptr;
+    AudioFrameParams curAp_{};
     int swCalc();
     void trig(int c);
     void apuW(uint16_t a, uint8_t v);
