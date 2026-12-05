@@ -226,6 +226,7 @@ class MainActivity : ComponentActivity() {
                 settings = storage.loadSettings()
                 profile = storage.loadProfile()
                 games = storage.loadGames()
+                separateSharedSaves()
                 applyPalette(settings)
                 showToast("Backup completo restaurado")
             } else {
@@ -241,6 +242,7 @@ class MainActivity : ComponentActivity() {
         storage = AmethystStorage(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         games = storage.loadGames()
+        separateSharedSaves()
         settings = storage.loadSettings()
         profile = storage.loadProfile()
         applyPalette(settings)
@@ -1174,13 +1176,15 @@ class MainActivity : ComponentActivity() {
                     }
                     val title = RomHeader.origTitle(bytes, fileName)
                     val id = "$title:${bytes.size}"
-                    val sramKey = if (isGba) {
+                    val baseSramKey = if (isGba) {
                         "gba:" + RomHeader.rawGbaHeader(bytes).ifEmpty { title }
                     } else {
                         "gb:" + RomHeader.rawHeader(bytes).ifEmpty { title }
                     }
                     storage.saveRomBytes(id, bytes)
                     val existing = curList.indexOfFirst { it.id == id }
+                    // Hack com o mesmo título interno do jogo original não divide mais o save com ele.
+                    val sramKey = if (existing >= 0) baseSramKey else storage.sramKeyFor(baseSramKey, bytes, curList, id)
                     val rec = if (existing >= 0) curList[existing] else GameMeta(
                         id = id,
                         title = title,
@@ -1240,6 +1244,20 @@ class MainActivity : ComponentActivity() {
                 games = updated
                 storage.saveGames(updated)
             }
+        }
+    }
+
+    /** Jogos diferentes que dividiam o mesmo save (ex.: hack e original) passam a ter um save cada. */
+    private fun separateSharedSaves() {
+        try {
+            val (updated, split) = storage.splitSharedSaveKeys(games)
+            if (split.isNotEmpty()) {
+                games = updated
+                AppLog.info("Saves separados (cada um começa com uma cópia do save que era dividido): ${split.joinToString()}")
+                showToast(if (split.size == 1) "Save separado: ${split[0]}" else "${split.size} jogos ganharam save próprio")
+            }
+        } catch (e: Exception) {
+            AppLog.warn("Não foi possível separar saves divididos: ${e.message}")
         }
     }
 

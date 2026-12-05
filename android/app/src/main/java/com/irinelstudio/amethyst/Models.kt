@@ -457,6 +457,81 @@ class AmethystStorage(private val ctx: Context) {
     private fun safeKey(id: String): String =
         id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
 
+    /** Marca curta e estável de uma ROM (8 primeiros dígitos do SHA-256). */
+    fun romTag(bytes: ByteArray): String = sha256Hex(bytes).take(8)
+
+    private fun romTagOf(g: GameMeta): String = loadRomBytes(g.id)?.let { romTag(it) } ?: sha256Hex(g.id.toByteArray()).take(8)
+
+    /**
+     * Chave de save para uma ROM nova. Continua sendo o título interno (assim um jogo apagado e adicionado
+     * de novo reencontra o save antigo), mas se outra ROM diferente da biblioteca já usa essa chave
+     * (ex.: um hack com o mesmo título interno do original), a nova ganha uma chave só dela.
+     */
+    fun sramKeyFor(baseKey: String, bytes: ByteArray, library: List<GameMeta>, selfId: String): String {
+        val others = library.filter { it.id != selfId && it.sramKey == baseKey }
+        if (others.isEmpty()) return baseKey
+        val tag = romTag(bytes)
+        if (others.all { romTagOf(it) == tag }) return baseKey // é a mesma ROM com outro nome de arquivo
+        return "$baseKey-$tag"
+    }
+
+    /**
+     * Separa jogos diferentes que já estavam dividindo o mesmo save (hack x original).
+     * O jogo adicionado primeiro fica com a chave antiga; cada ROM diferente ganha uma chave própria e uma
+     * CÓPIA dos arquivos atuais (save, relógio e estados). Nenhum arquivo é apagado ou sobrescrito.
+     * Devolve a lista atualizada e os títulos que ganharam save próprio.
+     */
+    fun splitSharedSaveKeys(list: List<GameMeta>): Pair<List<GameMeta>, List<String>> {
+        val groups = list.filter { it.sramKey.isNotEmpty() }.groupBy { it.sramKey }.filter { it.value.size > 1 }
+        if (groups.isEmpty()) return list to emptyList()
+        val used = list.map { it.sramKey }.toMutableSet()
+        val newKeys = mutableMapOf<String, String>() // id -> nova chave
+        // Grupos já conferidos que são a mesma ROM repetida: não precisa ler as ROMs de novo a cada abertura.
+        val checked = prefs.getStringSet("sharedKeyChecked", emptySet()) ?: emptySet()
+        val nowChecked = mutableSetOf<String>()
+        for ((key, members) in groups) {
+            val sig = key + "|" + members.map { it.id }.sorted().joinToString("|")
+            if (sig in checked) { nowChecked.add(sig); continue }
+            val sorted = members.sortedBy { it.date }
+            val keyByTag = mutableMapOf<String, String>()
+            keyByTag[romTagOf(sorted.first())] = key
+            for (g in sorted.drop(1)) {
+                val tag = romTagOf(g)
+                val nk = keyByTag.getOrPut(tag) {
+                    var cand = "$key-$tag"
+                    var n = 2
+                    while (cand in used) cand = "$key-$tag-${n++}"
+                    used.add(cand)
+                    copySaveFiles(key, cand)
+                    cand
+                }
+                if (nk != key) newKeys[g.id] = nk
+            }
+            if (members.none { it.id in newKeys }) nowChecked.add(sig)
+        }
+        prefs.edit().putStringSet("sharedKeyChecked", nowChecked).apply()
+        if (newKeys.isEmpty()) return list to emptyList()
+        val updated = list.map { g -> newKeys[g.id]?.let { g.copy(sramKey = it) } ?: g }
+        saveGames(updated)
+        return updated to list.filter { it.id in newKeys }.map { it.title }
+    }
+
+    /** Copia .sav/.rtc/.sav2/.rtc2 (e .bak) e os estados de uma chave para outra, sem sobrescrever nada. */
+    private fun copySaveFiles(fromKey: String, toKey: String) {
+        val from = safeKey(fromKey)
+        val to = safeKey(toKey)
+        val pattern = Regex("^" + Regex.escape(from) + "(\\..+|_s\\d+\\..+)$")
+        for (dir in listOf(sramDir, stateDir)) {
+            dir.listFiles()?.forEach { f ->
+                val m = pattern.matchEntire(f.name) ?: return@forEach
+                val dest = File(dir, to + m.groupValues[1])
+                if (!dest.exists()) {
+                    try { f.copyTo(dest) } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
     fun loadGames(): List<GameMeta> {
         if (!metaFile.exists()) return emptyList()
         return try {
