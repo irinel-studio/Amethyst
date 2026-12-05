@@ -23,7 +23,7 @@ std::mutex gMutex;
 std::thread gEmuThread;
 bool gLinkActive = false;
 int gActivePlayer = 0;
-bool gIsGba = false;
+std::atomic<bool> gIsGba{false};
 
 std::atomic<bool> gEmuThreadQuit{false};
 std::atomic<bool> gEmuRunning{false};
@@ -575,6 +575,14 @@ Java_com_irinelstudio_amethyst_NativeCore_glRender(
     int fbW = 160;
     int fbH = 144;
     const uint32_t* fb = gTripleVideo.acquireReadIfUpdated(fbW, fbH);
+    if (!gIsGba) {
+        // GB/GBC: a correção de cor LCD vai para as paletas do núcleo (poucas cores, uma vez),
+        // e a GPU fica no shader rápido quando não há outro efeito ligado.
+        const bool lcd = (fxMask & 4) != 0;
+        gCore.setLcdColor(lcd);
+        gCore2.setLcdColor(lcd);
+        fxMask &= ~4;
+    }
     gGl.render(fb, fbW, fbH, linearFilter, fxMask, ghost, bright, contrast, sat);
 }
 

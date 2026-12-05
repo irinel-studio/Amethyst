@@ -22,6 +22,8 @@ public:
     void setCheats(const std::vector<std::string>& codes);
     void setAutoSave(bool enabled) { autoSave_ = enabled; }
     void setAudioFilter(int mode) { audioFilter_ = mode; } // 0=Nítido, 1=Suave, 2=Puro
+    // Correção de cor LCD aplicada nas paletas (vale a partir do próximo quadro). Pode ser chamada de outra thread.
+    void setLcdColor(bool on) { lcdReq_.store(on, std::memory_order_relaxed); }
 
     bool isEramDirty() const { return eramDirty_; }
     void clearEramDirty() { eramDirty_ = false; }
@@ -123,7 +125,13 @@ private:
     uint8_t ocp_[64]{};
     uint32_t bgc_[32]{};
     uint32_t obc_[32]{};
-    uint32_t dmgPal_[4]{};
+    uint32_t dmgPal_[4]{};    // paleta DMG pronta para a tela (já com a correção LCD, se ligada)
+    uint32_t dmgBase_[4]{};   // paleta DMG escolhida pelo usuário
+    std::atomic<bool> lcdReq_{false};
+    bool lcdOn_ = false;
+    uint32_t cgbColor(const uint8_t* pal, int idx) const;
+    void applyColorMode();
+    void pollColorMode();
 
     // CPU
     uint8_t r_[8]{}; // B, C, D, E, H, L, _, A

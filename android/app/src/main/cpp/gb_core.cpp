@@ -73,7 +73,42 @@ inline uint32_t cc15(uint16_t c) {
     uint32_t bb = std::min<uint32_t>(255u, ((b * 25u + g * 4u + r * 3u) * 264u) >> 10);
     return 0xFF000000u | (bb << 16) | (gg << 8) | rr;
 }
+// "Correção de cor LCD" feita aqui, uma vez por cor da paleta, em vez de em cada pixel da tela na GPU.
+// Mesma conta do shader de efeitos (gamma ~1.16 + mistura de canais), para o resultado ser igual.
+inline uint32_t lcdAdjust(uint32_t abgr) {
+    const float r = static_cast<float>(abgr & 0xFF) / 255.0f;
+    const float g = static_cast<float>((abgr >> 8) & 0xFF) / 255.0f;
+    const float b = static_cast<float>((abgr >> 16) & 0xFF) / 255.0f;
+    const float lr = r * (0.84f + 0.16f * r), lg = g * (0.84f + 0.16f * g), lb = b * (0.84f + 0.16f * b);
+    auto to8 = [](float v) -> uint32_t {
+        v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+        return static_cast<uint32_t>(v * 255.0f + 0.5f);
+    };
+    const uint32_t rr = to8(0.86f * lr + 0.10f * lg + 0.04f * lb);
+    const uint32_t gg = to8(0.05f * lr + 0.85f * lg + 0.10f * lb);
+    const uint32_t bb = to8(0.02f * lr + 0.12f * lg + 0.86f * lb);
+    return (abgr & 0xFF000000u) | (bb << 16) | (gg << 8) | rr;
+}
 } // namespace
+
+uint32_t GbCore::cgbColor(const uint8_t* pal, int idx) const {
+    const uint32_t c = cc15(static_cast<uint16_t>(pal[idx * 2] | (pal[idx * 2 + 1] << 8)));
+    return lcdOn_ ? lcdAdjust(c) : c;
+}
+
+void GbCore::applyColorMode() {
+    for (int i = 0; i < 4; ++i) dmgPal_[i] = lcdOn_ ? lcdAdjust(dmgBase_[i]) : dmgBase_[i];
+    syncPal();
+    frameDirty_ = true;
+}
+
+void GbCore::pollColorMode() {
+    const bool want = lcdReq_.load(std::memory_order_relaxed);
+    if (want != lcdOn_) {
+        lcdOn_ = want;
+        applyColorMode();
+    }
+}
 
 GbCore::GbCore() {
     for (int i = 0; i < 2048; ++i) {
@@ -86,8 +121,8 @@ GbCore::GbCore() {
 
 void GbCore::setDmgPalette(int idx) {
     if (idx < 0 || idx > 3) idx = 0;
-    std::memcpy(dmgPal_, kPalettes[idx], sizeof(dmgPal_));
-    frameDirty_ = true;
+    std::memcpy(dmgBase_, kPalettes[idx], sizeof(dmgBase_));
+    applyColorMode();
 }
 
 void GbCore::setCustomDmgPalette(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3) {
@@ -97,11 +132,11 @@ void GbCore::setCustomDmgPalette(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t
         uint32_t b = c & 0xFF;
         return 0xFF000000u | (b << 16) | (g << 8) | r;
     };
-    dmgPal_[0] = argbToAbgr(c0);
-    dmgPal_[1] = argbToAbgr(c1);
-    dmgPal_[2] = argbToAbgr(c2);
-    dmgPal_[3] = argbToAbgr(c3);
-    frameDirty_ = true;
+    dmgBase_[0] = argbToAbgr(c0);
+    dmgBase_[1] = argbToAbgr(c1);
+    dmgBase_[2] = argbToAbgr(c2);
+    dmgBase_[3] = argbToAbgr(c3);
+    applyColorMode();
 }
 
 bool GbCore::hasRtc() const {
@@ -285,8 +320,8 @@ void GbCore::setBank(int b) {
 
 void GbCore::syncPal() {
     for (int i = 0; i < 32; ++i) {
-        bgc_[i] = cc15(static_cast<uint16_t>(bcp_[i * 2] | (bcp_[i * 2 + 1] << 8)));
-        obc_[i] = cc15(static_cast<uint16_t>(ocp_[i * 2] | (ocp_[i * 2 + 1] << 8)));
+        bgc_[i] = cgbColor(bcp_, i);
+        obc_[i] = cgbColor(ocp_, i);
     }
 }
 
@@ -564,7 +599,7 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 int p = bcps_ & 63;
                 bcp_[p] = v;
                 int pi = p >> 1;
-                bgc_[pi] = cc15(static_cast<uint16_t>(bcp_[pi * 2] | (bcp_[pi * 2 + 1] << 8)));
+                bgc_[pi] = cgbColor(bcp_, pi);
                 if (bcps_ & 128) bcps_ = static_cast<uint8_t>(0x80 | ((p + 1) & 63));
                 return;
             }
@@ -573,7 +608,7 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 int p = ocps_ & 63;
                 ocp_[p] = v;
                 int pi = p >> 1;
-                obc_[pi] = cc15(static_cast<uint16_t>(ocp_[pi * 2] | (ocp_[pi * 2 + 1] << 8)));
+                obc_[pi] = cgbColor(ocp_, pi);
                 if (ocps_ & 128) ocps_ = static_cast<uint8_t>(0x80 | ((p + 1) & 63));
                 return;
             }
@@ -1398,6 +1433,7 @@ int GbCore::runSlice(int targetCycles, bool skipRender, AudioEngine* audio, cons
 
 void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
     if ((++rtcTickSkip_ & 63) == 0) tickRtc();
+    pollColorMode();
     if (__builtin_expect(!cheats_.empty(), 0)) applySharkCheats();
     AudioFrameParams ap = buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
     uint8_t ld, lb;
@@ -1412,6 +1448,8 @@ void GbCore::runLinkFrame(
     bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
     if ((++p1.rtcTickSkip_ & 63) == 0) p1.tickRtc();
     if ((++p2.rtcTickSkip_ & 63) == 0) p2.tickRtc();
+    p1.pollColorMode();
+    p2.pollColorMode();
     if (__builtin_expect(!p1.cheats_.empty(), 0)) p1.applySharkCheats();
     if (__builtin_expect(!p2.cheats_.empty(), 0)) p2.applySharkCheats();
     AudioFrameParams apActive = p1.buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
@@ -1480,8 +1518,21 @@ bool GbCore::loadState(const uint8_t* data, size_t size) {
         pos += sz;
         return true;
     };
+    // Confere o tamanho antes de tocar em qualquer coisa: um arquivo cortado não pode deixar o jogo
+    // meio carregado (CPU de um estado, memória de outro).
+    constexpr size_t kFixed = 4 + 8 + 4 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4 + 4 +
+                              1 + 4 + 4 + 4 + 4 + 1 + 4 + 2 + 2 + 1 + 1;
+    const size_t required = kFixed + sizeof(apu_) + sizeof(vram_) + sizeof(wram_) + sizeof(oam_) + sizeof(hram_) +
+                            sizeof(eram_) + sizeof(io_) + sizeof(bcp_) + sizeof(ocp_);
+    if (size < required) return false;
     uint32_t magic = 0;
     if (!popVal(&magic, sizeof(magic)) || magic != 0x414D5331) return false;
+    {
+        // Estado de GBC num jogo de GB (ou o contrário) não é compatível.
+        uint8_t cgFlag = 0;
+        std::memcpy(&cgFlag, data + 4 + 8 + 4 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4 + 4, 1);
+        if ((cgFlag != 0) != cgb_) return false;
+    }
     uint8_t hl = 0, cg = 0, hn = 0, rn = 0;
     if (!popVal(r_, sizeof(r_)) || !popVal(&z_, 1) || !popVal(&n_, 1) || !popVal(&h_, 1) || !popVal(&c_, 1) ||
         !popVal(&sp_, 2) || !popVal(&pc_, 2) || !popVal(&ime_, 1) || !popVal(&eiP_, 1) ||
@@ -1501,6 +1552,7 @@ bool GbCore::loadState(const uint8_t* data, size_t size) {
         return false;
     }
     if (!popVal(&wly_, 4)) wly_ = 0;
+    pend_ = 0; pendT_ = 0; budget_ = 0; tSync_ = 0; hdmaStall_ = 0;
     halted_ = hl != 0; cgb_ = cg != 0; hon_ = hn != 0; ren_ = rn != 0;
     huc1Ir_ = false;
     bank0Off_ = (mbc_ == 1 && mode_) ? (static_cast<size_t>(b2_ << 5) * 0x4000) & romMask_ : 0;
