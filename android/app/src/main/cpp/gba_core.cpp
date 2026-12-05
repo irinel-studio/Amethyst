@@ -2144,18 +2144,20 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_
         const u32 tile = e & 0x3FF;
         const bool hflip = (e & 0x400) != 0;
         const u32 py = (e & 0x800) ? (7 - py0) : py0;
+        // A linha do tile é lida de uma vez (8 ou 4 bytes) e, com espelho, já invertida: no laço cada
+        // ponto é só "pega os bits de baixo e desloca", sem calcular endereço por pixel.
         if (bpp8) {
             const u32 rowAddr = charbase + tile * 64 + py * 8;
             if (rowAddr + 8 <= 0x18000) {
-                if (rd<u64>(&vram[rowAddr]) == 0) { x += span; continue; }
-                for (int k = 0; k < span; ++k, ++x) {
-                    if (!(win_mask[x] & lbit) || under_prio[x] <= rank) continue;
-                    const u32 px = hflip ? (7 - (fx0 + k)) : (fx0 + k);
-                    const u8 idx = vram[rowAddr + px];
-                    if (idx) {
-                        plot_pixel(x, bus.pal32[idx], rank, lbit, 0,
-                                   out, prio, layer, nullptr, under_col, under_prio, under_layer);
-                    }
+                u64 bits = rd<u64>(&vram[rowAddr]);
+                if (bits == 0) { x += span; continue; }
+                if (hflip) bits = __builtin_bswap64(bits);
+                bits >>= fx0 * 8;
+                for (int k = 0; k < span; ++k, ++x, bits >>= 8) {
+                    const u32 idx = (u32)(bits & 0xFFu);
+                    if (!idx || !(win_mask[x] & lbit) || under_prio[x] <= rank) continue;
+                    plot_pixel(x, bus.pal32[idx], rank, lbit, 0,
+                               out, prio, layer, nullptr, under_col, under_prio, under_layer);
                 }
             } else {
                 x += span;
@@ -2163,17 +2165,19 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_
         } else {
             const u32 rowAddr = charbase + tile * 32 + py * 4;
             if (rowAddr + 4 <= 0x18000) {
-                const u32 rowBits = rd<u32>(&vram[rowAddr]);
-                if (rowBits == 0) { x += span; continue; }
+                u32 bits = rd<u32>(&vram[rowAddr]);
+                if (bits == 0) { x += span; continue; }
+                if (hflip) {
+                    bits = __builtin_bswap32(bits);
+                    bits = ((bits & 0x0F0F0F0Fu) << 4) | ((bits >> 4) & 0x0F0F0F0Fu);
+                }
+                bits >>= fx0 * 4;
                 const u32* palBank = &bus.pal32[(u32)(e >> 12) * 16];
-                for (int k = 0; k < span; ++k, ++x) {
-                    if (!(win_mask[x] & lbit) || under_prio[x] <= rank) continue;
-                    const u32 px = hflip ? (7 - (fx0 + k)) : (fx0 + k);
-                    const u32 idx = (rowBits >> (px * 4)) & 15u;
-                    if (idx) {
-                        plot_pixel(x, palBank[idx], rank, lbit, 0,
-                                   out, prio, layer, nullptr, under_col, under_prio, under_layer);
-                    }
+                for (int k = 0; k < span; ++k, ++x, bits >>= 4) {
+                    const u32 idx = bits & 15u;
+                    if (!idx || !(win_mask[x] & lbit) || under_prio[x] <= rank) continue;
+                    plot_pixel(x, palBank[idx], rank, lbit, 0,
+                               out, prio, layer, nullptr, under_col, under_prio, under_layer);
                 }
             } else {
                 x += span;
