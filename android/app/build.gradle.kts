@@ -37,6 +37,14 @@ android {
     }
 
     signingConfigs {
+        // Chave de debug fixa (senha pública "android", só para builds de teste):
+        // assim cada APK de debug novo atualiza o anterior sem precisar desinstalar.
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             val ksPath = System.getenv("AMETHYST_KEYSTORE")
             if (!ksPath.isNullOrEmpty() && file(ksPath).exists()) {

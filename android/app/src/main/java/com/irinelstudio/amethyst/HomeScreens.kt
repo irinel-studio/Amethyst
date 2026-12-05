@@ -219,7 +219,7 @@ fun AmethystHomeScreen(
             profile = profile,
             level = level,
             onHome = onOpenHub,
-            onLibrary = { onSelectConsole(sysFilter) },
+            onLibrary = { onSelectConsole("*") },
             onProfile = onOpenProfile,
             onSettings = onOpenSettings
         )
@@ -925,6 +925,9 @@ private fun GameDetailPanel(
     val accent = Amy.sysColor(game.sys)
     val cover = rememberDiskBitmap(game.coverPath)
     val savSz = remember(game.sramKey, saveRefresh) { storage.sramSizeBytes(game.sramKey) }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val compact = maxHeight < 330.dp
+    val coverH = (maxHeight * 0.26f).coerceIn(56.dp, 118.dp)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -933,12 +936,12 @@ private fun GameDetailPanel(
             .border(1.dp, Amy.Stroke, RoundedCornerShape(20.dp))
             .verticalScroll(rememberScrollState())
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(118.dp)
+                .height(coverH)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Amy.SurfaceHi),
             contentAlignment = Alignment.Center
@@ -975,10 +978,10 @@ private fun GameDetailPanel(
             lineHeight = 20.sp,
             overflow = TextOverflow.Ellipsis
         )
-        if (game.desc.isNotEmpty()) {
+        if (game.desc.isNotEmpty() && !compact) {
             Text(game.desc, color = Amy.TextDim, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             if (game.year.isNotEmpty()) MetaStat("Ano", game.year)
             MetaStat("Tempo", formatPlaytime(game.playedMs))
             MetaStat("ROM", "${game.size / 1024} KB")
@@ -1016,6 +1019,7 @@ private fun GameDetailPanel(
                 .clip(RoundedCornerShape(2.dp))
                 .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.6f), Color.Transparent)))
         )
+    }
     }
 }
 
@@ -1159,7 +1163,7 @@ private fun GameCarousel(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val itemSize = (maxHeight - 30.dp).coerceIn(100.dp, 240.dp).coerceAtMost(maxWidth * 0.6f)
+        val itemSize = (maxHeight - 56.dp).coerceIn(90.dp, 240.dp).coerceAtMost(maxWidth * 0.6f)
         val sidePad = ((maxWidth - itemSize) / 2).coerceAtLeast(0.dp)
         val gapPx = with(LocalDensity.current) { 14.dp.toPx() }
         LazyRow(
@@ -1208,6 +1212,19 @@ private fun GameCarousel(
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
                     )
+                    Row(
+                        modifier = Modifier.height(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SysTag(g.sys)
+                        if (selected) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                AmyGlyph(Glyph.Play, Amy.AccentHi, Modifier.size(9.dp))
+                                Text("Toque para jogar", color = Amy.AccentHi, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1231,27 +1248,6 @@ private fun CarouselCover(game: GameMeta, selected: Boolean, modifier: Modifier)
             Image(bmp, game.title, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         } else {
             CoverPlaceholder(game, Modifier.fillMaxSize())
-        }
-        SysTag(
-            game.sys,
-            Modifier
-                .align(Alignment.TopStart)
-                .padding(8.dp)
-        )
-        if (selected) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xCC0B0713))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                AmyGlyph(Glyph.Play, Amy.Text, Modifier.size(9.dp))
-                Text("Toque para jogar", color = Amy.Text, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-            }
         }
     }
 }
@@ -2042,7 +2038,7 @@ fun ProfileModal(
         else -> "Novato"
     }
     val byTime = remember(games) { games.sortedByDescending { it.playedMs } }
-    val favG = byTime.firstOrNull()
+    val favG = byTime.firstOrNull()?.takeIf { it.playedMs > 0L }
     val photoBmp = rememberDiskBitmap(profile.photoPath)
     var nameDraft by remember(profile.name) { mutableStateOf(profile.name) }
 
@@ -2561,10 +2557,10 @@ private fun BadgeMedal(name: String, color: Color, unlocked: Boolean, modifier: 
                 }
                 drawPath(gem, Color(0x66FFFFFF))
             } else {
-                drawPath(hex, Color(0xFF3A2F55), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f))
+                drawPath(hex, Color(0xFF6C6187), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
             }
         }
-        Text(name, color = if (unlocked) Amy.Text else Amy.TextMute, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(name, color = if (unlocked) Amy.Text else Amy.TextDim, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
