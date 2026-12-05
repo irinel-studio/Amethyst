@@ -114,6 +114,7 @@ public:
 
     u16  keyinput = 0x3FF;                         // ativo em 0
     bool halted = false;
+    u32  write_count = 0;                          // conta escritas na memória (detector de laço ocioso)
     bool bios_loaded = false;
     bool save_dirty = false;
     bool has_rtc = false;
@@ -209,6 +210,7 @@ inline u32 Bus::read32(u32 a) {
 }
 
 inline void Bus::write8(u32 a, u8 v) {
+    ++write_count;
     const u32 region = a >> 24;
     if (region == 3) { iwram[a & 0x7FFFu] = v; return; }
     if (region == 2) { ewram[a & 0x3FFFFu] = v; return; }
@@ -216,6 +218,7 @@ inline void Bus::write8(u32 a, u8 v) {
 }
 
 inline void Bus::write16(u32 a, u16 v) {
+    ++write_count;
     const u32 region = a >> 24;
     if (region == 3) { std::memcpy(&iwram[a & 0x7FFEu], &v, 2); return; }
     if (region == 2) { std::memcpy(&ewram[a & 0x3FFFEu], &v, 2); return; }
@@ -223,6 +226,7 @@ inline void Bus::write16(u32 a, u16 v) {
 }
 
 inline void Bus::write32(u32 a, u32 v) {
+    ++write_count;
     const u32 region = a >> 24;
     if (region == 3) { std::memcpy(&iwram[a & 0x7FFCu], &v, 4); return; }
     if (region == 2) { std::memcpy(&ewram[a & 0x3FFFCu], &v, 4); return; }
@@ -279,6 +283,25 @@ private:
 
     u32 bank_sp_[6] = {}, bank_lr_[6] = {}, spsr_[6] = {};
     u32 fiq_hi_[5] = {}, usr_hi_[5] = {};
+    // Detector de laço ocioso: o jogo fica num laço curto só lendo memória (esperando a VBlank ou uma
+    // IRQ mudar uma variável). Se uma volta inteira do laço não escreveu nada e terminou com os mesmos
+    // registradores da volta anterior, a próxima volta vai fazer exatamente a mesma coisa até o hardware
+    // mudar algo, o que só acontece no próximo evento (linha, timer, IRQ). Então o emulador pula direto
+    // para esse evento em vez de interpretar milhares de voltas iguais.
+    struct IdleSnap { u32 target = 0; u32 wc = 0; u32 cpsr = 0; u32 regs[15] = {}; bool valid = false; } idle_snap_;
+    bool idle_ = false;
+    void note_backward_branch(u32 from, u32 target) {
+        if (target >= from || from - target > 64) return;
+        IdleSnap& s = idle_snap_;
+        if (s.valid && s.target == target && s.wc == bus.write_count && s.cpsr == cpsr &&
+            std::memcmp(s.regs, r, sizeof(s.regs)) == 0) {
+            if (!bus.irq_pending()) idle_ = true;   // com IRQ pendente, a interrupção vem primeiro
+            return;
+        }
+        s.target = target; s.wc = bus.write_count; s.cpsr = cpsr;
+        std::memcpy(s.regs, r, sizeof(s.regs));
+        s.valid = true;
+    }
     u16 wait_mask_ = 0;                            // IntrWait / VBlankIntrWait (HLE)
     u32 wait_pc_ = 0;
     int cycles_ = 1;

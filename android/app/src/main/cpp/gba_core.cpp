@@ -1481,6 +1481,7 @@ void CPU::arm_b(CPU& c, u32 op) {
     if (op & (1u << 24)) c.r[14] = c.r[15];
     c.r[15] = (c.r[15] + 4 + (u32)off) & ~3u;
     c.cycles_ += 2;
+    if (!(op & (1u << 24))) c.note_backward_branch(c.bus.cpu_pc, c.r[15]);
 }
 void CPU::arm_swi(CPU& c, u32 op) { c.do_swi((op >> 16) & 0xFF); }
 void CPU::arm_und(CPU& c, u32) { c.undefined(); }
@@ -1618,11 +1619,19 @@ void CPU::th_bcond_swi(CPU& c, u16 op) {
     u32 cond = (op >> 8) & 15;
     if (cond == 15) { c.do_swi(op & 0xFF); return; }
     if (cond == 14) { c.undefined(); return; }
-    if (c.check_cond(cond)) { c.r[15] = c.get(15) + (u32)((s32)(s8)(op & 0xFF) * 2); c.cycles_ += 2; }
+    if (c.check_cond(cond)) {
+        c.r[15] = c.get(15) + (u32)((s32)(s8)(op & 0xFF) * 2);
+        c.cycles_ += 2;
+        c.note_backward_branch(c.bus.cpu_pc, c.r[15]);
+    }
 }
 void CPU::th_b_bl(CPU& c, u16 op) {
     switch ((op >> 11) & 3) {
-        case 0: c.r[15] = c.get(15) + (u32)(((s32)((u32)(op & 0x7FF) << 21)) >> 20); c.cycles_ += 2; return;
+        case 0:
+            c.r[15] = c.get(15) + (u32)(((s32)((u32)(op & 0x7FF) << 21)) >> 20);
+            c.cycles_ += 2;
+            c.note_backward_branch(c.bus.cpu_pc, c.r[15]);
+            return;
         case 2: c.r[14] = c.get(15) + (u32)(((s32)((u32)(op & 0x7FF) << 21)) >> 9); return;
         case 3: { u32 next = c.r[15]; c.r[15] = (c.r[14] + ((u32)(op & 0x7FF) << 1)) & ~1u; c.r[14] = next | 1; c.cycles_ += 2; return; }
         default: c.undefined(); return;
@@ -1940,7 +1949,9 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
 
     while (frame_cycles_ < kFrame) {
         int c;
-        if (bus.halted && !(bus.io[kIE >> 1] & bus.io[kIF >> 1] & 0x3FFF)) {
+        if (cpu.idle_ || (bus.halted && !(bus.io[kIE >> 1] & bus.io[kIF >> 1] & 0x3FFF))) {
+            // Parado (HALT) ou num laço ocioso: avança direto até o próximo evento do hardware.
+            cpu.idle_ = false;
             int next_vid = (!in_hblank_ && line_cycles_ < 960) ? (960 - line_cycles_) : (kCyclesPerLine - line_cycles_);
             int limit = bus.next_timer_event(next_vid);
             int next_apu = std::max(4, 512 - apu_cyc_acc_);
@@ -1950,7 +1961,7 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
             c = 0;
             do {
                 c += cpu.step();
-            } while (c < 24 && !bus.halted);
+            } while (c < 24 && !bus.halted && !cpu.idle_);
         }
         if (bus.active_timers_mask) bus.tick_timers(c);
         advance_video(c, skipRender);
