@@ -765,7 +765,9 @@ class MainActivity : ComponentActivity() {
     private fun pushInput() {
         val d = touchDirs or gpDirs
         val b = touchBtns or gpBtns
-        NativeCore.setInput(d.inv() and 15, b.inv() and 15)
+        // Botões: bits 0..3 = A, B, Select, Start; bits 4..5 = R, L (só GBA).
+        // A máscara precisa incluir os bits 4 e 5; com "and 15" o L e o R ficavam sempre apertados no GBA.
+        NativeCore.setInput(d.inv() and 15, b.inv() and 0x3F)
     }
 
     private fun vibrateTap() {
