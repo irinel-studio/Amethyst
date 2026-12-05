@@ -689,34 +689,42 @@ private fun Dpad3D(
                 tri(arm * 2.5f, h * 0.5f, (mask and 1) != 0, 3)
             }
         } else {
-        val bezelBrush = remember { Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))) }
+        val bezelBrush = remember { Brush.verticalGradient(listOf(Color(0xFF4B3A7C), Color(0xFF2A1F47))) }
         val capBrushNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
         val capBrushPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
+        val sheenBrush = remember { Brush.verticalGradient(listOf(Color(0x44FFFFFF), Color(0x00FFFFFF))) }
+        val edgeBrush = remember { Brush.verticalGradient(listOf(Color(0x88FFFFFF), Color(0x00FFFFFF), Color(0x55000000))) }
 
-        // Cruz única (união de dois retângulos arredondados), mesma linguagem dos botões de ação
-        fun crossPath(pad: Float, arm: Float, inset: Float, dy: Float): Path {
-            val r = CornerRadius(arm * 0.42f)
-            val full = arm * 3f
+        // Cruz robusta (braços grossos) como união de dois retângulos arredondados.
+        // grow > 0 expande, grow < 0 encolhe; dy desloca para baixo (profundidade).
+        fun crossPath(c: Float, full: Float, grow: Float, dy: Float): Path {
+            val t = full * 0.40f + grow * 2f
+            val len = full + grow * 2f
+            val r = CornerRadius(t * 0.34f)
             val v = Path().apply {
-                addRoundRect(RoundRect(pad + arm + inset, pad + inset + dy, pad + arm * 2f - inset, pad + full - inset + dy, r))
+                addRoundRect(RoundRect(c - t / 2f, c - len / 2f + dy, c + t / 2f, c + len / 2f + dy, r))
             }
             val h = Path().apply {
-                addRoundRect(RoundRect(pad + inset, pad + arm + inset + dy, pad + full - inset, pad + arm * 2f - inset + dy, r))
+                addRoundRect(RoundRect(c - len / 2f, c - t / 2f + dy, c + len / 2f, c + t / 2f + dy, r))
             }
             return Path.combine(PathOperation.Union, v, h)
         }
 
-        // Base: moldura escura + borda roxa + sombra inferior (como o bezel dos botões)
+        // Base 3D: moldura, poço escuro e lateral extrudada (profundidade)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val pad = size.width * 0.06f
-            val arm = (size.width - pad * 2f) / 3f
-            val bezel = crossPath(pad, arm, -arm * 0.07f, 0f)
+            val full = size.width - pad * 2f
+            val c = size.width / 2f
+            val bezel = crossPath(c, full, full * 0.04f, 0f)
             drawPath(bezel, bezelBrush)
-            drawPath(bezel, Color(0xFF3B2D63), style = Stroke(width = 3.dp.toPx()))
-            drawPath(crossPath(pad, arm, arm * 0.05f, arm * (0.07f + pr * 0.02f)), Color(0xFF2B1D4D))
+            drawPath(bezel, Color(0xFF5A478F), style = Stroke(width = 2.dp.toPx()))
+            drawPath(crossPath(c, full, full * 0.015f, 0f), Color(0xFF130E1F))
+            val depth = full * (0.055f - pr * 0.02f)
+            drawPath(crossPath(c, full, 0f, depth), Color(0xFF1E1438))
+            drawPath(crossPath(c, full, 0f, depth * 0.55f), Color(0xFF2B1D4D))
         }
 
-        // Tampa roxa elevada (animada via GPU), com o mesmo gradiente dos botões
+        // Tampa roxa elevada (animada via GPU), mesma linguagem dos botões de ação
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -730,35 +738,46 @@ private fun Dpad3D(
                 }
         ) {
             val pad = size.width * 0.06f
-            val arm = (size.width - pad * 2f) / 3f
-            val cx = pad + arm * 1.5f
-            val cy = pad + arm * 1.5f
-            drawPath(crossPath(pad, arm, arm * 0.05f, 0f), if (pr > 0.5f) capBrushPressed else capBrushNormal)
+            val full = size.width - pad * 2f
+            val c = size.width / 2f
+            val t = full * 0.40f
+            val cap = crossPath(c, full, 0f, 0f)
+            drawPath(cap, if (pr > 0.5f) capBrushPressed else capBrushNormal)
+            drawPath(crossPath(c, full, -full * 0.05f, 0f), sheenBrush)
+            drawPath(cap, edgeBrush, style = Stroke(width = 2.5.dp.toPx()))
 
-            // Centro levemente afundado
+            // Centro afundado
+            val dishR = t * 0.34f
             drawCircle(
-                Brush.radialGradient(listOf(Color(0xFF583A94), Color(0xFF7A56BE)), Offset(cx, cy), arm * 0.3f),
-                radius = arm * 0.3f,
-                center = Offset(cx, cy)
+                Brush.radialGradient(listOf(Color(0xFF3F2A70), Color(0xFF7A56BE)), Offset(c, c), dishR),
+                radius = dishR,
+                center = Offset(c, c)
             )
+            drawCircle(Color(0x55000000), radius = dishR, center = Offset(c, c), style = Stroke(width = 1.5.dp.toPx()))
 
-            // Setas (cor do rótulo dos botões de ação; clara quando ativa)
+            // Setas em relevo (escuras; claras quando ativas)
+            val sh = 1.5.dp.toPx()
             fun tri(tx: Float, ty: Float, active: Boolean, dir: Int) {
-                val s = arm * 0.2f
-                val p = Path()
-                when (dir) {
-                    0 -> { p.moveTo(tx, ty - s); p.lineTo(tx + s, ty + s); p.lineTo(tx - s, ty + s) } // U
-                    1 -> { p.moveTo(tx, ty + s); p.lineTo(tx + s, ty - s); p.lineTo(tx - s, ty - s) } // D
-                    2 -> { p.moveTo(tx - s, ty); p.lineTo(tx + s, ty - s); p.lineTo(tx + s, ty + s) } // L
-                    else -> { p.moveTo(tx + s, ty); p.lineTo(tx - s, ty - s); p.lineTo(tx - s, ty + s) } // R
+                val s = t * 0.2f
+                fun shape(ox: Float, oy: Float): Path = Path().apply {
+                    val x = tx + ox
+                    val y = ty + oy
+                    when (dir) {
+                        0 -> { moveTo(x, y - s); lineTo(x + s, y + s); lineTo(x - s, y + s) } // U
+                        1 -> { moveTo(x, y + s); lineTo(x + s, y - s); lineTo(x - s, y - s) } // D
+                        2 -> { moveTo(x - s, y); lineTo(x + s, y - s); lineTo(x + s, y + s) } // L
+                        else -> { moveTo(x + s, y); lineTo(x - s, y - s); lineTo(x - s, y + s) } // R
+                    }
+                    close()
                 }
-                p.close()
-                drawPath(p, if (active) Color(0xFFF3EAFF) else Color(0xFF23183A))
+                drawPath(shape(0f, sh), Color(0x55FFFFFF))
+                drawPath(shape(0f, 0f), if (active) Color(0xFFF3EAFF) else Color(0xFF23183A))
             }
-            tri(cx, pad + arm * 0.5f, (mask and 4) != 0, 0)
-            tri(cx, pad + arm * 2.5f, (mask and 8) != 0, 1)
-            tri(pad + arm * 0.5f, cy, (mask and 2) != 0, 2)
-            tri(pad + arm * 2.5f, cy, (mask and 1) != 0, 3)
+            val d = full * 0.335f
+            tri(c, c - d, (mask and 4) != 0, 0)
+            tri(c, c + d, (mask and 8) != 0, 1)
+            tri(c - d, c, (mask and 2) != 0, 2)
+            tri(c + d, c, (mask and 1) != 0, 3)
         }
         }
     }
