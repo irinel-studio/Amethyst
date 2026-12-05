@@ -1174,8 +1174,18 @@ class MainActivity : ComponentActivity() {
                         isCgb -> "gbc"
                         else -> "gb"
                     }
-                    val title = RomHeader.origTitle(bytes, fileName)
-                    val id = "$title:${bytes.size}"
+                    val origTitle = RomHeader.origTitle(bytes, fileName)
+                    val baseId = "$origTitle:${bytes.size}"
+                    // Mesmo título e mesmo tamanho, mas conteúdo diferente (comum em hacks de Pokémon):
+                    // é outro jogo, não uma reimportação. Ganha id próprio para não substituir a ROM do original.
+                    val tag = storage.romTag(bytes)
+                    val storedTag = if (curList.any { it.id == baseId }) storage.romTagForId(baseId) else null
+                    val isDifferentRom = storedTag != null && storedTag != tag
+                    val id = if (isDifferentRom) "$baseId:$tag" else baseId
+                    val title = if (isDifferentRom) {
+                        val fileTitle = fileName.substringBeforeLast('.').trim()
+                        if (fileTitle.isNotEmpty() && !fileTitle.equals(origTitle, ignoreCase = true)) fileTitle else "$origTitle (2)"
+                    } else origTitle
                     val baseSramKey = if (isGba) {
                         "gba:" + RomHeader.rawGbaHeader(bytes).ifEmpty { title }
                     } else {

@@ -460,6 +460,9 @@ class AmethystStorage(private val ctx: Context) {
     /** Marca curta e estável de uma ROM (8 primeiros dígitos do SHA-256). */
     fun romTag(bytes: ByteArray): String = sha256Hex(bytes).take(8)
 
+    /** Marca da ROM já guardada para esse id, ou null se o arquivo não existe. */
+    fun romTagForId(id: String): String? = loadRomBytes(id)?.let { romTag(it) }
+
     private fun romTagOf(g: GameMeta): String = loadRomBytes(g.id)?.let { romTag(it) } ?: sha256Hex(g.id.toByteArray()).take(8)
 
     /**
