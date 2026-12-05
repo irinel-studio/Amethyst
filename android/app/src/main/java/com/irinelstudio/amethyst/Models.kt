@@ -1122,9 +1122,22 @@ object MetadataScraper {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
+    private fun fold(s: String): String =
+        Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "").lowercase()
+
+    /** Resumo que fala de um personagem (ex.: "Red é o personagem fictício..."), não do jogo. */
+    fun looksLikeCharacter(extract: String): Boolean {
+        if (extract.isBlank()) return false
+        val first = extract.substringBefore(". ")
+        val character = Regex("\\b(personagem|character|protagonist|fictional|fict[ií]cio)", RegexOption.IGNORE_CASE)
+        val game = Regex("\\b(jogos? eletr[oô]nicos?|video games?|jogos? de (rpg|v[ií]deo|a[cç][aã]o))\\b", RegexOption.IGNORE_CASE)
+        return character.containsMatchIn(first) && !game.containsMatchIn(first)
+    }
+
     suspend fun scrape(game: GameMeta, storage: AmethystStorage, force: Boolean): GameMeta =
         withContext(Dispatchers.IO) {
-            if (game.metaOk && !force) return@withContext game
+            val badDesc = looksLikeCharacter(game.desc)
+            if (game.metaOk && !force && !badDesc) return@withContext game
             val romBytes = storage.loadRomBytes(game.id)
             val romOfficial = if (romBytes != null && game.sys == "gba") RomHeader.gbaOfficialByCode(romBytes) else null
             val effectiveTitle = if (romOfficial != null && (game.title.length <= 14 || game.title.contains("PT-BR", ignoreCase = true) || game.title.equals("PK FR", ignoreCase = true))) romOfficial else game.title
@@ -1186,7 +1199,7 @@ object MetadataScraper {
                 }
             }
 
-            var desc = if (force) "" else game.desc
+            var desc = if (force || badDesc) "" else game.desc
             var rating = if (force) "" else game.rating
             var year = if (force) "" else game.year
             var wikiThumbUrl = ""
@@ -1202,43 +1215,51 @@ object MetadataScraper {
                 try {
                     val srRaw = httpGet("https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=${enc("$wClean $wikiSys")}&srlimit=5&format=json") ?: continue
                     val hitsArr = JSONObject(String(srRaw)).optJSONObject("query")?.optJSONArray("search") ?: continue
-                    fun fold(x: String) = Normalizer.normalize(x, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "").lowercase()
-                    val tokens = fold(wClean).split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
-                    val hits = (0 until hitsArr.length()).map { hitsArr.getJSONObject(it).optString("title") }
-                        .filter { !skipW.containsMatchIn(it.trim()) }
-                    // Prefere artigos cujo título contém todas as palavras do jogo; depois os demais
-                    val ranked = hits.sortedBy { t -> if (tokens.all { fold(t).contains(it) }) 0 else 1 }.take(3)
+                    // Ordena os resultados pelas palavras do título que eles contêm (sem acento),
+                    // e fica com o primeiro cujo resumo fala de um jogo e não de um personagem.
+                    val tokens = fold(wClean).split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+                    val ranked = (0 until hitsArr.length())
+                        .map { hitsArr.getJSONObject(it).optString("title") }
+                        .filter { it.isNotBlank() && !skipW.containsMatchIn(it.trim()) }
+                        .withIndex()
+                        .sortedWith(compareByDescending<IndexedValue<String>> { iv -> tokens.count { fold(iv.value).contains(it) } }.thenBy { it.index })
+                        .map { it.value }
+                    val isGame = Regex("\\b(game|jogo|nintendo|pokémon|pokemon|rpg|platform|console|handheld|developed|desenvolvido|published|publicado|video game)\\b", RegexOption.IGNORE_CASE)
+                    var titleHit: String? = null
                     var sm: JSONObject? = null
-                    var ex = ""
-                    for (cand in ranked) {
-                        val smRaw = httpGet("https://$lang.wikipedia.org/api/rest_v1/page/summary/${enc(cand)}") ?: continue
-                        val cur = JSONObject(String(smRaw))
-                        val curEx = cur.optString("extract", "")
-                        // Descarta artigos sobre personagens (ex.: "Red", protagonista de Pokémon) e o que não é jogo
-                        val isCharacter = Regex("(fictional (character|protagonist|trainer)|personagem fictíci|protagonista fictíci)", RegexOption.IGNORE_CASE)
-                            .containsMatchIn(curEx.take(240))
-                        val looksLikeGame = Regex("\\b(game|games|jogo|jogos|video game|videogame)\\b", RegexOption.IGNORE_CASE)
-                            .containsMatchIn("$cand $curEx")
-                        if (!isCharacter && looksLikeGame) {
-                            sm = cur
-                            ex = curEx
-                            break
-                        }
+                    for (t in ranked.take(3)) {
+                        val raw = httpGet("https://$lang.wikipedia.org/api/rest_v1/page/summary/${enc(t)}") ?: continue
+                        val obj = JSONObject(String(raw))
+                        val e = obj.optString("extract", "")
+                        if (!isGame.containsMatchIn("$t $e") || looksLikeCharacter(e)) continue
+                        titleHit = t
+                        sm = obj
+                        break
                     }
-                    val smObj = sm ?: continue
+                    if (titleHit == null || sm == null) continue
+                    val ex = sm.optString("extract", "")
                     if (ex.isNotEmpty() && (lang == "pt" || desc.isEmpty())) desc = ex
                     if ((lang == "en" || wikiThumbUrl.isEmpty())) {
-                        val th = smObj.optJSONObject("thumbnail")?.optString("source", "") ?: ""
+                        val th = sm.optJSONObject("thumbnail")?.optString("source", "") ?: ""
                         if (th.isNotEmpty()) wikiThumbUrl = th
                     }
-                    val qid = smObj.optString("wikibase_item", "")
+                    val qid = sm.optString("wikibase_item", "")
                     if (qid.isNotEmpty() && (rating.isEmpty() || year.isEmpty())) {
                         val wdRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=$qid&props=claims&format=json")
                         if (wdRaw != null) {
                             val cl = JSONObject(String(wdRaw)).optJSONObject("entities")?.optJSONObject(qid)?.optJSONObject("claims")
                             if (year.isEmpty()) {
-                                val dt = cl?.optJSONArray("P577")?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("time", "") ?: ""
-                                if (dt.length >= 5) year = dt.substring(1, 5)
+                                // Vários lançamentos (Japão, EUA, Europa): fica com o ano mais antigo
+                                val dates = cl?.optJSONArray("P577")
+                                var minYear = Int.MAX_VALUE
+                                if (dates != null) {
+                                    for (k in 0 until dates.length()) {
+                                        val dt = dates.optJSONObject(k)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("time", "") ?: ""
+                                        val y = if (dt.length >= 5) dt.substring(1, 5).toIntOrNull() else null
+                                        if (y != null && y in 1970..2100 && y < minYear) minYear = y
+                                    }
+                                }
+                                if (minYear != Int.MAX_VALUE) year = minYear.toString()
                             }
                             if (rating.isEmpty()) {
                                 val rv = cl?.optJSONArray("P444")?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optString("value", "") ?: ""
