@@ -1352,6 +1352,9 @@ object MetadataScraper {
                     val ranked = (0 until hitsArr.length())
                         .map { hitsArr.getJSONObject(it).optString("title") }
                         .filter { it.isNotBlank() && !skipW.containsMatchIn(it.trim()) }
+                        // Só aceita artigos cujo título tenha pelo menos uma palavra do nome do jogo;
+                        // antes um jogo desconhecido podia receber a descrição e a capa de outro jogo qualquer.
+                        .filter { t -> tokens.isEmpty() || tokens.any { fold(t).contains(it) } }
                         .withIndex()
                         .sortedWith(compareByDescending<IndexedValue<String>> { iv -> tokens.count { fold(iv.value).contains(it) } }.thenBy { it.index })
                         .map { it.value }
