@@ -1,5 +1,6 @@
 package com.irinelstudio.amethyst
 
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -130,6 +131,8 @@ private suspend fun loadCoverBitmap(path: String): ImageBitmap? {
     }
 }
 
+// produceState atribui value dentro de loadCoverBitmap; o lint não segue essa chamada e acusa falso positivo.
+@SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
 fun rememberDiskBitmap(path: String): ImageBitmap? {
     val cached = remember(path) { if (path.isEmpty()) null else CoverBmpCache.lru.get(path) }
