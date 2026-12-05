@@ -19,7 +19,9 @@ void main() {
     o = vec4(texture(t, v).rgb, 1.0);
 })";
 
-// Shader completo para efeitos (Ghosting, LCD Color sem pow() caro na Mali, Brilho/Contraste/Saturacao, Scanlines/Grade).
+// Shader completo para efeitos (Ghosting, Brilho/Contraste/Saturacao, Scanlines/Grade).
+// A correcao de cor LCD nao fica aqui: os nucleos aplicam nas paletas (poucas cores, uma vez),
+// assim a GPU nao faz a conta em cada pixel da tela.
 constexpr const char* kFxVertSrc = R"(#version 300 es
 uniform mediump vec2 r;
 out mediump vec2 v;
@@ -38,7 +40,6 @@ uniform lowp sampler2D tp;
 uniform mediump vec2 k;
 uniform mediump float g;
 uniform mediump vec3 adj;
-uniform lowp float lcd;
 in mediump vec2 v;
 in mediump vec2 w;
 out lowp vec4 o;
@@ -46,16 +47,6 @@ void main() {
     lowp vec3 c = texture(t, v).rgb;
     if (g > 0.01) {
         c = mix(c, texture(tp, v).rgb, g);
-    }
-    if (lcd > 0.5) {
-        c = max(c, vec3(0.0));
-        // Aproximacao de gamma ~1.16 em 1 MAD (evita pow() transcendental pesado na GPU Mali)
-        c = c * (vec3(0.84) + 0.16 * c);
-        c = vec3(
-            0.86 * c.r + 0.10 * c.g + 0.04 * c.b,
-            0.05 * c.r + 0.85 * c.g + 0.10 * c.b,
-            0.02 * c.r + 0.12 * c.g + 0.86 * c.b
-        );
     }
     if (adj.x != 1.0 || adj.y != 1.0 || adj.z != 1.0) {
         c = (c - 0.5) * adj.y + 0.5;
@@ -108,7 +99,6 @@ void GlRenderer::init() {
     uR_ = glGetUniformLocation(progFx_, "r");
     uGhost_ = glGetUniformLocation(progFx_, "g");
     uAdj_ = glGetUniformLocation(progFx_, "adj");
-    uLcd_ = glGetUniformLocation(progFx_, "lcd");
     glUniform2f(uR_, 160.0f, 144.0f);
     glUniform1f(uGhost_, 0.0f);
     glUniform3f(uAdj_, 1.0f, 1.0f, 1.0f);
@@ -159,6 +149,7 @@ void GlRenderer::resize(int width, int height) {
 
 void GlRenderer::render(const uint32_t* fb, int fbW, int fbH, bool linearFilter, int fxMask, float ghost, float bright, float contrast, float sat) {
     if (!progFast_ || !progFx_ || !tex_[0]) return;
+    fxMask &= 3;
     const bool useFx = (fxMask != 0) || (ghost > 0.01f) || (bright != 1.0f) || (contrast != 1.0f) || (sat != 1.0f);
 
     if (fb && (fbW != fbW_ || fbH != fbH_)) {
@@ -219,7 +210,6 @@ void GlRenderer::render(const uint32_t* fb, int fbW, int fbH, bool linearFilter,
         if (fx_ != fxMask) {
             fx_ = fxMask;
             glUniform2f(uK_, (fxMask & 2) ? 0.45f : 0.0f, (fxMask & 1) ? 0.55f : 0.0f);
-            glUniform1f(uLcd_, (fxMask & 4) ? 1.0f : 0.0f);
         }
         if (lastGhost_ != ghost) {
             lastGhost_ = ghost;

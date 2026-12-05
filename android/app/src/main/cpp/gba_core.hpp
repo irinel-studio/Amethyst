@@ -8,6 +8,7 @@
 //  Assume host little-endian.
 // ============================================================================
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -68,6 +69,12 @@ public:
     std::array<u8, 0x40000> ewram{};
     std::array<u8, 0x8000>  iwram{};
     std::array<u8, 0x400>   pal{};
+    // Paleta já convertida para a cor da tela (512 cores, 2 KB): cabe no cache L1 do celular, ao contrário
+    // da tabela de 32768 cores. Atualizada a cada escrita na paleta.
+    std::array<u32, 512>    pal32{};
+    const u32*              color_lut = nullptr;   // RGB555 -> cor da tela (da classe GBA)
+    void refresh_pal32() { if (color_lut) for (u32 i = 0; i < 512; ++i) pal32[i] = color_lut[rd_pal(i) & 0x7FFFu]; }
+    u16  rd_pal(u32 i) const { u16 v; std::memcpy(&v, &pal[i * 2], 2); return v; }
     std::array<u8, 0x18000> vram{};
     std::array<u8, 0x400>   oam{};
     std::array<u8, 0x10000> sram{};
@@ -107,6 +114,7 @@ public:
 
     u16  keyinput = 0x3FF;                         // ativo em 0
     bool halted = false;
+    u32  write_count = 0;                          // conta escritas na memória (detector de laço ocioso)
     bool bios_loaded = false;
     bool save_dirty = false;
     bool has_rtc = false;
@@ -202,6 +210,7 @@ inline u32 Bus::read32(u32 a) {
 }
 
 inline void Bus::write8(u32 a, u8 v) {
+    ++write_count;
     const u32 region = a >> 24;
     if (region == 3) { iwram[a & 0x7FFFu] = v; return; }
     if (region == 2) { ewram[a & 0x3FFFFu] = v; return; }
@@ -209,6 +218,7 @@ inline void Bus::write8(u32 a, u8 v) {
 }
 
 inline void Bus::write16(u32 a, u16 v) {
+    ++write_count;
     const u32 region = a >> 24;
     if (region == 3) { std::memcpy(&iwram[a & 0x7FFEu], &v, 2); return; }
     if (region == 2) { std::memcpy(&ewram[a & 0x3FFFEu], &v, 2); return; }
@@ -216,6 +226,7 @@ inline void Bus::write16(u32 a, u16 v) {
 }
 
 inline void Bus::write32(u32 a, u32 v) {
+    ++write_count;
     const u32 region = a >> 24;
     if (region == 3) { std::memcpy(&iwram[a & 0x7FFCu], &v, 4); return; }
     if (region == 2) { std::memcpy(&ewram[a & 0x3FFFCu], &v, 4); return; }
@@ -272,6 +283,25 @@ private:
 
     u32 bank_sp_[6] = {}, bank_lr_[6] = {}, spsr_[6] = {};
     u32 fiq_hi_[5] = {}, usr_hi_[5] = {};
+    // Detector de laço ocioso: o jogo fica num laço curto só lendo memória (esperando a VBlank ou uma
+    // IRQ mudar uma variável). Se uma volta inteira do laço não escreveu nada e terminou com os mesmos
+    // registradores da volta anterior, a próxima volta vai fazer exatamente a mesma coisa até o hardware
+    // mudar algo, o que só acontece no próximo evento (linha, timer, IRQ). Então o emulador pula direto
+    // para esse evento em vez de interpretar milhares de voltas iguais.
+    struct IdleSnap { u32 target = 0; u32 wc = 0; u32 cpsr = 0; u32 regs[15] = {}; bool valid = false; } idle_snap_;
+    bool idle_ = false;
+    void note_backward_branch(u32 from, u32 target) {
+        if (target >= from || from - target > 64) return;
+        IdleSnap& s = idle_snap_;
+        if (s.valid && s.target == target && s.wc == bus.write_count && s.cpsr == cpsr &&
+            std::memcmp(s.regs, r, sizeof(s.regs)) == 0) {
+            if (!bus.irq_pending()) idle_ = true;   // com IRQ pendente, a interrupção vem primeiro
+            return;
+        }
+        s.target = target; s.wc = bus.write_count; s.cpsr = cpsr;
+        std::memcpy(s.regs, r, sizeof(s.regs));
+        s.valid = true;
+    }
     u16 wait_mask_ = 0;                            // IntrWait / VBlankIntrWait (HLE)
     u32 wait_pc_ = 0;
     int cycles_ = 1;
@@ -325,14 +355,19 @@ public:
     void set_keys(u16 pressed_mask) { bus.keyinput = (u16)(~pressed_mask & 0x3FF); }
     void set_audio_filter(int mode) { audio_filter_ = mode; } // 0=Nítido 8kHz, 1=Suave 4.5kHz, 2=Puro
     void set_cheats(const std::vector<std::string>& codes);
+    // Correção de cor LCD aplicada na tabela de cores (vale a partir do próximo quadro). Pode ser chamada de outra thread.
+    void set_lcd_color(bool on) { lcd_req_.store(on, std::memory_order_relaxed); }
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
     std::vector<u8> save_state() const;
+    void save_state_into(std::vector<u8>& out) const;
     bool load_state(const u8* data, size_t len);
 
     Bus bus;
     CPU cpu;
 
 private:
+    bool load_state_raw(const u8* data, size_t len);
+    void poll_color_mode();
     void advance_video(int cycles, bool skipRender);
     void render_scanline(int y);
     void draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_col, u8* under_prio, u8* under_layer, u8 bg_prio, const u8* win_mask);
@@ -343,6 +378,9 @@ private:
     static constexpr int kApuRingMask = kApuRingSize - 1;
     std::array<u32, kScreenW * kScreenH> fb_{};
     std::array<u32, 32768> rgb555_lut_{};
+    std::atomic<bool> lcd_req_{false};
+    bool lcd_on_ = false;
+    void build_color_lut();
     std::array<int16_t, kApuRingSize * 2> apu_ring_{};
     u32 apu_wr_ = 0, apu_rd_ = 0;
     int apu_cyc_acc_ = 0;

@@ -42,6 +42,28 @@ struct ExpandLut {
 };
 constexpr ExpandLut kExpand;
 
+// Igual ao kExpand, mas com os pontos já na ordem da tela (ponto 0 = bit 7 do tile): o laço de desenho
+// só precisa de "& 3" e ">> 2" por ponto, sem calcular deslocamento.
+struct ExpandRevLut {
+    uint16_t t[256]{};
+    constexpr ExpandRevLut() {
+        for (int v = 0; v < 256; ++v) {
+            uint16_t out = 0;
+            for (int b = 0; b < 8; ++b) {
+                if ((v >> b) & 1) out |= static_cast<uint16_t>(1u << ((7 - b) * 2));
+            }
+            t[v] = out;
+        }
+    }
+};
+constexpr ExpandRevLut kExpandRev;
+
+// Linha de um tile (2 bytes) com os 8 pontos em ordem de tela, 2 bits cada.
+inline uint32_t tileRow(uint8_t lo, uint8_t hi, bool flipX) {
+    return flipX ? static_cast<uint32_t>(kExpand.t[lo] | (kExpand.t[hi] << 1))
+                 : static_cast<uint32_t>(kExpandRev.t[lo] | (kExpandRev.t[hi] << 1));
+}
+
 inline uint32_t cc15(uint16_t c) {
     uint32_t r = c & 31;
     uint32_t g = (c >> 5) & 31;
@@ -51,7 +73,42 @@ inline uint32_t cc15(uint16_t c) {
     uint32_t bb = std::min<uint32_t>(255u, ((b * 25u + g * 4u + r * 3u) * 264u) >> 10);
     return 0xFF000000u | (bb << 16) | (gg << 8) | rr;
 }
+// "Correção de cor LCD" feita aqui, uma vez por cor da paleta, em vez de em cada pixel da tela na GPU.
+// Mesma conta do shader de efeitos (gamma ~1.16 + mistura de canais), para o resultado ser igual.
+inline uint32_t lcdAdjust(uint32_t abgr) {
+    const float r = static_cast<float>(abgr & 0xFF) / 255.0f;
+    const float g = static_cast<float>((abgr >> 8) & 0xFF) / 255.0f;
+    const float b = static_cast<float>((abgr >> 16) & 0xFF) / 255.0f;
+    const float lr = r * (0.84f + 0.16f * r), lg = g * (0.84f + 0.16f * g), lb = b * (0.84f + 0.16f * b);
+    auto to8 = [](float v) -> uint32_t {
+        v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+        return static_cast<uint32_t>(v * 255.0f + 0.5f);
+    };
+    const uint32_t rr = to8(0.86f * lr + 0.10f * lg + 0.04f * lb);
+    const uint32_t gg = to8(0.05f * lr + 0.85f * lg + 0.10f * lb);
+    const uint32_t bb = to8(0.02f * lr + 0.12f * lg + 0.86f * lb);
+    return (abgr & 0xFF000000u) | (bb << 16) | (gg << 8) | rr;
+}
 } // namespace
+
+uint32_t GbCore::cgbColor(const uint8_t* pal, int idx) const {
+    const uint32_t c = cc15(static_cast<uint16_t>(pal[idx * 2] | (pal[idx * 2 + 1] << 8)));
+    return lcdOn_ ? lcdAdjust(c) : c;
+}
+
+void GbCore::applyColorMode() {
+    for (int i = 0; i < 4; ++i) dmgPal_[i] = lcdOn_ ? lcdAdjust(dmgBase_[i]) : dmgBase_[i];
+    syncPal();
+    frameDirty_ = true;
+}
+
+void GbCore::pollColorMode() {
+    const bool want = lcdReq_.load(std::memory_order_relaxed);
+    if (want != lcdOn_) {
+        lcdOn_ = want;
+        applyColorMode();
+    }
+}
 
 GbCore::GbCore() {
     for (int i = 0; i < 2048; ++i) {
@@ -64,8 +121,8 @@ GbCore::GbCore() {
 
 void GbCore::setDmgPalette(int idx) {
     if (idx < 0 || idx > 3) idx = 0;
-    std::memcpy(dmgPal_, kPalettes[idx], sizeof(dmgPal_));
-    frameDirty_ = true;
+    std::memcpy(dmgBase_, kPalettes[idx], sizeof(dmgBase_));
+    applyColorMode();
 }
 
 void GbCore::setCustomDmgPalette(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3) {
@@ -75,11 +132,11 @@ void GbCore::setCustomDmgPalette(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t
         uint32_t b = c & 0xFF;
         return 0xFF000000u | (b << 16) | (g << 8) | r;
     };
-    dmgPal_[0] = argbToAbgr(c0);
-    dmgPal_[1] = argbToAbgr(c1);
-    dmgPal_[2] = argbToAbgr(c2);
-    dmgPal_[3] = argbToAbgr(c3);
-    frameDirty_ = true;
+    dmgBase_[0] = argbToAbgr(c0);
+    dmgBase_[1] = argbToAbgr(c1);
+    dmgBase_[2] = argbToAbgr(c2);
+    dmgBase_[3] = argbToAbgr(c3);
+    applyColorMode();
 }
 
 bool GbCore::hasRtc() const {
@@ -263,8 +320,8 @@ void GbCore::setBank(int b) {
 
 void GbCore::syncPal() {
     for (int i = 0; i < 32; ++i) {
-        bgc_[i] = cc15(static_cast<uint16_t>(bcp_[i * 2] | (bcp_[i * 2 + 1] << 8)));
-        obc_[i] = cc15(static_cast<uint16_t>(ocp_[i * 2] | (ocp_[i * 2 + 1] << 8)));
+        bgc_[i] = cgbColor(bcp_, i);
+        obc_[i] = cgbColor(ocp_, i);
     }
 }
 
@@ -284,6 +341,7 @@ void GbCore::reset() {
 
     vbk_ = 0; vbkOff_ = 0;
     sb_ = 1; sbOff_ = 0x1000;
+    hdmaStall_ = 0;
     dbl_ = 0; spd_ = 0; hon_ = false; hrem_ = 0; hs_ = 0; hd_ = 0;
     bcps_ = 0; ocps_ = 0;
     std::memset(bcp_, 255, sizeof(bcp_));
@@ -311,7 +369,7 @@ void GbCore::reset() {
     rtcLastSec_ = static_cast<int64_t>(std::time(nullptr));
     serialActive_ = false;
     serialCycles_ = 0;
-    ak_ = 0.0f; hp0_ = 0.0f; hp1_ = 0.0f; lp0_ = 0.0f; lp1_ = 0.0f;
+    ak_ = 0; hp0_ = 0.0f; hp1_ = 0.0f; lp0_ = 0.0f; lp1_ = 0.0f;
     frameDirty_ = true;
     updatePages();
 }
@@ -374,7 +432,11 @@ uint8_t GbCore::rb(uint16_t a) const {
             case 0xFF0F: return if_ | 0xE0;
             case 0xFF4D: return cgb_ ? static_cast<uint8_t>(0x7E | (dbl_ << 7) | spd_) : 0xFF;
             case 0xFF4F: return cgb_ ? static_cast<uint8_t>(0xFE | vbk_) : 0xFF;
-            case 0xFF55: return hon_ ? static_cast<uint8_t>(hrem_ - 1) : 255;
+            case 0xFF51: case 0xFF52: case 0xFF53: case 0xFF54: return 0xFF; // só escrita
+            case 0xFF55:
+                // Ativo: bit 7 = 0 e blocos restantes - 1. Parado no meio: bit 7 = 1 com o que faltava.
+                if (hon_) return static_cast<uint8_t>((hrem_ - 1) & 0x7F);
+                return hrem_ > 0 ? static_cast<uint8_t>(0x80 | ((hrem_ - 1) & 0x7F)) : 0xFF;
             case 0xFF68: return bcps_;
             case 0xFF69: return bcp_[bcps_ & 63];
             case 0xFF6A: return ocps_;
@@ -502,7 +564,9 @@ void GbCore::wb(uint16_t a, uint8_t v) {
             case 0xFF44: return;
             case 0xFF46: {
                 uint16_t base = static_cast<uint16_t>(v) << 8;
-                for (int i = 0; i < 160; ++i) oam_[i] = rb(base + i);
+                const uint8_t* src = readPage_[base >> 12];
+                if (src && !hasRomCheats_) std::memcpy(oam_, src + (base & 0x0FFF), 160);
+                else for (int i = 0; i < 160; ++i) oam_[i] = rb(base + i);
                 return;
             }
             case 0xFF4D: if (cgb_) spd_ = v & 1; return;
@@ -518,17 +582,24 @@ void GbCore::wb(uint16_t a, uint8_t v) {
             case 0xFF53: hd_ = (hd_ & 255) | (static_cast<uint16_t>(v & 0x1F) << 8); return;
             case 0xFF54: hd_ = (hd_ & 0xFF00) | (v & 0xF0); return;
             case 0xFF55:
+                if (!cgb_) return;
                 if (hon_ && !(v & 128)) { hon_ = false; return; }
                 hrem_ = (v & 127) + 1;
                 if ((v & 128) && (io_[0x40] & 128)) hon_ = true;
-                else { hcopy(hrem_ * 16); hrem_ = 0; hon_ = false; }
+                else {
+                    // DMA geral: a CPU fica parada 8 µs por bloco de 16 bytes (32 pontos de vídeo).
+                    hcopy(hrem_ * 16);
+                    cyc_ += hrem_ * (32 << dbl_);
+                    hrem_ = 0;
+                    hon_ = false;
+                }
                 return;
             case 0xFF68: bcps_ = v; return;
             case 0xFF69: {
                 int p = bcps_ & 63;
                 bcp_[p] = v;
                 int pi = p >> 1;
-                bgc_[pi] = cc15(static_cast<uint16_t>(bcp_[pi * 2] | (bcp_[pi * 2 + 1] << 8)));
+                bgc_[pi] = cgbColor(bcp_, pi);
                 if (bcps_ & 128) bcps_ = static_cast<uint8_t>(0x80 | ((p + 1) & 63));
                 return;
             }
@@ -537,7 +608,7 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 int p = ocps_ & 63;
                 ocp_[p] = v;
                 int pi = p >> 1;
-                obc_[pi] = cc15(static_cast<uint16_t>(ocp_[pi * 2] | (ocp_[pi * 2 + 1] << 8)));
+                obc_[pi] = cgbColor(ocp_, pi);
                 if (ocps_ & 128) ocps_ = static_cast<uint8_t>(0x80 | ((p + 1) & 63));
                 return;
             }
@@ -694,7 +765,15 @@ int GbCore::step() {
         switch (z) {
             case 0:
                 if (y == 1) { uint16_t n = f16(); wr(n, sp_ & 255); wr(n + 1, sp_ >> 8); }
-                else if (y == 2) { f8(); if (cgb_ && spd_) { dbl_ ^= 1; spd_ = 0; } }
+                else if (y == 2) { f8(); if (cgb_ && spd_) {
+                    // Troca de velocidade do GBC: a CPU fica parada 2050 M-ciclos (8200 T-ciclos) e o DIV não anda.
+                    flushPending();
+                    dbl_ ^= 1;
+                    spd_ = 0;
+                    budget_ = 0;
+                    cyc_ += 8200;
+                    tSync_ += 8200;
+                } }
                 else if (y >= 3) { int8_t e = static_cast<int8_t>(f8()); if (y == 3 || cc(y - 4)) { pc_ = static_cast<uint16_t>(pc_ + e); cyc_ += 4; } }
                 break;
             case 1:
@@ -781,16 +860,37 @@ int GbCore::step() {
 }
 
 void GbCore::hcopy(int n) {
-    for (int i = 0; i < n; ++i) {
+    // HDMA/GDMA do GBC: copia em blocos de 16 bytes. Os blocos são alinhados, então nunca cruzam
+    // uma página de 4 KB nem o fim da VRAM: dá para copiar o bloco inteiro de uma vez.
+    while (n > 0) {
+        const uint8_t* src = readPage_[hs_ >> 12];
+        if (__builtin_expect(src != nullptr && !hasRomCheats_ && (hs_ & 15) == 0 && (hd_ & 15) == 0 && n >= 16, 1)) {
+            std::memcpy(vram_ + (vbkOff_ | (hd_ & 0x1FFF)), src + (hs_ & 0x0FFF), 16);
+            hs_ = static_cast<uint16_t>(hs_ + 16);
+            hd_ = static_cast<uint16_t>((hd_ + 16) & 0x1FFF);
+            n -= 16;
+            continue;
+        }
         vram_[vbkOff_ | (hd_ & 0x1FFF)] = rb(hs_);
         hs_ = static_cast<uint16_t>(hs_ + 1);
         hd_ = static_cast<uint16_t>((hd_ + 1) & 0x1FFF);
+        --n;
     }
 }
 
 void GbCore::lineDMG(int y) {
     uint8_t L = io_[0x40], pal = io_[0x47];
     int o = y * 160;
+    // Sprites da linha primeiro: sem sprite, o fundo não precisa guardar o índice de cor de cada ponto.
+    const int h = (L & 4) ? 16 : 8;
+    int n = 0;
+    if (L & 2) {
+        for (int i = 0; i < 160 && n < 10; i += 4) {
+            const int sy = static_cast<int>(oam_[i]) - 16;
+            if (y >= sy && y < sy + h) oamL_[n++] = static_cast<uint8_t>(i);
+        }
+    }
+    const bool needIdx = n > 0;
     uint32_t bgPal4[4] = {
         dmgPal_[pal & 3],
         dmgPal_[(pal >> 2) & 3],
@@ -808,28 +908,22 @@ void GbCore::lineDMG(int y) {
             int x = xStart;
             while (x < xEnd) {
                 int px = wrap256 ? ((x + xOffset) & 255) : (x - xOffset);
-                uint8_t t = vram_[mapRow + (px >> 3)];
-                int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + rowOff;
-                uint8_t b0 = vram_[ta], b1 = vram_[ta + 1];
-                int startBit = px & 7;
-                int chunk = std::min(8 - startBit, xEnd - x);
-                if (chunk == 8) {
-                    uint16_t row = static_cast<uint16_t>(kExpand.t[b0] | (kExpand.t[b1] << 1));
-                    for (int k = 0; k < 8; ++k) {
-                        uint8_t ci = static_cast<uint8_t>((row >> ((7 - k) * 2)) & 3);
-                        bgi_[x + k] = ci;
-                        fb_[o + x + k] = bgPal4[ci];
+                const uint8_t t = vram_[mapRow + (px >> 3)];
+                const int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + rowOff;
+                const int startBit = px & 7;
+                uint32_t bits = tileRow(vram_[ta], vram_[ta + 1], false) >> (startBit * 2);
+                int chunk = 8 - startBit;
+                if (chunk > xEnd - x) chunk = xEnd - x;
+                uint32_t* __restrict out = fb_ + o + x;
+                if (needIdx) {
+                    for (int k = 0; k < chunk; ++k, bits >>= 2) {
+                        bgi_[x + k] = static_cast<uint8_t>(bits & 3);
+                        out[k] = bgPal4[bits & 3];
                     }
-                    x += 8;
                 } else {
-                    for (int i = 0; i < chunk; ++i) {
-                        int b = 7 - (startBit + i);
-                        uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
-                        bgi_[x] = ci;
-                        fb_[o + x] = bgPal4[ci];
-                        ++x;
-                    }
+                    for (int k = 0; k < chunk; ++k, bits >>= 2) out[k] = bgPal4[bits & 3];
                 }
+                x += chunk;
             }
         };
 
@@ -842,15 +936,10 @@ void GbCore::lineDMG(int y) {
             renderDmgSpan(bgEnd, 160, mW + (py >> 3) * 32, (py & 7) * 2, wx, false);
         }
     } else {
-        std::memset(bgi_, 0, 160);
+        if (needIdx) std::memset(bgi_, 0, 160);
         std::fill(fb_ + o, fb_ + o + 160, dmgPal_[0]);
     }
-    if (L & 2) {
-        int h = (L & 4) ? 16 : 8, n = 0;
-        for (int i = 0; i < 160 && n < 10; i += 4) {
-            int sy = static_cast<int>(oam_[i]) - 16;
-            if (y >= sy && y < sy + h) oamL_[n++] = static_cast<uint8_t>(i);
-        }
+    if (needIdx) {
         if (n > 1) {
             for (int j = 1; j < n; ++j) {
                 uint8_t key = oamL_[j], kx = oam_[key + 1];
@@ -880,15 +969,16 @@ void GbCore::lineDMG(int y) {
             if (fl & 64) row = h - 1 - row;
             uint8_t t = (h == 16) ? (oam_[i + 2] & 0xFE) : oam_[i + 2];
             int ta = t * 16 + row * 2;
-            uint8_t s0 = vram_[ta], s1 = vram_[ta + 1];
+            uint32_t bits = tileRow(vram_[ta], vram_[ta + 1], (fl & 32) != 0);
+            if (!bits || sx <= -8 || sx >= 160) continue;
             const uint32_t* palRow = spPal[(fl >> 4) & 1];
-            bool bgP = (fl & 128) != 0;
-            bool flX = (fl & 32) != 0;
-            for (int k = 0; k < 8; ++k) {
-                int xx = sx + k;
-                if (xx < 0 || xx >= 160) continue;
-                int b = flX ? k : (7 - k);
-                uint8_t ci = ((s0 >> b) & 1) | (((s1 >> b) & 1) << 1);
+            const bool bgP = (fl & 128) != 0;
+            const int k0 = sx < 0 ? -sx : 0;
+            const int k1 = sx > 152 ? 160 - sx : 8;
+            bits >>= k0 * 2;
+            for (int k = k0; k < k1; ++k, bits >>= 2) {
+                const int xx = sx + k;
+                const uint32_t ci = bits & 3;
                 if (!ci || taken[xx]) continue;
                 taken[xx] = 1;
                 if (bgP && bgi_[xx]) continue;
@@ -899,97 +989,93 @@ void GbCore::lineDMG(int y) {
 }
 
 void GbCore::lineCGB(int y) {
-    uint8_t L = io_[0x40];
-    int o = y * 160;
-    int wy = io_[0x4A], wx = io_[0x4B] - 7, scy = io_[0x42], scx = io_[0x43];
-    bool uw = (L & 32) && y >= wy && wx < 160;
-    int bgEnd = uw ? (wx <= 0 ? 0 : wx) : 160;
-    int mW = (L & 64) ? 0x1C00 : 0x1800, mB = (L & 8) ? 0x1C00 : 0x1800;
-    bool t16 = (L & 16) != 0, bgOn = (L & 1) != 0;
+    const uint8_t L = io_[0x40];
+    uint32_t* __restrict out = fb_ + y * 160;
+    const int wy = io_[0x4A], wx = io_[0x4B] - 7, scy = io_[0x42], scx = io_[0x43];
+    const bool uw = (L & 32) && y >= wy && wx < 160;
+    const int bgEnd = uw ? (wx <= 0 ? 0 : wx) : 160;
+    const int mW = (L & 64) ? 0x1C00 : 0x1800, mB = (L & 8) ? 0x1C00 : 0x1800;
+    const bool t16 = (L & 16) != 0, bgOn = (L & 1) != 0;
 
-    auto renderCgbSpan = [&](int xStart, int xEnd, int mapRow, int pyTile, int xOffset, bool wrap256) {
-        int x = xStart;
+    // Primeiro procura os sprites da linha: se não houver nenhum, o fundo não precisa guardar
+    // cor/prioridade de cada ponto (economiza ~320 escritas por linha em celular fraco).
+    int n = 0;
+    const int h = (L & 4) ? 16 : 8;
+    if (L & 2) {
+        for (int i = 0; i < 160 && n < 10; i += 4) {
+            const int sy = static_cast<int>(oam_[i]) - 16;
+            if (y >= sy && y < sy + h) oamL_[n++] = static_cast<uint8_t>(i);
+        }
+    }
+    const bool needAttr = n > 0;
+    // bgi_[x]: bits 0-1 = cor do fundo (0..3), bit 2 = prioridade do fundo (atributo bit 7).
+    uint8_t* __restrict bgm = bgi_;
+
+    auto renderCgbSpan = [&](int x, int xEnd, int mapRow, int pyTile, int xOffset, bool wrap256) {
         while (x < xEnd) {
-            int px = wrap256 ? ((x + xOffset) & 255) : (x - xOffset);
-            int mi = mapRow + (px >> 3);
-            uint8_t t = vram_[mi];
-            uint8_t at = vram_[0x2000 | mi];
-            int palO = (at & 7) * 4;
-            bool flX = (at & 32) != 0;
-            uint8_t pri = at & 128;
-            int row = (at & 64) ? (7 - pyTile) : pyTile;
-            int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + row * 2 + ((at & 8) ? 0x2000 : 0);
-            uint8_t b0 = vram_[ta], b1 = vram_[ta + 1];
-            int startBit = px & 7;
-            int chunk = std::min(8 - startBit, xEnd - x);
-            if (chunk == 8) {
-                uint16_t rowBits = static_cast<uint16_t>(kExpand.t[b0] | (kExpand.t[b1] << 1));
-                const uint32_t* palPtr = &bgc_[palO];
-                if (flX) {
-                    for (int k = 0; k < 8; ++k) {
-                        uint8_t ci = static_cast<uint8_t>((rowBits >> (k * 2)) & 3);
-                        bgi_[x + k] = ci;
-                        bga_[x + k] = pri;
-                        fb_[o + x + k] = palPtr[ci];
-                    }
-                } else {
-                    for (int k = 0; k < 8; ++k) {
-                        uint8_t ci = static_cast<uint8_t>((rowBits >> ((7 - k) * 2)) & 3);
-                        bgi_[x + k] = ci;
-                        bga_[x + k] = pri;
-                        fb_[o + x + k] = palPtr[ci];
-                    }
+            const int px = wrap256 ? ((x + xOffset) & 255) : (x - xOffset);
+            const int mi = mapRow + (px >> 3);
+            const uint8_t t = vram_[mi];
+            const uint8_t at = vram_[0x2000 | mi];
+            const uint32_t* __restrict pal = &bgc_[(at & 7) * 4];
+            const int row = (at & 64) ? (7 - pyTile) : pyTile;
+            const int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + row * 2 + ((at & 8) ? 0x2000 : 0);
+            const int startBit = px & 7;
+            uint32_t bits = tileRow(vram_[ta], vram_[ta + 1], (at & 32) != 0) >> (startBit * 2);
+            int chunk = 8 - startBit;
+            if (chunk > xEnd - x) chunk = xEnd - x;
+            uint32_t* __restrict o = out + x;
+            if (needAttr) {
+                const uint8_t pri = (at & 128) ? 4 : 0;
+                uint8_t* __restrict m = bgm + x;
+                for (int k = 0; k < chunk; ++k, bits >>= 2) {
+                    const uint32_t ci = bits & 3;
+                    o[k] = pal[ci];
+                    m[k] = static_cast<uint8_t>(ci | pri);
                 }
-                x += 8;
             } else {
-                for (int i = 0; i < chunk; ++i) {
-                    int b = flX ? (startBit + i) : (7 - (startBit + i));
-                    uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
-                    bgi_[x] = ci;
-                    bga_[x] = pri;
-                    fb_[o + x] = bgc_[palO + ci];
-                    ++x;
-                }
+                for (int k = 0; k < chunk; ++k, bits >>= 2) o[k] = pal[bits & 3];
             }
+            x += chunk;
         }
     };
 
     if (bgEnd > 0) {
-        int py = (y + scy) & 255;
+        const int py = (y + scy) & 255;
         renderCgbSpan(0, bgEnd, mB + (py >> 3) * 32, py & 7, scx, true);
     }
     if (bgEnd < 160) {
-        int py = wly_;
+        const int py = wly_;
         renderCgbSpan(bgEnd, 160, mW + (py >> 3) * 32, py & 7, wx, false);
     }
-    if (L & 2) {
-        int h = (L & 4) ? 16 : 8, n = 0;
-        for (int i = 0; i < 160 && n < 10; i += 4) {
-            int sy = static_cast<int>(oam_[i]) - 16;
-            if (y >= sy && y < sy + h) oamL_[n++] = static_cast<uint8_t>(i);
-        }
-        uint8_t taken[160];
-        std::memset(taken, 0, sizeof(taken));
-        for (int j = 0; j < n; ++j) {
-            int i = oamL_[j], sy = static_cast<int>(oam_[i]) - 16, sx = static_cast<int>(oam_[i + 1]) - 8;
-            uint8_t fl = oam_[i + 3];
-            int row = y - sy;
-            if (fl & 64) row = h - 1 - row;
-            uint8_t t = (h == 16) ? (oam_[i + 2] & 0xFE) : oam_[i + 2];
-            int ta = t * 16 + row * 2 + ((fl & 8) ? 0x2000 : 0);
-            uint8_t s0 = vram_[ta], s1 = vram_[ta + 1];
-            int palSO = (fl & 7) * 4;
-            bool flP = (fl & 128) != 0, flSX = (fl & 32) != 0;
-            for (int k = 0; k < 8; ++k) {
-                int xx = sx + k;
-                if (xx < 0 || xx >= 160) continue;
-                int b = flSX ? k : (7 - k);
-                uint8_t ci = ((s0 >> b) & 1) | (((s1 >> b) & 1) << 1);
-                if (!ci || taken[xx]) continue;
-                taken[xx] = 1;
-                if (bgOn && bgi_[xx] && (bga_[xx] || flP)) continue;
-                fb_[o + xx] = obc_[palSO + ci];
-            }
+    if (!needAttr) return;
+
+    // No GBC a prioridade entre sprites é só pela ordem na OAM (sem ordenar por X).
+    uint8_t taken[160];
+    std::memset(taken, 0, sizeof(taken));
+    for (int j = 0; j < n; ++j) {
+        const int i = oamL_[j], sy = static_cast<int>(oam_[i]) - 16, sx = static_cast<int>(oam_[i + 1]) - 8;
+        if (sx <= -8 || sx >= 160) continue;
+        const uint8_t fl = oam_[i + 3];
+        int row = y - sy;
+        if (fl & 64) row = h - 1 - row;
+        const uint8_t t = (h == 16) ? (oam_[i + 2] & 0xFE) : oam_[i + 2];
+        const int ta = t * 16 + row * 2 + ((fl & 8) ? 0x2000 : 0);
+        uint32_t bits = tileRow(vram_[ta], vram_[ta + 1], (fl & 32) != 0);
+        if (!bits) continue;
+        const uint32_t* __restrict pal = &obc_[(fl & 7) * 4];
+        const bool flP = (fl & 128) != 0;
+        const int k0 = sx < 0 ? -sx : 0;
+        const int k1 = sx > 152 ? 160 - sx : 8;
+        bits >>= k0 * 2;
+        for (int k = k0; k < k1; ++k, bits >>= 2) {
+            const int xx = sx + k;
+            const uint32_t ci = bits & 3;
+            if (!ci || taken[xx]) continue;
+            taken[xx] = 1;
+            const uint8_t m = bgm[xx];
+            if (bgOn && (m & 3) && ((m & 4) || flP)) continue;
+            out[xx] = pal[ci];
         }
     }
 }
@@ -1182,21 +1268,48 @@ void GbCore::syncTimer(int upTo) {
     if (n > 0) { tickTimer(n); tSync_ = upTo; }
 }
 
-void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFrameParams& ap) {
+int GbCore::calcBudget() const {
+    // Quantos ciclos de CPU podem passar antes do próximo evento do hardware (contados em "pontos" de vídeo).
+    int b = 8192 - apu_.fc;
+    if (curAp_.active) {
+        const int a = (curAp_.cpsFx - ak_ + 0xFFFF) >> 16;
+        if (a < b) b = a;
+    }
+    if (io_[0x40] & 128) {
+        const int d = (dot_ < 252) ? (252 - dot_) : (456 - dot_);
+        if (d < b) b = d;
+    }
+    if (serialActive_ && serialCycles_ < b) b = serialCycles_;
+    b <<= dbl_;
+    if (io_[7] & 4) {
+        const int per = kTimerPeriods[io_[7] & 3];
+        const int t = per - (div_ & (per - 1));
+        if (t < b) b = t;
+    }
+    return b < 1 ? 1 : b;
+}
+
+void GbCore::adv(int c, int timerCycles) {
+    const bool skipRender = curSkip_;
+    AudioEngine* audio = curAudio_;
+    const AudioFrameParams& ap = curAp_;
     int cp = c >> dbl_;
     apu_.fc += cp;
     if (apu_.fc >= 8192) { apu_.fc -= 8192; seq(); }
     if (ap.active) {
-        ak_ += cp;
-        while (ak_ >= ap.cps) {
-            ak_ -= ap.cps;
+        ak_ += cp << 16;
+        while (ak_ >= ap.cpsFx) {
+            ak_ -= ap.cpsFx;
             gen(audio, ap);
         }
     }
     {
-        int tc = c - tSync_;
-        tSync_ = 0;
-        if (tc > 0) tickTimer(tc);
+        const int tc = timerCycles;
+        if (tc > 0) {
+            // Timer desligado (o caso mais comum): só o DIV anda.
+            if (io_[7] & 4) tickTimer(tc);
+            else div_ = static_cast<uint16_t>(div_ + tc);
+        }
     }
     if (__builtin_expect(serialActive_, 0)) {
         serialCycles_ -= cp;
@@ -1220,9 +1333,11 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
         }
     }
     if (!(io_[0x40] & 128)) return;
-    int prevDot = dot_;
+    const int prevDot = dot_;
     dot_ += cp;
-    if (prevDot < 252 && dot_ >= 252 && ly_ < 144) {
+    // Caminho rápido: a maioria das instruções não cruza o início do HBlank (ponto 252) nem o fim da linha.
+    if (__builtin_expect(dot_ < 252 || (prevDot >= 252 && dot_ < 456), 1)) return;
+    if (prevDot < 252 && ly_ < 144) {
         if (!skipRender) {
             if (cgb_) lineCGB(ly_);
             else lineDMG(ly_);
@@ -1234,6 +1349,8 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
         if (__builtin_expect(hon_, 0)) {
             hcopy(16);
             if (--hrem_ <= 0) hon_ = false;
+            // A CPU fica parada enquanto o bloco é copiado (32 pontos de vídeo).
+            if (!halted_) hdmaStall_ += 32 << dbl_;
         }
         if (io_[0x41] & 8) if_ |= 2;
     }
@@ -1264,7 +1381,7 @@ GbCore::AudioFrameParams GbCore::buildAudioParams(AudioEngine* audio, bool mute,
         int buf = audio->available();
         if (buf < 1024) cps *= 0.996f;
         else if (buf > 4096) cps *= 1.004f;
-        ap.cps = cps;
+        ap.cpsFx = static_cast<int32_t>(cps * 65536.0f);
         ap.invS1 = 131072.0f / sr;
         ap.invS2 = 65536.0f / sr;
         ap.invS3 = 524288.0f / sr;
@@ -1273,9 +1390,14 @@ GbCore::AudioFrameParams GbCore::buildAudioParams(AudioEngine* audio, bool mute,
 }
 
 int GbCore::runSlice(int targetCycles, bool skipRender, AudioEngine* audio, const AudioFrameParams& ap) {
+    curSkip_ = skipRender;
+    curAudio_ = audio;
+    curAp_ = ap;
+    budget_ = calcBudget();
     int n = 0;
     while (n < targetCycles) {
         if (halted_ && !(ie_ & if_ & 31)) {
+            flushPending();
             int rem = (targetCycles - n) << dbl_;
             int toScanline = (dot_ < 252 && ((io_[0x41] & 8) || hon_)) ? (252 - dot_) : (456 - dot_);
             if (toScanline <= 0) toScanline = 4;
@@ -1288,24 +1410,30 @@ int GbCore::runSlice(int targetCycles, bool skipRender, AudioEngine* audio, cons
                 if (toTimer < toEvent) toEvent = toTimer;
             }
             if (ap.active) {
-                int toAudio = static_cast<int>(ap.cps - ak_) << dbl_;
+                int toAudio = ((ap.cpsFx - ak_) >> 16) << dbl_;
                 if (toAudio >= 4 && toAudio < toEvent) toEvent = toAudio;
             }
             int c = toEvent & ~3;
             if (c < 4) c = 4;
-            adv(c, skipRender, audio, ap);
+            adv(c, c);
             n += (c >> dbl_);
+            budget_ = calcBudget();
             continue;
         }
-        int c = step();
-        adv(c, skipRender, audio, ap);
+        const int c = __builtin_expect(hdmaStall_ == 0, 1) ? step() : takeHdmaStall();
+        pend_ += c;
+        pendT_ += c - tSync_;
+        tSync_ = 0;
         n += (c >> dbl_);
+        if (pend_ >= budget_) flushPending();
     }
+    flushPending();
     return n;
 }
 
 void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
     if ((++rtcTickSkip_ & 63) == 0) tickRtc();
+    pollColorMode();
     if (__builtin_expect(!cheats_.empty(), 0)) applySharkCheats();
     AudioFrameParams ap = buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
     uint8_t ld, lb;
@@ -1320,6 +1448,8 @@ void GbCore::runLinkFrame(
     bool skipRender, AudioEngine* audio, bool mute, float vol, int ffMul, bool lowAudioQuality) {
     if ((++p1.rtcTickSkip_ & 63) == 0) p1.tickRtc();
     if ((++p2.rtcTickSkip_ & 63) == 0) p2.tickRtc();
+    p1.pollColorMode();
+    p2.pollColorMode();
     if (__builtin_expect(!p1.cheats_.empty(), 0)) p1.applySharkCheats();
     if (__builtin_expect(!p2.cheats_.empty(), 0)) p2.applySharkCheats();
     AudioFrameParams apActive = p1.buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
@@ -1348,6 +1478,12 @@ void GbCore::runLinkFrame(
 
 std::vector<uint8_t> GbCore::saveState() const {
     std::vector<uint8_t> out;
+    saveStateInto(out);
+    return out;
+}
+
+void GbCore::saveStateInto(std::vector<uint8_t>& out) const {
+    out.clear();   // reaproveita a memória já reservada (rewind não aloca durante o jogo)
     auto pushVal = [&](const void* p, size_t sz) {
         const auto* b = static_cast<const uint8_t*>(p);
         out.insert(out.end(), b, b + sz);
@@ -1376,7 +1512,6 @@ std::vector<uint8_t> GbCore::saveState() const {
     pushVal(bcp_, sizeof(bcp_));
     pushVal(ocp_, sizeof(ocp_));
     pushVal(&wly_, 4); // campo novo no fim: estados antigos continuam abrindo
-    return out;
 }
 
 bool GbCore::loadState(const uint8_t* data, size_t size) {
@@ -1388,8 +1523,21 @@ bool GbCore::loadState(const uint8_t* data, size_t size) {
         pos += sz;
         return true;
     };
+    // Confere o tamanho antes de tocar em qualquer coisa: um arquivo cortado não pode deixar o jogo
+    // meio carregado (CPU de um estado, memória de outro).
+    constexpr size_t kFixed = 4 + 8 + 4 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4 + 4 +
+                              1 + 4 + 4 + 4 + 4 + 1 + 4 + 2 + 2 + 1 + 1;
+    const size_t required = kFixed + sizeof(apu_) + sizeof(vram_) + sizeof(wram_) + sizeof(oam_) + sizeof(hram_) +
+                            sizeof(eram_) + sizeof(io_) + sizeof(bcp_) + sizeof(ocp_);
+    if (size < required) return false;
     uint32_t magic = 0;
     if (!popVal(&magic, sizeof(magic)) || magic != 0x414D5331) return false;
+    {
+        // Estado de GBC num jogo de GB (ou o contrário) não é compatível.
+        uint8_t cgFlag = 0;
+        std::memcpy(&cgFlag, data + 4 + 8 + 4 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4 + 4, 1);
+        if ((cgFlag != 0) != cgb_) return false;
+    }
     uint8_t hl = 0, cg = 0, hn = 0, rn = 0;
     if (!popVal(r_, sizeof(r_)) || !popVal(&z_, 1) || !popVal(&n_, 1) || !popVal(&h_, 1) || !popVal(&c_, 1) ||
         !popVal(&sp_, 2) || !popVal(&pc_, 2) || !popVal(&ime_, 1) || !popVal(&eiP_, 1) ||
@@ -1409,6 +1557,7 @@ bool GbCore::loadState(const uint8_t* data, size_t size) {
         return false;
     }
     if (!popVal(&wly_, 4)) wly_ = 0;
+    pend_ = 0; pendT_ = 0; budget_ = 0; tSync_ = 0; hdmaStall_ = 0;
     halted_ = hl != 0; cgb_ = cg != 0; hon_ = hn != 0; ren_ = rn != 0;
     huc1Ir_ = false;
     bank0Off_ = (mbc_ == 1 && mode_) ? (static_cast<size_t>(b2_ << 5) * 0x4000) & romMask_ : 0;

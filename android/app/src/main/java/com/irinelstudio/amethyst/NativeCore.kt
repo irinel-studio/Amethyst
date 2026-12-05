@@ -30,7 +30,8 @@ object NativeCore {
         slowMo: Boolean,
         lowAudioQ: Boolean,
         fsMode: Int,
-        batSaver: Boolean
+        batSaver: Boolean,
+        rewindOn: Boolean
     )
     external fun consumeFrameDelta(): Int
     external fun startAudio(bufferMode: Int): Boolean
@@ -45,6 +46,9 @@ object NativeCore {
     external fun getCartInfo(): IntArray
     external fun saveState(): ByteArray?
     external fun loadState(state: ByteArray): Boolean
+    // "Voltar no tempo": o histórico é guardado no lado nativo (veja rewind_buffer.hpp).
+    external fun rewindStep(): Boolean
+    external fun rewindClear()
     external fun captureRgba(): ByteArray?
     external fun glInit()
     external fun glResize(width: Int, height: Int)
