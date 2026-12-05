@@ -223,7 +223,7 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             val ok = contentResolver.openInputStream(uri)?.use { storage.importFullBackupZip(it) } ?: false
             if (ok) {
-                settings = storage.loadSettings()
+                settings = storage.loadSettings(settingsSys)
                 profile = storage.loadProfile()
                 games = storage.loadGames()
                 separateSharedSaves()
@@ -243,7 +243,8 @@ class MainActivity : ComponentActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         games = storage.loadGames()
         separateSharedSaves()
-        settings = storage.loadSettings()
+        // Abre já no perfil do console selecionado (antes abria com as opções gerais e salvava no GBC).
+        settings = storage.loadSettings(settingsSys)
         profile = storage.loadProfile()
         applyPalette(settings)
         AppLog.info("Amethyst iniciado (${games.size} ROMs)")
@@ -661,7 +662,13 @@ class MainActivity : ComponentActivity() {
                             showToast("Estados salvos limpos")
                         },
                         onResetDefaults = {
-                            updateSettings(AppSettings())
+                            // Volta só as opções deste console; tema e biblioteca (valem para o app todo) ficam.
+                            updateSettings(AppSettings().copy(
+                                themeId = settings.themeId,
+                                gridColumns = settings.gridColumns,
+                                quickResumeHub = settings.quickResumeHub,
+                                confirmReset = settings.confirmReset
+                            ))
                             showToast("Padrões restaurados")
                         },
                         mappingKeyTarget = mappingKeyTarget,

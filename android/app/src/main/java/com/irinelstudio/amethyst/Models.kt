@@ -737,7 +737,26 @@ class AmethystStorage(private val ctx: Context) {
         return obj
     }
 
-    fun loadSettings(sys: String = ""): AppSettings {
+    /**
+     * Opções do app inteiro (tema, grade da biblioteca, atalho no hub, confirmar reinício):
+     * valem para todos os consoles. O resto fica separado por console (GB, GBC, GBA).
+     */
+    private fun withAppWide(s: AppSettings): AppSettings {
+        val raw = prefs.getString("settings_app", null) ?: return s
+        return try {
+            val o = JSONObject(raw)
+            s.copy(
+                themeId = o.optInt("themeId", s.themeId),
+                gridColumns = o.optInt("gridColumns", s.gridColumns),
+                quickResumeHub = o.optBoolean("quickResumeHub", s.quickResumeHub),
+                confirmReset = o.optBoolean("confirmReset", s.confirmReset)
+            )
+        } catch (_: Exception) { s }
+    }
+
+    fun loadSettings(sys: String = ""): AppSettings = withAppWide(loadSettingsRaw(sys))
+
+    private fun loadSettingsRaw(sys: String): AppSettings {
         val raw = (if (sys.isNotEmpty()) prefs.getString("settings_$sys", null) else null)
             ?: prefs.getString("settings", null)
             ?: return AppSettings()
@@ -839,6 +858,12 @@ class AmethystStorage(private val ctx: Context) {
     }
 
     fun saveSettings(s: AppSettings, sys: String = "") {
+        prefs.edit().putString("settings_app", JSONObject().apply {
+            put("themeId", s.themeId)
+            put("gridColumns", s.gridColumns)
+            put("quickResumeHub", s.quickResumeHub)
+            put("confirmReset", s.confirmReset)
+        }.toString()).apply()
         val kmObj = JSONObject()
         s.keymap.forEach { (k, v) -> kmObj.put(k, v) }
         val cpArr = JSONArray()
@@ -1110,6 +1135,7 @@ class AmethystStorage(private val ctx: Context) {
                 root.put("settings_$sys", JSONObject(raw))
             }
         }
+        prefs.getString("settings_app", null)?.let { root.put("settings_app", JSONObject(it)) }
         root.put("profile", JSONObject(prefs.getString("profile", "{}") ?: "{}"))
         if (metaFile.exists()) root.put("library", JSONArray(metaFile.readText()))
         return root.toString(2)
@@ -1123,6 +1149,7 @@ class AmethystStorage(private val ctx: Context) {
             for (sys in listOf("gb", "gbc", "gba")) {
                 root.optJSONObject("settings_$sys")?.let { prefs.edit().putString("settings_$sys", it.toString()).apply() }
             }
+            root.optJSONObject("settings_app")?.let { prefs.edit().putString("settings_app", it.toString()).apply() }
             root.optJSONObject("profile")?.let { prefs.edit().putString("profile", it.toString()).apply() }
             root.optJSONArray("library")?.let { lib ->
                 val existingById = loadGames().associateBy { it.id }

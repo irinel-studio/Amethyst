@@ -1364,7 +1364,7 @@ fun SettingsModal(
                     )
                 }
                 Spacer(Modifier.height(2.dp))
-                AmyLabel("Perfil do console")
+                AmyLabel(if (inGame) "Opções do ${Amy.sysShort(settingsSys)}" else "Opções de qual console?")
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("gb", "gbc", "gba").forEach { id ->
                         val sel = settingsSys == id
@@ -1389,6 +1389,12 @@ fun SettingsModal(
                         }
                     }
                 }
+                Text(
+                    "Cada console guarda as suas opções. Tema e biblioteca valem para todos.",
+                    color = Amy.TextDim,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp
+                )
                 Spacer(Modifier.height(4.dp))
                 Column(
                     modifier = Modifier
