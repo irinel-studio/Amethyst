@@ -61,12 +61,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.8.0-build${GITHUB_RUN_NUMBER}"
+          TAG="v2.9.0-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 2.8.0 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 2.9.0 (build ${GITHUB_RUN_NUMBER})
 
-          - Controles do D-pad atualizados (overlay de controles publicado a partir da branch Control-fix).
+          - Novo D-pad 3D roxo e rework de todos os botões (A/B, L/R, SELECT/START e botões do topo) no mesmo estilo.
           - Correções de lint: tratamento de capas na biblioteca e leitura de teclas do gamepad.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst" --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 2.9.0" --latest --notes-file notes.md
