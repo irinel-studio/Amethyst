@@ -21,6 +21,20 @@ inline u32 rgb555(u16 c) {
     r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
     return 0xFF000000u | (b << 16) | (g << 8) | r;
 }
+// "Correção de cor LCD": mesma conta do shader de efeitos (gamma ~1.16 + mistura de canais),
+// feita uma vez na tabela de cores em vez de em cada pixel na GPU.
+u32 lcd_adjust(u32 abgr) {
+    const float r = (float)(abgr & 0xFF) / 255.0f;
+    const float g = (float)((abgr >> 8) & 0xFF) / 255.0f;
+    const float b = (float)((abgr >> 16) & 0xFF) / 255.0f;
+    const float lr = r * (0.84f + 0.16f * r), lg = g * (0.84f + 0.16f * g), lb = b * (0.84f + 0.16f * b);
+    auto to8 = [](float v) -> u32 { v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); return (u32)(v * 255.0f + 0.5f); };
+    const u32 rr = to8(0.86f * lr + 0.10f * lg + 0.04f * lb);
+    const u32 gg = to8(0.05f * lr + 0.85f * lg + 0.10f * lb);
+    const u32 bb = to8(0.02f * lr + 0.12f * lg + 0.86f * lb);
+    return (abgr & 0xFF000000u) | (bb << 16) | (gg << 8) | rr;
+}
+
 bool read_file(const std::string& p, std::vector<u8>& out) {
     std::ifstream f(p, std::ios::binary);
     if (!f) return false;
@@ -52,6 +66,7 @@ void Bus::install_stub_bios() {
 
 void Bus::reset() {
     ewram.fill(0); iwram.fill(0); pal.fill(0); vram.fill(0); oam.fill(0);
+    refresh_pal32();
     io.fill(0); sram.fill(0xFF);
     if (!flash.empty()) std::fill(flash.begin(), flash.end(), 0xFF);
     flash_state = 0; flash_bank = 0; flash_id = false;
@@ -331,10 +346,16 @@ template <class T> void Bus::write_slow(u32 a, T v) {
         case 0x2: wr<T>(&ewram[a & 0x3FFFF], v); break;
         case 0x3: wr<T>(&iwram[a & 0x7FFF], v); break;
         case 0x4: io_write<T>(a, v); break;
-        case 0x5:
+        case 0x5: {
             if constexpr (sizeof(T) == 1) wr<u16>(&pal[a & 0x3FE], (u16)((u32)v * 0x0101));
             else wr<T>(&pal[a & 0x3FF], v);
+            if (color_lut) {
+                const u32 i = (a & 0x3FF) >> 1;
+                pal32[i] = color_lut[rd_pal(i) & 0x7FFFu];
+                if constexpr (sizeof(T) == 4) pal32[i + 1] = color_lut[rd_pal(i + 1) & 0x7FFFu];
+            }
             break;
+        }
         case 0x6: {
             u32 o = vram_off(a);
             if constexpr (sizeof(T) == 1) {
@@ -891,14 +912,24 @@ void Bus::timer_inc(int i) {
 void Bus::tick_timers(int cycles) {
     u8 mask = active_timers_mask;
     if (!mask) return;
-    static constexpr u32 period[4] = {1, 64, 256, 1024};
+    // Os períodos são potências de 2 (1, 64, 256, 1024 ciclos). Em vez de somar 1 tique por vez
+    // (com prescaler 1 isso era uma chamada por ciclo de CPU, ~16 milhões por segundo nos jogos que
+    // usam o timer para o som), soma todos os tiques de uma vez e só para nos estouros.
+    static constexpr u32 kShift[4] = {0, 6, 8, 10};
     for (int i = 0; mask; ++i, mask >>= 1) {
         if (!(mask & 1u)) continue;
-        u16 ctl = io[(0x102 >> 1) + 2 * i];
+        const u32 sh = kShift[io[(0x102 >> 1) + 2 * i] & 3];
         Timer& t = timers_[i];
         t.acc += (u32)cycles;
-        u32 p = period[ctl & 3];
-        while (t.acc >= p) { t.acc -= p; timer_inc(i); }
+        u32 ticks = t.acc >> sh;
+        t.acc &= (1u << sh) - 1u;
+        while (ticks) {
+            const u32 room = 0x10000u - t.counter;   // tiques até estourar
+            if (ticks < room) { t.counter = (u16)(t.counter + ticks); break; }
+            ticks -= room;
+            t.counter = 0xFFFF;
+            timer_inc(i);                             // estouro: recarga, IRQ, FIFO de som e cascata
+        }
     }
 }
 
@@ -1134,7 +1165,7 @@ bool CPU::swi_hle(u32 n) {
             u32 f = r[0];
             if (f & 0x01) bus.ewram.fill(0);
             if (f & 0x02) std::fill(bus.iwram.begin(), bus.iwram.end() - 0x200, 0);
-            if (f & 0x04) bus.pal.fill(0);
+            if (f & 0x04) { bus.pal.fill(0); bus.refresh_pal32(); }
             if (f & 0x08) bus.vram.fill(0);
             if (f & 0x10) bus.oam.fill(0);
             if (f & 0x40) {
@@ -1824,9 +1855,16 @@ void CPU::exec_thumb(u16 op) {
 //  GBA (vídeo + cola)
 // ============================================================================
 GBA::GBA() : cpu(bus) {
+    build_color_lut();
+}
+
+void GBA::build_color_lut() {
     for (int i = 0; i < 32768; ++i) {
-        rgb555_lut_[i] = rgb555((u16)i);
+        const u32 c = rgb555((u16)i);
+        rgb555_lut_[i] = lcd_on_ ? lcd_adjust(c) : c;
     }
+    bus.color_lut = rgb555_lut_.data();
+    bus.refresh_pal32();
 }
 
 bool GBA::load_rom_file(const std::string& path) {
@@ -1885,7 +1923,16 @@ int GBA::pull_audio(int16_t* stereo, int frames, int out_sample_rate) {
     return produced;
 }
 
+void GBA::poll_color_mode() {
+    const bool want = lcd_req_.load(std::memory_order_relaxed);
+    if (want != lcd_on_) {
+        lcd_on_ = want;
+        build_color_lut();
+    }
+}
+
 void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool skipRender) {
+    poll_color_mode();
     constexpr int kFrame = kCyclesPerLine * kLinesPerFrame;
     const int sr = audio ? audio->sampleRate() : 48000;
     const double resampStep = (32768.0 * (double)(ffMul > 0 ? ffMul : 1)) / (double)sr;
@@ -2051,7 +2098,6 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_
     const u8 lbit = (u8)(1u << bg);
     const u8 rank = (u8)((bg_prio << 3) | (1 + bg));
     const u8* vram = bus.vram.data();
-    const u8* pal = bus.pal.data();
     const u32 wideMask = (size & 1) ? 1 : 0;
 
     if (mos_h > 1) {
@@ -2069,12 +2115,12 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_
                     const u32 py = (e & 0x800) ? (7 - py0) : py0;
                     if (bpp8) {
                         const u32 a = charbase + tile * 64 + py * 8 + px;
-                        if (a < 0x18000 && vram[a]) { last_col = rgb555_lut_[rd<u16>(&pal[vram[a] * 2]) & 0x7FFFu]; last_valid = true; }
+                        if (a < 0x18000 && vram[a]) { last_col = bus.pal32[vram[a]]; last_valid = true; }
                     } else {
                         const u32 a = charbase + tile * 32 + py * 4 + (px >> 1);
                         if (a < 0x18000) {
                             const u32 idx = (vram[a] >> ((px & 1) * 4)) & 15u;
-                            if (idx) { last_col = rgb555_lut_[rd<u16>(&pal[((u32)(e >> 12) * 16 + idx) * 2]) & 0x7FFFu]; last_valid = true; }
+                            if (idx) { last_col = bus.pal32[(u32)(e >> 12) * 16 + idx]; last_valid = true; }
                         }
                     }
                 }
@@ -2107,7 +2153,7 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_
                     const u32 px = hflip ? (7 - (fx0 + k)) : (fx0 + k);
                     const u8 idx = vram[rowAddr + px];
                     if (idx) {
-                        plot_pixel(x, rgb555_lut_[rd<u16>(&pal[idx * 2]) & 0x7FFFu], rank, lbit, 0,
+                        plot_pixel(x, bus.pal32[idx], rank, lbit, 0,
                                    out, prio, layer, nullptr, under_col, under_prio, under_layer);
                     }
                 }
@@ -2119,13 +2165,13 @@ void GBA::draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_
             if (rowAddr + 4 <= 0x18000) {
                 const u32 rowBits = rd<u32>(&vram[rowAddr]);
                 if (rowBits == 0) { x += span; continue; }
-                const u8* palBank = &pal[((u32)(e >> 12) * 16) * 2];
+                const u32* palBank = &bus.pal32[(u32)(e >> 12) * 16];
                 for (int k = 0; k < span; ++k, ++x) {
                     if (!(win_mask[x] & lbit) || under_prio[x] <= rank) continue;
                     const u32 px = hflip ? (7 - (fx0 + k)) : (fx0 + k);
                     const u32 idx = (rowBits >> (px * 4)) & 15u;
                     if (idx) {
-                        plot_pixel(x, rgb555_lut_[rd<u16>(&palBank[idx * 2]) & 0x7FFFu], rank, lbit, 0,
+                        plot_pixel(x, palBank[idx], rank, lbit, 0,
                                    out, prio, layer, nullptr, under_col, under_prio, under_layer);
                     }
                 }
@@ -2160,7 +2206,7 @@ void GBA::draw_affine_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* unde
             if (px >= 0 && py >= 0 && px < dim && py < dim) {
                 u8 tile = bus.vram[(scrbase + (py >> 3) * tpr + (px >> 3)) & 0xFFFFu];
                 u8 cidx = bus.vram[(charbase + tile * 64 + (py & 7) * 8 + (px & 7)) & 0xFFFFu];
-                if (cidx) { last_col = rgb555_lut_[rd<u16>(&bus.pal[cidx * 2]) & 0x7FFFu]; last_valid = true; }
+                if (cidx) { last_col = bus.pal32[cidx]; last_valid = true; }
             }
         }
         if (last_valid && (win_mask[x] & lbit) && under_prio[x] > rank) {
@@ -2213,7 +2259,7 @@ void GBA::draw_sprites(int y, u32* out, u8* prio, u8* obj_semi, u8* obj_win, u8*
         const int mos_y = (obj_mos && obj_mos_v > 1) ? std::max(sy, std::min(sy + bh - 1, y - (y % obj_mos_v))) : y;
         const int ly = mos_y - sy;
         const bool hf = !aff && (a1 & 0x1000), vf = !aff && (a1 & 0x2000);
-        const u8* palBank = bpp8 ? &bus.pal[0x200] : &bus.pal[0x200 + pbank * 32];
+        const u32* palBank = bpp8 ? &bus.pal32[256] : &bus.pal32[256 + pbank * 16];
         const int ty_nonaff = vf ? (h - 1 - ly) : ly;
         const u32 tile_row_base = map1d ? (u32)(ty_nonaff >> 3) * (u32)(w >> 3) : (u32)(ty_nonaff >> 3) * 32u;
         const u32 tbase_clean = tnum & ~(bpp8 ? 1u : 0u);
@@ -2254,7 +2300,7 @@ void GBA::draw_sprites(int y, u32* out, u8* prio, u8* obj_semi, u8* obj_win, u8*
             }
             if (cidx) {
                 if (win_pass) { obj_win[x] = 1; continue; }
-                out[x] = rgb555_lut_[rd<u16>(&palBank[cidx * 2]) & 0x7FFFu];
+                out[x] = palBank[cidx];
                 prio[x] = sprio;
                 obj_has[x] = 1;
                 obj_semi[x] = (mode == 1) ? 1 : 0;
@@ -2266,7 +2312,7 @@ void GBA::draw_sprites(int y, u32* out, u8* prio, u8* obj_semi, u8* obj_win, u8*
 void GBA::render_scanline(int y) {
     u32* out = &fb_[y * kScreenW];
     const u16 dc = bus.io[kDISPCNT >> 1];
-    const u32 backdrop = rgb555_lut_[rd<u16>(&bus.pal[0]) & 0x7FFFu];
+    const u32 backdrop = bus.pal32[0];
     if (dc & 0x80) { for (int x = 0; x < kScreenW; ++x) out[x] = 0xFFFFFFFFu; return; }  // forced blank
 
     std::array<u8, kScreenW> prio, layer, bg_under_prio, bg_under_layer, obj_semi{}, obj_win{}, win_mask;
@@ -2332,7 +2378,7 @@ void GBA::render_scanline(int y) {
         case 4:
             if (dc & 0x400) for (int x = 0; x < kScreenW; ++x) if (win_mask[x] & 4) {
                 u8 idx = bus.vram[frame + y * 240 + x];
-                if (idx) plot_pixel(x, rgb555_lut_[rd<u16>(&bus.pal[idx * 2]) & 0x7FFFu], bg2_rank, 4, 0, out, prio.data(), layer.data(), nullptr, bg_under.data(), bg_under_prio.data(), bg_under_layer.data());
+                if (idx) plot_pixel(x, bus.pal32[idx], bg2_rank, 4, 0, out, prio.data(), layer.data(), nullptr, bg_under.data(), bg_under_prio.data(), bg_under_layer.data());
             }
             break;
         case 5:
@@ -2470,7 +2516,9 @@ bool Bus::deserialize(const u8* data, size_t len, size_t& pos) {
         !st_get(data, len, pos, rtc_cmd_) || !st_get(data, len, pos, rtc_bit_) ||
         !st_get(data, len, pos, rtc_byte_idx_) || !st_get(data, len, pos, rtc_prev_clk_) ||
         !st_get(data, len, pos, rtc_prev_cs_) || !st_get(data, len, pos, rtc_bytes_)) return false;
-    save_dirty = true;
+    refresh_pal32();
+    // Não marca o save como alterado: carregar um estado (ou voltar no tempo) não pode sobrescrever
+    // o arquivo de save do jogo. Ele só é gravado de novo quando o jogo salvar de verdade.
     return true;
 }
 
@@ -2510,6 +2558,16 @@ std::vector<u8> GBA::save_state() const {
 }
 
 bool GBA::load_state(const u8* data, size_t len) {
+    if (!data || len < 8) return false;
+    // Carregamento "tudo ou nada": se o arquivo estiver cortado ou for de outra versão, volta ao
+    // estado de antes em vez de deixar o jogo meio carregado.
+    const std::vector<u8> backup = save_state();
+    if (load_state_raw(data, len)) return true;
+    load_state_raw(backup.data(), backup.size());
+    return false;
+}
+
+bool GBA::load_state_raw(const u8* data, size_t len) {
     if (!data || len < 8) return false;
     size_t pos = 0;
     u32 magic = 0, ver = 0;

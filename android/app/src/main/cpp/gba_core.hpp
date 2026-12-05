@@ -8,6 +8,7 @@
 //  Assume host little-endian.
 // ============================================================================
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -68,6 +69,12 @@ public:
     std::array<u8, 0x40000> ewram{};
     std::array<u8, 0x8000>  iwram{};
     std::array<u8, 0x400>   pal{};
+    // Paleta já convertida para a cor da tela (512 cores, 2 KB): cabe no cache L1 do celular, ao contrário
+    // da tabela de 32768 cores. Atualizada a cada escrita na paleta.
+    std::array<u32, 512>    pal32{};
+    const u32*              color_lut = nullptr;   // RGB555 -> cor da tela (da classe GBA)
+    void refresh_pal32() { if (color_lut) for (u32 i = 0; i < 512; ++i) pal32[i] = color_lut[rd_pal(i) & 0x7FFFu]; }
+    u16  rd_pal(u32 i) const { u16 v; std::memcpy(&v, &pal[i * 2], 2); return v; }
     std::array<u8, 0x18000> vram{};
     std::array<u8, 0x400>   oam{};
     std::array<u8, 0x10000> sram{};
@@ -325,6 +332,8 @@ public:
     void set_keys(u16 pressed_mask) { bus.keyinput = (u16)(~pressed_mask & 0x3FF); }
     void set_audio_filter(int mode) { audio_filter_ = mode; } // 0=Nítido 8kHz, 1=Suave 4.5kHz, 2=Puro
     void set_cheats(const std::vector<std::string>& codes);
+    // Correção de cor LCD aplicada na tabela de cores (vale a partir do próximo quadro). Pode ser chamada de outra thread.
+    void set_lcd_color(bool on) { lcd_req_.store(on, std::memory_order_relaxed); }
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
     std::vector<u8> save_state() const;
     bool load_state(const u8* data, size_t len);
@@ -333,6 +342,8 @@ public:
     CPU cpu;
 
 private:
+    bool load_state_raw(const u8* data, size_t len);
+    void poll_color_mode();
     void advance_video(int cycles, bool skipRender);
     void render_scanline(int y);
     void draw_text_bg(int bg, int y, u32* out, u8* prio, u8* layer, u32* under_col, u8* under_prio, u8* under_layer, u8 bg_prio, const u8* win_mask);
@@ -343,6 +354,9 @@ private:
     static constexpr int kApuRingMask = kApuRingSize - 1;
     std::array<u32, kScreenW * kScreenH> fb_{};
     std::array<u32, 32768> rgb555_lut_{};
+    std::atomic<bool> lcd_req_{false};
+    bool lcd_on_ = false;
+    void build_color_lut();
     std::array<int16_t, kApuRingSize * 2> apu_ring_{};
     u32 apu_wr_ = 0, apu_rd_ = 0;
     int apu_cyc_acc_ = 0;
