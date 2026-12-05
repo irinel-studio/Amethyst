@@ -457,6 +457,84 @@ class AmethystStorage(private val ctx: Context) {
     private fun safeKey(id: String): String =
         id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
 
+    /** Marca curta e estável de uma ROM (8 primeiros dígitos do SHA-256). */
+    fun romTag(bytes: ByteArray): String = sha256Hex(bytes).take(8)
+
+    /** Marca da ROM já guardada para esse id, ou null se o arquivo não existe. */
+    fun romTagForId(id: String): String? = loadRomBytes(id)?.let { romTag(it) }
+
+    private fun romTagOf(g: GameMeta): String = loadRomBytes(g.id)?.let { romTag(it) } ?: sha256Hex(g.id.toByteArray()).take(8)
+
+    /**
+     * Chave de save para uma ROM nova. Continua sendo o título interno (assim um jogo apagado e adicionado
+     * de novo reencontra o save antigo), mas se outra ROM diferente da biblioteca já usa essa chave
+     * (ex.: um hack com o mesmo título interno do original), a nova ganha uma chave só dela.
+     */
+    fun sramKeyFor(baseKey: String, bytes: ByteArray, library: List<GameMeta>, selfId: String): String {
+        val others = library.filter { it.id != selfId && it.sramKey == baseKey }
+        if (others.isEmpty()) return baseKey
+        val tag = romTag(bytes)
+        if (others.all { romTagOf(it) == tag }) return baseKey // é a mesma ROM com outro nome de arquivo
+        return "$baseKey-$tag"
+    }
+
+    /**
+     * Separa jogos diferentes que já estavam dividindo o mesmo save (hack x original).
+     * O jogo adicionado primeiro fica com a chave antiga; cada ROM diferente ganha uma chave própria e uma
+     * CÓPIA dos arquivos atuais (save, relógio e estados). Nenhum arquivo é apagado ou sobrescrito.
+     * Devolve a lista atualizada e os títulos que ganharam save próprio.
+     */
+    fun splitSharedSaveKeys(list: List<GameMeta>): Pair<List<GameMeta>, List<String>> {
+        val groups = list.filter { it.sramKey.isNotEmpty() }.groupBy { it.sramKey }.filter { it.value.size > 1 }
+        if (groups.isEmpty()) return list to emptyList()
+        val used = list.map { it.sramKey }.toMutableSet()
+        val newKeys = mutableMapOf<String, String>() // id -> nova chave
+        // Grupos já conferidos que são a mesma ROM repetida: não precisa ler as ROMs de novo a cada abertura.
+        val checked = prefs.getStringSet("sharedKeyChecked", emptySet()) ?: emptySet()
+        val nowChecked = mutableSetOf<String>()
+        for ((key, members) in groups) {
+            val sig = key + "|" + members.map { it.id }.sorted().joinToString("|")
+            if (sig in checked) { nowChecked.add(sig); continue }
+            val sorted = members.sortedBy { it.date }
+            val keyByTag = mutableMapOf<String, String>()
+            keyByTag[romTagOf(sorted.first())] = key
+            for (g in sorted.drop(1)) {
+                val tag = romTagOf(g)
+                val nk = keyByTag.getOrPut(tag) {
+                    var cand = "$key-$tag"
+                    var n = 2
+                    while (cand in used) cand = "$key-$tag-${n++}"
+                    used.add(cand)
+                    copySaveFiles(key, cand)
+                    cand
+                }
+                if (nk != key) newKeys[g.id] = nk
+            }
+            if (members.none { it.id in newKeys }) nowChecked.add(sig)
+        }
+        prefs.edit().putStringSet("sharedKeyChecked", nowChecked).apply()
+        if (newKeys.isEmpty()) return list to emptyList()
+        val updated = list.map { g -> newKeys[g.id]?.let { g.copy(sramKey = it) } ?: g }
+        saveGames(updated)
+        return updated to list.filter { it.id in newKeys }.map { it.title }
+    }
+
+    /** Copia .sav/.rtc/.sav2/.rtc2 (e .bak) e os estados de uma chave para outra, sem sobrescrever nada. */
+    private fun copySaveFiles(fromKey: String, toKey: String) {
+        val from = safeKey(fromKey)
+        val to = safeKey(toKey)
+        val pattern = Regex("^" + Regex.escape(from) + "(\\..+|_s\\d+\\..+)$")
+        for (dir in listOf(sramDir, stateDir)) {
+            dir.listFiles()?.forEach { f ->
+                val m = pattern.matchEntire(f.name) ?: return@forEach
+                val dest = File(dir, to + m.groupValues[1])
+                if (!dest.exists()) {
+                    try { f.copyTo(dest) } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
     fun loadGames(): List<GameMeta> {
         if (!metaFile.exists()) return emptyList()
         return try {
@@ -659,7 +737,26 @@ class AmethystStorage(private val ctx: Context) {
         return obj
     }
 
-    fun loadSettings(sys: String = ""): AppSettings {
+    /**
+     * Opções do app inteiro (tema, grade da biblioteca, atalho no hub, confirmar reinício):
+     * valem para todos os consoles. O resto fica separado por console (GB, GBC, GBA).
+     */
+    private fun withAppWide(s: AppSettings): AppSettings {
+        val raw = prefs.getString("settings_app", null) ?: return s
+        return try {
+            val o = JSONObject(raw)
+            s.copy(
+                themeId = o.optInt("themeId", s.themeId),
+                gridColumns = o.optInt("gridColumns", s.gridColumns),
+                quickResumeHub = o.optBoolean("quickResumeHub", s.quickResumeHub),
+                confirmReset = o.optBoolean("confirmReset", s.confirmReset)
+            )
+        } catch (_: Exception) { s }
+    }
+
+    fun loadSettings(sys: String = ""): AppSettings = withAppWide(loadSettingsRaw(sys))
+
+    private fun loadSettingsRaw(sys: String): AppSettings {
         val raw = (if (sys.isNotEmpty()) prefs.getString("settings_$sys", null) else null)
             ?: prefs.getString("settings", null)
             ?: return AppSettings()
@@ -761,6 +858,12 @@ class AmethystStorage(private val ctx: Context) {
     }
 
     fun saveSettings(s: AppSettings, sys: String = "") {
+        prefs.edit().putString("settings_app", JSONObject().apply {
+            put("themeId", s.themeId)
+            put("gridColumns", s.gridColumns)
+            put("quickResumeHub", s.quickResumeHub)
+            put("confirmReset", s.confirmReset)
+        }.toString()).apply()
         val kmObj = JSONObject()
         s.keymap.forEach { (k, v) -> kmObj.put(k, v) }
         val cpArr = JSONArray()
@@ -1032,6 +1135,7 @@ class AmethystStorage(private val ctx: Context) {
                 root.put("settings_$sys", JSONObject(raw))
             }
         }
+        prefs.getString("settings_app", null)?.let { root.put("settings_app", JSONObject(it)) }
         root.put("profile", JSONObject(prefs.getString("profile", "{}") ?: "{}"))
         if (metaFile.exists()) root.put("library", JSONArray(metaFile.readText()))
         return root.toString(2)
@@ -1045,6 +1149,7 @@ class AmethystStorage(private val ctx: Context) {
             for (sys in listOf("gb", "gbc", "gba")) {
                 root.optJSONObject("settings_$sys")?.let { prefs.edit().putString("settings_$sys", it.toString()).apply() }
             }
+            root.optJSONObject("settings_app")?.let { prefs.edit().putString("settings_app", it.toString()).apply() }
             root.optJSONObject("profile")?.let { prefs.edit().putString("profile", it.toString()).apply() }
             root.optJSONArray("library")?.let { lib ->
                 val existingById = loadGames().associateBy { it.id }
@@ -1125,6 +1230,40 @@ object MetadataScraper {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
+    /**
+     * Nomes exatos (com região/revisão) das capas de jogos de Game Boy famosos no acervo da libretro,
+     * para os casos em que as combinações de região abaixo não acertam. "gb"/"gbc" = pasta onde a capa está.
+     */
+    private val GB_EXACT_COVER = mapOf(
+        "Pokemon - Yellow Version - Special Pikachu Edition" to ("gb" to "Pokemon - Yellow Version - Special Pikachu Edition (USA, Europe) (CGB+SGB Enhanced)"),
+        "Pokemon Pinball" to ("gbc" to "Pokemon Pinball (USA, Australia) (Rumble Version) (SGB Enhanced) (GB Compatible)"),
+        "Legend of Zelda, The - Link's Awakening DX" to ("gbc" to "Legend of Zelda, The - Link's Awakening DX (USA, Europe) (Rev 2) (SGB Enhanced) (GB Compatible)"),
+        "Donkey Kong" to ("gb" to "Donkey Kong (World) (Rev 1) (SGB Enhanced)"),
+        "Pokemon - Crystal Version" to ("gbc" to "Pokemon - Crystal Version (USA, Europe) (Rev 1)")
+    )
+
+    /** Regiões mais comuns nos nomes das capas de GB/GBC (jogos de GBC costumam ter "(GB Compatible)"). */
+    private val GB_REGIONS = listOf(
+        " (USA, Europe) (SGB Enhanced)",
+        " (USA, Europe)",
+        " (USA)",
+        " (World)",
+        " (Europe)",
+        " (USA) (SGB Enhanced)",
+        " (USA, Europe) (SGB Enhanced) (GB Compatible)",
+        " (USA, Europe) (GB Compatible)",
+        " (USA, Australia) (SGB Enhanced) (GB Compatible)",
+        " (USA) (SGB Enhanced) (GB Compatible)",
+        " (World) (SGB Enhanced) (GB Compatible)",
+        " (USA) (GB Compatible)",
+        " (USA, Europe) (CGB+SGB Enhanced)",
+        " (USA, Australia)",
+        " (World) (Rev 1)",
+        " (World) (En,Ja)",
+        " (USA, Europe) (Rev 1)",
+        " (Japan)"
+    )
+
     private fun fold(s: String): String =
         Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "").lowercase()
 
@@ -1181,18 +1320,34 @@ object MetadataScraper {
                     " (Japan)"
                 )
             } else {
-                listOf(" (USA, Europe) (SGB Enhanced)", " (USA, Europe)", " (USA)", " (World)", " (Europe)")
+                GB_REGIONS
             }
-            val cands = mutableListOf<String>()
-            if (effectiveTitle.contains("(")) cands.add(effectiveTitle)
-            for (b in bases) for (rg in regs) cands.add(b + rg)
+            // Cada candidato é (pasta da plataforma, nome do arquivo).
+            val cands = mutableListOf<Pair<String, String>>()
+            if (game.sys != "gba") {
+                val exact = GB_EXACT_COVER[clean] ?: GB_EXACT_COVER[norm]
+                if (exact != null) {
+                    cands.add((if (exact.first == "gbc") "Nintendo_-_Game_Boy_Color" else "Nintendo_-_Game_Boy") to exact.second)
+                }
+            }
+            if (effectiveTitle.contains("(")) cands.add(pl to effectiveTitle)
+            for (b in bases) for (rg in regs) cands.add(pl to b + rg)
+            // Jogos de GB que funcionam no GBC (e vice-versa) às vezes têm a capa guardada na outra pasta.
+            val otherPl = when (game.sys) {
+                "gbc" -> "Nintendo_-_Game_Boy"
+                "gb" -> "Nintendo_-_Game_Boy_Color"
+                else -> null
+            }
 
             var coverFilePath = if (force) "" else game.coverPath
             for (folder in listOf("Named_Boxarts", "Named_Titles", "Named_Snaps")) {
                 if (coverFilePath.isNotEmpty()) break
-                for (c in cands) {
+                val tries = if (folder == "Named_Boxarts" && otherPl != null) {
+                    cands + bases.flatMap { b -> regs.map { rg -> otherPl to b + rg } }
+                } else cands
+                for ((plat, c) in tries) {
                     val san = enc(c.replace(Regex("[&*/:<>?\\\\|\"]"), "_"))
-                    val png = httpGet("https://raw.githubusercontent.com/libretro-thumbnails/$pl/master/$folder/$san.png")
+                    val png = httpGet("https://raw.githubusercontent.com/libretro-thumbnails/$plat/master/$folder/$san.png")
                     if (png != null && png.size > 100) {
                         val out = File(storage.coverDir, game.id.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".png")
                         out.writeBytes(png)
@@ -1224,6 +1379,9 @@ object MetadataScraper {
                     val ranked = (0 until hitsArr.length())
                         .map { hitsArr.getJSONObject(it).optString("title") }
                         .filter { it.isNotBlank() && !skipW.containsMatchIn(it.trim()) }
+                        // Só aceita artigos cujo título tenha pelo menos uma palavra do nome do jogo;
+                        // antes um jogo desconhecido podia receber a descrição e a capa de outro jogo qualquer.
+                        .filter { t -> tokens.isEmpty() || tokens.any { fold(t).contains(it) } }
                         .withIndex()
                         .sortedWith(compareByDescending<IndexedValue<String>> { iv -> tokens.count { fold(iv.value).contains(it) } }.thenBy { it.index })
                         .map { it.value }

@@ -4,8 +4,15 @@
 #include <ctime>
 
 namespace {
-constexpr size_t kRamSizes[6] = {0, 0, 0x2000, 0x8000, 0x20000, 0x10000};
+// Código 1 do cabeçalho = 2 KB (cartuchos antigos); antes era tratado como "sem RAM" e o save se perdia.
+constexpr size_t kRamSizes[6] = {0, 0x800, 0x2000, 0x8000, 0x20000, 0x10000};
 constexpr uint16_t kTimerPeriods[4] = {1024, 16, 64, 256};
+constexpr uint8_t kTimerShift[4] = {10, 4, 6, 8};
+// Bits que sempre leem 1 nos registradores de som (FF10-FF2F), como no aparelho de verdade.
+constexpr uint8_t kApuReadMask[32] = {
+    0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF,
+    0xFF, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x70, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+};
 constexpr uint8_t kNrx2[4] = {0x12, 0x17, 0x00, 0x21};
 constexpr uint8_t kNrx4[4] = {0x14, 0x19, 0x1E, 0x23};
 constexpr uint8_t kDuty[4][8] = {
@@ -193,13 +200,21 @@ void GbCore::loadRom(const uint8_t* data, size_t size, int forceModel) {
     std::memcpy(rom_.data(), data, size);
     romMask_ = pow2 - 1;
     uint8_t ty = rom_[0x147];
-    mbc_ = (ty >= 1 && ty <= 3) ? 1 : (ty == 5 || ty == 6) ? 2 : (ty >= 15 && ty <= 19) ? 3 : (ty >= 25 && ty <= 30) ? 5 : 0;
+    mbc_ = (ty >= 1 && ty <= 3) ? 1 : (ty == 5 || ty == 6) ? 2 : (ty >= 15 && ty <= 19) ? 3 : (ty >= 25 && ty <= 30) ? 5 : (ty == 0xFF) ? 6 : 0;
+    rumble_ = (ty >= 0x1C && ty <= 0x1E);
     cgb_ = (forceModel == 1) ? false : (forceModel == 2) ? true : ((rom_[0x143] & 0x80) != 0);
     reset();
 }
 
+size_t GbCore::ramBankOff(int b) const {
+    size_t sz = getSramSize();
+    size_t banks = sz >= 0x2000 ? sz / 0x2000 : 1;
+    return static_cast<size_t>(b & static_cast<int>(banks - 1)) << 13;
+}
+
 void GbCore::updateEramPages() {
-    if (ren_ && (mbc_ != 3 || rab_ < 4)) {
+    // MBC2 (RAM interna de 512 x 4 bits) e o modo infravermelho do HuC1 são lidos pelo caminho lento em rb().
+    if (ren_ && mbc_ != 2 && !(mbc_ == 6 && huc1Ir_) && (mbc_ != 3 || rab_ < 4)) {
         const uint8_t* base = eram_ + rabOff_;
         readPage_[0xA] = base;
         readPage_[0xB] = base + 0x1000;
@@ -211,10 +226,11 @@ void GbCore::updateEramPages() {
 
 void GbCore::updatePages() {
     const uint8_t* romBase = rom_.data();
-    readPage_[0x0] = romBase;
-    readPage_[0x1] = romBase + 0x1000;
-    readPage_[0x2] = romBase + 0x2000;
-    readPage_[0x3] = romBase + 0x3000;
+    const uint8_t* zeroBase = romBase + bank0Off_;
+    readPage_[0x0] = zeroBase;
+    readPage_[0x1] = zeroBase + 0x1000;
+    readPage_[0x2] = zeroBase + 0x2000;
+    readPage_[0x3] = zeroBase + 0x3000;
     const uint8_t* bankBase = romBase + bankOff_;
     readPage_[0x4] = bankBase;
     readPage_[0x5] = bankBase + 0x1000;
@@ -277,20 +293,25 @@ void GbCore::reset() {
     sp_ = 0xFFFE; pc_ = 0x0100; ime_ = 0; eiP_ = 0; halted_ = false;
     ie_ = 0; if_ = 0xE1; div_ = 0xABCC; tacc_ = 0; dot_ = 0; ly_ = 0; wly_ = 0;
     setBank(1);
-    rab_ = 0; rabOff_ = 0; ren_ = false; b1_ = 1; b2_ = 0; mode_ = 0; eramDirty_ = false;
+    rab_ = 0; rabOff_ = 0; b1_ = 1; b2_ = 0; mode_ = 0; eramDirty_ = false;
+    bank0Off_ = 0; huc1Ir_ = false;
+    // Cartucho sem MBC mas com RAM (tipos 08/09): a RAM fica sempre ligada.
+    ren_ = (mbc_ == 0 && getSramSize() > 0);
 
     io_[0x24] = 0x77; io_[0x25] = 0xF3; io_[0x26] = 0xF1;
     apu_ = ApuState{};
     io_[0x40] = 0x91; io_[0x47] = 0xFC; io_[0x48] = 0xFF; io_[0x49] = 0xFF;
     dirs_.store(15, std::memory_order_relaxed);
     btns_.store(15, std::memory_order_relaxed);
+    latchD_.store(0, std::memory_order_relaxed);
+    latchB_.store(0, std::memory_order_relaxed);
     std::memset(rtc_, 0, sizeof(rtc_));
     std::memset(rtcLatched_, 0, sizeof(rtcLatched_));
     rtcLatchPrev_ = 0;
     rtcLastSec_ = static_cast<int64_t>(std::time(nullptr));
     serialActive_ = false;
     serialCycles_ = 0;
-    ak_ = 0.0f; hp0_ = 0.0f; hp1_ = 0.0f;
+    ak_ = 0.0f; hp0_ = 0.0f; hp1_ = 0.0f; lp0_ = 0.0f; lp1_ = 0.0f;
     frameDirty_ = true;
     updatePages();
 }
@@ -300,6 +321,8 @@ void GbCore::setInput(uint8_t dirsMask, uint8_t btnsMask) {
     uint8_t nb = btnsMask & 15;
     uint8_t prevD = dirs_.exchange(nd, std::memory_order_relaxed);
     uint8_t prevB = btns_.exchange(nb, std::memory_order_relaxed);
+    latchD_.fetch_or(static_cast<uint8_t>(~nd & prevD & 15), std::memory_order_relaxed);
+    latchB_.fetch_or(static_cast<uint8_t>(~nb & prevB & 15), std::memory_order_relaxed);
     if (((~nd & prevD) != 0) || ((~nb & prevB) != 0)) {
         if_ |= 16;
     }
@@ -307,6 +330,7 @@ void GbCore::setInput(uint8_t dirsMask, uint8_t btnsMask) {
 
 size_t GbCore::getSramSize() const {
     if (rom_.size() <= 0x149) return 0;
+    if (mbc_ == 2) return 512; // MBC2 tem 512 x 4 bits de RAM dentro do próprio chip
     uint8_t code = rom_[0x149];
     return code < 6 ? kRamSizes[code] : 0;
 }
@@ -330,6 +354,8 @@ uint8_t GbCore::rb(uint16_t a) const {
     }
     if (a < 0xC000) {
         if (ren_ && mbc_ == 3 && rab_ >= 8 && rab_ <= 12) return rtcLatched_[rab_ - 8];
+        if (ren_ && mbc_ == 2) return static_cast<uint8_t>(eram_[a & 0x1FF] | 0xF0);
+        if (mbc_ == 6 && huc1Ir_) return 0xC0; // HuC1 em modo infravermelho: "sem luz"
         return 255;
     }
     if (a < 0xFE00) return wram_[sbOff_ | (a & 0xFFF)];
@@ -340,27 +366,29 @@ uint8_t GbCore::rb(uint16_t a) const {
             case 0xFF00: {
                 uint8_t s = io_[0];
                 uint8_t r = 0xCF | s;
-                if (!(s & 16)) r &= (0xF0 | dirs_.load(std::memory_order_relaxed));
-                if (!(s & 32)) r &= (0xF0 | btns_.load(std::memory_order_relaxed));
+                if (!(s & 16)) r &= (0xF0 | (dirs_.load(std::memory_order_relaxed) & ~latchD_.load(std::memory_order_relaxed)));
+                if (!(s & 32)) r &= (0xF0 | (btns_.load(std::memory_order_relaxed) & ~latchB_.load(std::memory_order_relaxed)));
                 return r;
             }
             case 0xFF04: return static_cast<uint8_t>(div_ >> 8);
             case 0xFF0F: return if_ | 0xE0;
-            case 0xFF4D: return static_cast<uint8_t>(0x7E | (dbl_ << 7) | spd_);
-            case 0xFF4F: return static_cast<uint8_t>(0xFE | vbk_);
+            case 0xFF4D: return cgb_ ? static_cast<uint8_t>(0x7E | (dbl_ << 7) | spd_) : 0xFF;
+            case 0xFF4F: return cgb_ ? static_cast<uint8_t>(0xFE | vbk_) : 0xFF;
             case 0xFF55: return hon_ ? static_cast<uint8_t>(hrem_ - 1) : 255;
             case 0xFF68: return bcps_;
             case 0xFF69: return bcp_[bcps_ & 63];
             case 0xFF6A: return ocps_;
             case 0xFF6B: return ocp_[ocps_ & 63];
-            case 0xFF70: return static_cast<uint8_t>(0xF8 | (sb_ & 7));
+            case 0xFF70: return cgb_ ? static_cast<uint8_t>(0xF8 | (sb_ & 7)) : 0xFF;
             case 0xFF26: return static_cast<uint8_t>((apu_.pw << 7) | 0x70 | apu_.on[0] | (apu_.on[1] << 1) | (apu_.on[2] << 2) | (apu_.on[3] << 3));
             case 0xFF41: {
                 uint8_t mode = !(io_[0x40] & 128) ? 0 : (ly_ >= 144 ? 1 : (dot_ < 80 ? 2 : (dot_ < 252 ? 3 : 0)));
                 return static_cast<uint8_t>(0x80 | (io_[0x41] & 0x78) | (ly_ == io_[0x45] ? 4 : 0) | mode);
             }
             case 0xFF44: return static_cast<uint8_t>(ly_);
-            default: return io_[a - 0xFF00];
+            default:
+                if (a >= 0xFF10 && a < 0xFF30) return static_cast<uint8_t>(io_[a - 0xFF00] | kApuReadMask[a - 0xFF10]);
+                return io_[a - 0xFF00];
         }
     }
     if (a < 0xFFFF) return hram_[a - 0xFF80];
@@ -381,20 +409,30 @@ void GbCore::wb(uint16_t a, uint8_t v) {
             }
             return;
         }
+        if (mbc_ == 6) {
+            // HuC1: parecido com MBC1, mas sem "modo" e com o infravermelho no lugar do liga/desliga da RAM.
+            if (a < 0x2000) { huc1Ir_ = (v & 15) == 0x0E; ren_ = !huc1Ir_; updateEramPages(); }
+            else if (a < 0x4000) setBank((v & 63) ? (v & 63) : 1);
+            else if (a < 0x6000) { rab_ = v & 3; rabOff_ = ramBankOff(rab_); updateEramPages(); }
+            return;
+        }
         if (a < 0x2000) { ren_ = (v & 15) == 10; updateEramPages(); return; }
         if (mbc_ == 1) {
             if (a < 0x4000) b1_ = (v & 31) ? (v & 31) : 1;
             else if (a < 0x6000) b2_ = v & 3;
             else mode_ = v & 1;
             setBank(b1_ | (b2_ << 5));
+            // Modo 1: em cartuchos de 1 MB ou mais, a área 0000-3FFF também troca de banco.
+            size_t z = mode_ ? (static_cast<size_t>(b2_ << 5) * 0x4000) & romMask_ : 0;
+            if (z != bank0Off_) { bank0Off_ = z; updatePages(); }
             rab_ = mode_ ? b2_ : 0;
-            rabOff_ = static_cast<size_t>(rab_) << 13;
+            rabOff_ = ramBankOff(rab_);
             updateEramPages();
             return;
         }
         if (mbc_ == 3) {
             if (a < 0x4000) setBank((v & 127) ? (v & 127) : 1);
-            else if (a < 0x6000) { rab_ = v; rabOff_ = static_cast<size_t>(rab_) << 13; updateEramPages(); }
+            else if (a < 0x6000) { rab_ = v; rabOff_ = ramBankOff(rab_); updateEramPages(); }
             else {
                 if (rtcLatchPrev_ == 0 && v == 1) {
                     tickRtc();
@@ -406,7 +444,12 @@ void GbCore::wb(uint16_t a, uint8_t v) {
         }
         if (a < 0x3000) setBank((bank_ & 256) | v);
         else if (a < 0x4000) setBank((bank_ & 255) | ((v & 1) << 8));
-        else if (a < 0x6000) { rab_ = v & 15; rabOff_ = static_cast<size_t>(rab_) << 13; updateEramPages(); }
+        else if (a < 0x6000) {
+            // Cartuchos com vibração (ex.: Pokémon Pinball) usam o bit 3 para o motor, não para a RAM.
+            rab_ = rumble_ ? (v & 7) : (v & 15);
+            rabOff_ = ramBankOff(rab_);
+            updateEramPages();
+        }
         return;
     }
     if (a < 0xA000) { vram_[vbkOff_ | (a & 0x1FFF)] = v; return; }
@@ -416,6 +459,11 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 rtc_[rab_ - 8] = v;
                 rtcLatched_[rab_ - 8] = v;
                 eramDirty_ = true;
+            } else if (mbc_ == 2) {
+                eram_[a & 0x1FF] = v & 0x0F;
+                eramDirty_ = true;
+            } else if (mbc_ == 6 && huc1Ir_) {
+                // modo infravermelho: escrita vai para o LED, não para a RAM
             } else if (mbc_ != 3 || rab_ < 4) {
                 eram_[rabOff_ | (a & 0x1FFF)] = v;
                 eramDirty_ = true;
@@ -429,7 +477,18 @@ void GbCore::wb(uint16_t a, uint8_t v) {
     if (a < 0xFF80) {
         switch (a) {
             case 0xFF00: io_[0] = v & 0x30; return;
-            case 0xFF04: div_ = 0; return;
+            case 0xFF04:
+                // Zerar o DIV pode gerar um "tique" extra no TIMA (borda de descida do bit do timer).
+                if ((io_[7] & 4) && (div_ & (1u << (kTimerShift[io_[7] & 3] - 1)))) timaInc();
+                div_ = 0;
+                return;
+            case 0xFF07: {
+                bool oldBit = (io_[7] & 4) && (div_ & (1u << (kTimerShift[io_[7] & 3] - 1)));
+                bool newBit = (v & 4) && (div_ & (1u << (kTimerShift[v & 3] - 1)));
+                if (oldBit && !newBit) timaInc();
+                io_[7] = static_cast<uint8_t>(v | 0xF8);
+                return;
+            }
             case 0xFF0F: if_ = v & 31; return;
             case 0xFF02:
                 io_[2] = v;
@@ -446,8 +505,9 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 for (int i = 0; i < 160; ++i) oam_[i] = rb(base + i);
                 return;
             }
-            case 0xFF4D: spd_ = v & 1; return;
+            case 0xFF4D: if (cgb_) spd_ = v & 1; return;
             case 0xFF4F:
+                if (!cgb_) return;
                 vbk_ = v & 1;
                 vbkOff_ = static_cast<size_t>(vbk_) << 13;
                 readPage_[0x8] = vram_ + vbkOff_;
@@ -482,6 +542,7 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 return;
             }
             case 0xFF70:
+                if (!cgb_) return;
                 sb_ = (v & 7) ? (v & 7) : 1;
                 sbOff_ = static_cast<size_t>(sb_) << 12;
                 readPage_[0xD] = wram_ + sbOff_;
@@ -501,6 +562,12 @@ void GbCore::wb(uint16_t a, uint8_t v) {
                 io_[0x45] = v;
                 if ((io_[0x40] & 128) && (io_[0x41] & 64) && ly_ == v) if_ |= 2;
                 return;
+        }
+        if (a >= 0xFF10 && a < 0xFF26 && !apu_.pw) {
+            // Com o som desligado (NR52 bit 7 = 0) os registradores ignoram escrita;
+            // no Game Boy clássico só os contadores de duração continuam aceitando.
+            if (!cgb_ && (a == 0xFF11 || a == 0xFF16 || a == 0xFF1B || a == 0xFF20)) apuW(a, v);
+            return;
         }
         io_[a - 0xFF00] = v;
         if (a >= 0xFF10 && a < 0xFF30) apuW(a, v);
@@ -700,7 +767,7 @@ int GbCore::step() {
             case 3:
                 if (y == 0) { pc_ = f16(); cyc_ += 4; }
                 else if (y == 1) cb();
-                else if (y == 6) ime_ = 0;
+                else if (y == 6) { ime_ = 0; en = 0; } // DI logo depois de EI cancela o EI pendente
                 else if (y == 7) eiP_ = 1;
                 break;
             case 4: if (y < 4) { uint16_t n = f16(); if (cc(y)) { push(pc_); pc_ = n; } } break;
@@ -788,7 +855,8 @@ void GbCore::lineDMG(int y) {
             for (int j = 1; j < n; ++j) {
                 uint8_t key = oamL_[j], kx = oam_[key + 1];
                 int m = j - 1;
-                while (m >= 0 && (oam_[oamL_[m] + 1] < kx || (oam_[oamL_[m] + 1] == kx && oamL_[m] < key))) {
+                // Ordem de prioridade do Game Boy clássico: menor X primeiro; empate, menor índice na OAM.
+                while (m >= 0 && (oam_[oamL_[m] + 1] > kx || (oam_[oamL_[m] + 1] == kx && oamL_[m] > key))) {
                     oamL_[m + 1] = oamL_[m];
                     --m;
                 }
@@ -800,7 +868,12 @@ void GbCore::lineDMG(int y) {
             {dmgPal_[sp0 & 3], dmgPal_[(sp0 >> 2) & 3], dmgPal_[(sp0 >> 4) & 3], dmgPal_[(sp0 >> 6) & 3]},
             {dmgPal_[sp1 & 3], dmgPal_[(sp1 >> 2) & 3], dmgPal_[(sp1 >> 4) & 3], dmgPal_[(sp1 >> 6) & 3]}
         };
-        for (int j = n - 1; j >= 0; --j) {
+        // Do sprite de maior prioridade para o de menor: o primeiro pixel não transparente "ganha" o ponto,
+        // mesmo que depois fique escondido atrás do fundo (bit de prioridade). Assim um sprite de prioridade
+        // menor não aparece por baixo dele.
+        uint8_t taken[160];
+        std::memset(taken, 0, sizeof(taken));
+        for (int j = 0; j < n; ++j) {
             int i = oamL_[j], sy = static_cast<int>(oam_[i]) - 16, sx = static_cast<int>(oam_[i + 1]) - 8;
             uint8_t fl = oam_[i + 3];
             int row = y - sy;
@@ -816,7 +889,9 @@ void GbCore::lineDMG(int y) {
                 if (xx < 0 || xx >= 160) continue;
                 int b = flX ? k : (7 - k);
                 uint8_t ci = ((s0 >> b) & 1) | (((s1 >> b) & 1) << 1);
-                if (!ci || (bgP && bgi_[xx])) continue;
+                if (!ci || taken[xx]) continue;
+                taken[xx] = 1;
+                if (bgP && bgi_[xx]) continue;
                 fb_[o + xx] = palRow[ci];
             }
         }
@@ -893,7 +968,9 @@ void GbCore::lineCGB(int y) {
             int sy = static_cast<int>(oam_[i]) - 16;
             if (y >= sy && y < sy + h) oamL_[n++] = static_cast<uint8_t>(i);
         }
-        for (int j = n - 1; j >= 0; --j) {
+        uint8_t taken[160];
+        std::memset(taken, 0, sizeof(taken));
+        for (int j = 0; j < n; ++j) {
             int i = oamL_[j], sy = static_cast<int>(oam_[i]) - 16, sx = static_cast<int>(oam_[i + 1]) - 8;
             uint8_t fl = oam_[i + 3];
             int row = y - sy;
@@ -908,7 +985,8 @@ void GbCore::lineCGB(int y) {
                 if (xx < 0 || xx >= 160) continue;
                 int b = flSX ? k : (7 - k);
                 uint8_t ci = ((s0 >> b) & 1) | (((s1 >> b) & 1) << 1);
-                if (!ci) continue;
+                if (!ci || taken[xx]) continue;
+                taken[xx] = 1;
                 if (bgOn && bgi_[xx] && (bga_[xx] || flP)) continue;
                 fb_[o + xx] = obc_[palSO + ci];
             }
@@ -948,8 +1026,16 @@ void GbCore::trig(int c) {
 
 void GbCore::apuW(uint16_t a, uint8_t v) {
     if (a == 0xFF26) {
+        uint8_t was = apu_.pw;
         apu_.pw = (v >> 7) & 1;
-        if (!apu_.pw) std::memset(apu_.on, 0, 4);
+        if (!apu_.pw && was) {
+            // Desligar o som zera NR10-NR51 (a RAM de onda fica). No GBC os contadores de duração também zeram.
+            std::memset(apu_.on, 0, 4);
+            std::memset(io_ + 0x10, 0, 0x16);
+            if (cgb_) std::memset(apu_.len, 0, sizeof(apu_.len));
+        } else if (apu_.pw && !was) {
+            apu_.fs = 0;
+        }
         return;
     }
     if (a == 0xFF11) apu_.len[0] = 64 - (v & 63);
@@ -1072,17 +1158,22 @@ void GbCore::gen(AudioEngine* audio, const AudioFrameParams& ap) {
     if (ap.lowQ) audio->pushSample(sampleL, sampleR);
 }
 
+void GbCore::timaInc() {
+    if (io_[5] == 255) { io_[5] = io_[6]; if_ |= 4; }
+    else io_[5]++;
+}
+
 void GbCore::tickTimer(int c) {
-    div_ = static_cast<uint16_t>(div_ + c);
+    // O TIMA anda junto com o DIV (borda de descida de um bit do contador interno),
+    // então zerar o DIV ou mudar o TAC afeta o timer igual ao aparelho de verdade.
+    uint32_t old = div_;
+    uint32_t now = old + static_cast<uint32_t>(c);
+    div_ = static_cast<uint16_t>(now);
     uint8_t t = io_[7];
     if (t & 4) {
-        tacc_ += c;
-        uint16_t p = kTimerPeriods[t & 3];
-        while (tacc_ >= p) {
-            tacc_ -= p;
-            if (io_[5] == 255) { io_[5] = io_[6]; if_ |= 4; }
-            else io_[5]++;
-        }
+        unsigned sh = kTimerShift[t & 3];
+        uint32_t ticks = (now >> sh) - (old >> sh);
+        while (ticks--) timaInc();
     }
 }
 
@@ -1191,7 +1282,8 @@ int GbCore::runSlice(int targetCycles, bool skipRender, AudioEngine* audio, cons
             int toEvent = toScanline << dbl_;
             if (toEvent > rem) toEvent = rem;
             if (io_[7] & 4) {
-                int toTimer = static_cast<int>(kTimerPeriods[io_[7] & 3]) - tacc_;
+                int per = kTimerPeriods[io_[7] & 3];
+                int toTimer = per - (div_ & (per - 1));
                 if (toTimer <= 0) toTimer = 4;
                 if (toTimer < toEvent) toEvent = toTimer;
             }
@@ -1216,7 +1308,10 @@ void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol,
     if ((++rtcTickSkip_ & 63) == 0) tickRtc();
     if (__builtin_expect(!cheats_.empty(), 0)) applySharkCheats();
     AudioFrameParams ap = buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
+    uint8_t ld, lb;
+    beginInputFrame(ld, lb);
     runSlice(70224, skipRender, audio, ap);
+    endInputFrame(ld, lb);
     if (!skipRender) frameDirty_ = true;
 }
 
@@ -1229,6 +1324,9 @@ void GbCore::runLinkFrame(
     if (__builtin_expect(!p2.cheats_.empty(), 0)) p2.applySharkCheats();
     AudioFrameParams apActive = p1.buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
     AudioFrameParams apSilent;
+    uint8_t l1d, l1b, l2d, l2b;
+    p1.beginInputFrame(l1d, l1b);
+    p2.beginInputFrame(l2d, l2b);
     int n1 = 0, n2 = 0;
     while (n1 < 70224 || n2 < 70224) {
         if (n1 < 70224) {
@@ -1240,6 +1338,8 @@ void GbCore::runLinkFrame(
             n2 += p2.runSlice(slice, skipRender && activePlayer == 1, audio, activePlayer == 1 ? apActive : apSilent);
         }
     }
+    p1.endInputFrame(l1d, l1b);
+    p2.endInputFrame(l2d, l2b);
     if (!skipRender) {
         p1.frameDirty_ = true;
         p2.frameDirty_ = true;
@@ -1275,6 +1375,7 @@ std::vector<uint8_t> GbCore::saveState() const {
     pushVal(io_, sizeof(io_));
     pushVal(bcp_, sizeof(bcp_));
     pushVal(ocp_, sizeof(ocp_));
+    pushVal(&wly_, 4); // campo novo no fim: estados antigos continuam abrindo
     return out;
 }
 
@@ -1307,10 +1408,13 @@ bool GbCore::loadState(const uint8_t* data, size_t size) {
         !popVal(bcp_, sizeof(bcp_)) || !popVal(ocp_, sizeof(ocp_))) {
         return false;
     }
+    if (!popVal(&wly_, 4)) wly_ = 0;
     halted_ = hl != 0; cgb_ = cg != 0; hon_ = hn != 0; ren_ = rn != 0;
+    huc1Ir_ = false;
+    bank0Off_ = (mbc_ == 1 && mode_) ? (static_cast<size_t>(b2_ << 5) * 0x4000) & romMask_ : 0;
     setBank(bank_);
     vbkOff_ = static_cast<size_t>(vbk_) << 13;
-    rabOff_ = static_cast<size_t>(rab_) << 13;
+    rabOff_ = ramBankOff(rab_);
     sbOff_ = static_cast<size_t>(sb_) << 12;
     syncPal();
     updatePages();

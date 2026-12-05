@@ -67,6 +67,9 @@ private:
     int b1_ = 1;
     int b2_ = 0;
     int mode_ = 0;
+    size_t bank0Off_ = 0;   // MBC1 modo 1 em ROMs de 1 MB+: banco mapeado em 0000-3FFF
+    bool rumble_ = false;   // MBC5 com motor de vibração (bit 3 do banco de RAM é o motor)
+    bool huc1Ir_ = false;   // HuC1 em modo infravermelho
     bool eramDirty_ = false;
     bool autoSave_ = true;
 
@@ -143,6 +146,12 @@ private:
     int wly_ = 0;
     std::atomic<uint8_t> dirs_{15};
     std::atomic<uint8_t> btns_{15};
+    // Toques rápidos (apertar e soltar em menos de 1 quadro) ficam "segurados" até o fim do quadro
+    // seguinte, para o jogo conseguir ler. Bits em 1 = apertado.
+    std::atomic<uint8_t> latchD_{0};
+    std::atomic<uint8_t> latchB_{0};
+    void beginInputFrame(uint8_t& d0, uint8_t& b0) { d0 = latchD_.load(std::memory_order_relaxed); b0 = latchB_.load(std::memory_order_relaxed); }
+    void endInputFrame(uint8_t d0, uint8_t b0) { latchD_.fetch_and(static_cast<uint8_t>(~d0), std::memory_order_relaxed); latchB_.fetch_and(static_cast<uint8_t>(~b0), std::memory_order_relaxed); }
 
     // APU
     struct ApuState {
@@ -169,6 +178,7 @@ private:
     void setBank(int b);
     void updatePages();
     void updateEramPages();
+    size_t ramBankOff(int b) const;
     void syncPal();
     uint8_t rb(uint16_t a) const;
     void wb(uint16_t a, uint8_t v);
@@ -176,6 +186,7 @@ private:
     // (testes mem_timing do Blargg); o resto do hardware continua sendo avançado no fim da instrução.
     void syncTimer(int upTo);
     void tickTimer(int c);
+    void timaInc();
     uint8_t rd(uint16_t a) { cyc_ += 4; if (__builtin_expect((a & 0xFFFC) == 0xFF04, 0)) syncTimer(cyc_ - kTimerAccessLag); return rb(a); }
     void wr(uint16_t a, uint8_t v) { cyc_ += 4; if (__builtin_expect((a & 0xFFFC) == 0xFF04, 0)) syncTimer(cyc_ - kTimerAccessLag); wb(a, v); }
     uint16_t hl() const { return (static_cast<uint16_t>(r_[4]) << 8) | r_[5]; }

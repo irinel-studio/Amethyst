@@ -223,9 +223,10 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             val ok = contentResolver.openInputStream(uri)?.use { storage.importFullBackupZip(it) } ?: false
             if (ok) {
-                settings = storage.loadSettings()
+                settings = storage.loadSettings(settingsSys)
                 profile = storage.loadProfile()
                 games = storage.loadGames()
+                separateSharedSaves()
                 applyPalette(settings)
                 showToast("Backup completo restaurado")
             } else {
@@ -241,7 +242,9 @@ class MainActivity : ComponentActivity() {
         storage = AmethystStorage(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         games = storage.loadGames()
-        settings = storage.loadSettings()
+        separateSharedSaves()
+        // Abre já no perfil do console selecionado (antes abria com as opções gerais e salvava no GBC).
+        settings = storage.loadSettings(settingsSys)
         profile = storage.loadProfile()
         applyPalette(settings)
         AppLog.info("Amethyst iniciado (${games.size} ROMs)")
@@ -396,7 +399,7 @@ class MainActivity : ComponentActivity() {
                                     getSlowMotion = { slowMotion },
                                     rewindBuffer = rewindBuffer,
                                     onFpsUpdate = { fpsText = it },
-                                    onAutoSaveSram = { persistSram(false) },
+                                    onAutoSaveSram = { autoSaveSramAsync() },
                                     onPipTick = {
                                         if (linkActive && settings.linkPip) {
                                             NativeCore.captureRgbaPip()?.let { rgba ->
@@ -659,7 +662,13 @@ class MainActivity : ComponentActivity() {
                             showToast("Estados salvos limpos")
                         },
                         onResetDefaults = {
-                            updateSettings(AppSettings())
+                            // Volta só as opções deste console; tema e biblioteca (valem para o app todo) ficam.
+                            updateSettings(AppSettings().copy(
+                                themeId = settings.themeId,
+                                gridColumns = settings.gridColumns,
+                                quickResumeHub = settings.quickResumeHub,
+                                confirmReset = settings.confirmReset
+                            ))
                             showToast("Padrões restaurados")
                         },
                         mappingKeyTarget = mappingKeyTarget,
@@ -1073,11 +1082,33 @@ class MainActivity : ComponentActivity() {
         activeGame = null
     }
 
-    private fun persistSram(force: Boolean) {
-        val g = activeGame ?: return
-        NativeCore.getRtcData()?.let { storage.saveRtc(g.sramKey, it) }
+    private val sramLock = Any()
+    private val autoSaveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "amethyst-autosave").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }
+    }
+    @Volatile private var autoSavePending = false
+    private var autoSaveTicks = 0
+
+    /**
+     * Salvamento automático (a cada ~2 s): roda numa thread separada para a gravação no armazenamento
+     * não travar o desenho da tela em celulares com memória lenta. O relógio (RTC) só é regravado
+     * quando o save mudou ou a cada ~1 minuto.
+     */
+    private fun autoSaveSramAsync() {
+        if (autoSavePending) return
+        autoSavePending = true
+        val withRtc = (++autoSaveTicks % 30) == 0
+        autoSaveExecutor.execute {
+            try { persistSram(false, withRtc) } catch (_: Exception) {} finally { autoSavePending = false }
+        }
+    }
+
+    private fun persistSram(force: Boolean, withRtc: Boolean = true) = synchronized(sramLock) {
+        val g = activeGame ?: return@synchronized
         if (linkActive) persistLinkP2(force)
-        val sram = NativeCore.getSramIfDirty(force) ?: return
+        val sram = NativeCore.getSramIfDirty(force)
+        if (withRtc || force || sram != null) NativeCore.getRtcData()?.let { storage.saveRtc(g.sramKey, it) }
+        if (sram == null) return@synchronized
         storage.saveSram(g.sramKey, sram)
         if (force) AppLog.info("Save gravado: ${g.title} (${sram.size}B, key=${g.sramKey})")
     }
@@ -1172,15 +1203,27 @@ class MainActivity : ComponentActivity() {
                         isCgb -> "gbc"
                         else -> "gb"
                     }
-                    val title = RomHeader.origTitle(bytes, fileName)
-                    val id = "$title:${bytes.size}"
-                    val sramKey = if (isGba) {
+                    val origTitle = RomHeader.origTitle(bytes, fileName)
+                    val baseId = "$origTitle:${bytes.size}"
+                    // Mesmo título e mesmo tamanho, mas conteúdo diferente (comum em hacks de Pokémon):
+                    // é outro jogo, não uma reimportação. Ganha id próprio para não substituir a ROM do original.
+                    val tag = storage.romTag(bytes)
+                    val storedTag = if (curList.any { it.id == baseId }) storage.romTagForId(baseId) else null
+                    val isDifferentRom = storedTag != null && storedTag != tag
+                    val id = if (isDifferentRom) "$baseId:$tag" else baseId
+                    val title = if (isDifferentRom) {
+                        val fileTitle = fileName.substringBeforeLast('.').trim()
+                        if (fileTitle.isNotEmpty() && !fileTitle.equals(origTitle, ignoreCase = true)) fileTitle else "$origTitle (2)"
+                    } else origTitle
+                    val baseSramKey = if (isGba) {
                         "gba:" + RomHeader.rawGbaHeader(bytes).ifEmpty { title }
                     } else {
                         "gb:" + RomHeader.rawHeader(bytes).ifEmpty { title }
                     }
                     storage.saveRomBytes(id, bytes)
                     val existing = curList.indexOfFirst { it.id == id }
+                    // Hack com o mesmo título interno do jogo original não divide mais o save com ele.
+                    val sramKey = if (existing >= 0) baseSramKey else storage.sramKeyFor(baseSramKey, bytes, curList, id)
                     val rec = if (existing >= 0) curList[existing] else GameMeta(
                         id = id,
                         title = title,
@@ -1240,6 +1283,20 @@ class MainActivity : ComponentActivity() {
                 games = updated
                 storage.saveGames(updated)
             }
+        }
+    }
+
+    /** Jogos diferentes que dividiam o mesmo save (ex.: hack e original) passam a ter um save cada. */
+    private fun separateSharedSaves() {
+        try {
+            val (updated, split) = storage.splitSharedSaveKeys(games)
+            if (split.isNotEmpty()) {
+                games = updated
+                AppLog.info("Saves separados (cada um começa com uma cópia do save que era dividido): ${split.joinToString()}")
+                showToast(if (split.size == 1) "Save separado: ${split[0]}" else "${split.size} jogos ganharam save próprio")
+            }
+        } catch (e: Exception) {
+            AppLog.warn("Não foi possível separar saves divididos: ${e.message}")
         }
     }
 
