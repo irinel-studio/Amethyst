@@ -156,6 +156,19 @@ fun GameGlSurface(
                     setEGLConfigChooser(8, 8, 8, 0, 0, 0)
                 } catch (_: Exception) {}
                 preserveEGLContextOnPause = true
+                // Telas de 90/120 Hz: pede 60 Hz enquanto o jogo roda (o Game Boy é ~60 quadros/s).
+                // Sem isso a GPU redesenha o mesmo quadro 2x, gastando bateria e esquentando celulares fracos.
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                        override fun surfaceCreated(h: android.view.SurfaceHolder) {
+                            try {
+                                h.surface.setFrameRate(60f, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                            } catch (_: Exception) {}
+                        }
+                        override fun surfaceChanged(h: android.view.SurfaceHolder, format: Int, w: Int, hgt: Int) {}
+                        override fun surfaceDestroyed(h: android.view.SurfaceHolder) {}
+                    })
+                }
                 setRenderer(
                     AmethystRenderer(
                         getSettings = getSettings,

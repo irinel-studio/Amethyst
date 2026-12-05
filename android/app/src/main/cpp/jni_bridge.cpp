@@ -41,6 +41,7 @@ void emuThreadLoop() {
     using clock = std::chrono::steady_clock;
     auto nextFrameAt = clock::now();
     uint32_t frameIdx = 0;
+    int autoSkipStreak = 0; // quadros seguidos pulados pelo "Pular quadros: Auto"
 
     while (!gEmuThreadQuit.load(std::memory_order_acquire)) {
         if (!gEmuRunning.load(std::memory_order_acquire)) {
@@ -61,6 +62,7 @@ void emuThreadLoop() {
         // tornando o áudio completamente imune a bloqueios (stalls) do eglSwapBuffers na GPU Mali.
         // No modo Fast Forward (ffMul > 1), executa ffMul frames por tick mantendo o áudio em velocidade 1x sem bugar.
         const bool useAudioClock = !mute && !slow && gAudio.isActive();
+        bool behind = false; // o emulador está atrasado em relação ao tempo real (celular fraco)
         if (useAudioClock) {
             const int highWater = gAudio.prebufferFrames() + 900;
             if (gAudio.available() >= highWater) {
@@ -68,6 +70,8 @@ void emuThreadLoop() {
                 std::this_thread::sleep_for(std::chrono::microseconds(1500));
                 continue;
             }
+            // Pouco áudio na fila = o som vai engasgar se não acelerarmos.
+            behind = gAudio.available() < gAudio.prebufferFrames() / 2;
         } else {
             const double factor = slow ? 0.5 : 1.0;
             const auto frameDur = std::chrono::duration_cast<clock::duration>(
@@ -81,6 +85,7 @@ void emuThreadLoop() {
                 continue;
             }
             nextFrameAt += frameDur;
+            behind = now > nextFrameAt; // ainda devemos mais de um quadro
             if (now - nextFrameAt > frameDur * 3) {
                 nextFrameAt = now + frameDur;
             }
@@ -91,6 +96,10 @@ void emuThreadLoop() {
             if (batSaver && (frameIdx & 1u)) baseSkipRender = true;
             else if (fsMode == 2 && (frameIdx & 1u)) baseSkipRender = true;
             else if (fsMode == 3 && (frameIdx % 3u) != 0u) baseSkipRender = true;
+            else if (fsMode == 1 && behind && autoSkipStreak < 3) baseSkipRender = true;
+            // "Auto" (padrão): só pula o desenho quando o celular não está dando conta,
+            // e nunca mais de 3 quadros seguidos, para a imagem não congelar.
+            autoSkipStreak = (fsMode == 1 && baseSkipRender) ? autoSkipStreak + 1 : 0;
         }
         ++frameIdx;
 

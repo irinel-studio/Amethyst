@@ -398,7 +398,7 @@ class MainActivity : ComponentActivity() {
                                     getSlowMotion = { slowMotion },
                                     rewindBuffer = rewindBuffer,
                                     onFpsUpdate = { fpsText = it },
-                                    onAutoSaveSram = { persistSram(false) },
+                                    onAutoSaveSram = { autoSaveSramAsync() },
                                     onPipTick = {
                                         if (linkActive && settings.linkPip) {
                                             NativeCore.captureRgbaPip()?.let { rgba ->
@@ -1075,11 +1075,33 @@ class MainActivity : ComponentActivity() {
         activeGame = null
     }
 
-    private fun persistSram(force: Boolean) {
-        val g = activeGame ?: return
-        NativeCore.getRtcData()?.let { storage.saveRtc(g.sramKey, it) }
+    private val sramLock = Any()
+    private val autoSaveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "amethyst-autosave").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }
+    }
+    @Volatile private var autoSavePending = false
+    private var autoSaveTicks = 0
+
+    /**
+     * Salvamento automático (a cada ~2 s): roda numa thread separada para a gravação no armazenamento
+     * não travar o desenho da tela em celulares com memória lenta. O relógio (RTC) só é regravado
+     * quando o save mudou ou a cada ~1 minuto.
+     */
+    private fun autoSaveSramAsync() {
+        if (autoSavePending) return
+        autoSavePending = true
+        val withRtc = (++autoSaveTicks % 30) == 0
+        autoSaveExecutor.execute {
+            try { persistSram(false, withRtc) } catch (_: Exception) {} finally { autoSavePending = false }
+        }
+    }
+
+    private fun persistSram(force: Boolean, withRtc: Boolean = true) = synchronized(sramLock) {
+        val g = activeGame ?: return@synchronized
         if (linkActive) persistLinkP2(force)
-        val sram = NativeCore.getSramIfDirty(force) ?: return
+        val sram = NativeCore.getSramIfDirty(force)
+        if (withRtc || force || sram != null) NativeCore.getRtcData()?.let { storage.saveRtc(g.sramKey, it) }
+        if (sram == null) return@synchronized
         storage.saveSram(g.sramKey, sram)
         if (force) AppLog.info("Save gravado: ${g.title} (${sram.size}B, key=${g.sramKey})")
     }
