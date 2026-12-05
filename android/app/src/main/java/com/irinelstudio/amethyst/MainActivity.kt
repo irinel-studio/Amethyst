@@ -736,7 +736,7 @@ class MainActivity : ComponentActivity() {
                                 letterSpacing = 4.sp
                             )
                             Text(
-                                "GAME BOY & COLOR",
+                                "GAME BOY · COLOR · ADVANCE",
                                 color = Color(0xFF7D709C),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,

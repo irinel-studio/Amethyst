@@ -978,33 +978,34 @@ private fun GameDetailPanel(
             lineHeight = 20.sp,
             overflow = TextOverflow.Ellipsis
         )
-        if (game.desc.isNotEmpty() && !compact) {
+        if (game.desc.isNotEmpty()) {
             Text(game.desc, color = Amy.TextDim, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
         }
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             if (game.year.isNotEmpty()) MetaStat("Ano", game.year)
             MetaStat("Tempo", formatPlaytime(game.playedMs))
-            MetaStat("ROM", "${game.size / 1024} KB")
+            MetaStat("ROM", formatRomSize(game.size))
             if (savSz > 0L) MetaStat("Save", "${(savSz / 1024).coerceAtLeast(1)} KB")
         }
         AmyButton("Jogar", Modifier.fillMaxWidth(), kind = AmyButtonKind.Primary, glyph = Glyph.Play, onClick = onLaunch)
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             AmyButton(
                 if (game.fav) "Favorito" else "Favoritar",
+                Modifier.weight(1f),
                 kind = if (game.fav) AmyButtonKind.Gold else AmyButtonKind.Secondary,
                 glyph = Glyph.Star,
                 compact = true,
                 onClick = onToggleFav
             )
-            AmyButton("Capa", kind = AmyButtonKind.Secondary, glyph = Glyph.Image, compact = true, onClick = onRefreshMeta)
+            AmyButton("Capa", Modifier.weight(1f), kind = AmyButtonKind.Secondary, glyph = Glyph.Image, compact = true, onClick = onRefreshMeta)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (savSz > 0L) {
-                AmyButton("Limpar save", kind = AmyButtonKind.Secondary, glyph = Glyph.Save, compact = true, onClick = onClearSave)
+                AmyButton("Limpar save", Modifier.weight(1f), kind = AmyButtonKind.Secondary, glyph = Glyph.Save, compact = true, onClick = onClearSave)
             }
             AmyButton(
                 if (asking) "Confirmar?" else "Apagar",
+                Modifier.weight(1f),
                 kind = if (asking) AmyButtonKind.Danger else AmyButtonKind.Ghost,
                 glyph = Glyph.Trash,
                 compact = true,
@@ -1060,7 +1061,6 @@ private fun CoverPlaceholder(game: GameMeta, modifier: Modifier, small: Boolean 
 @Composable
 private fun GameTile(game: GameMeta, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val bmp = rememberDiskBitmap(game.coverPath)
-    val accent = Amy.sysColor(game.sys)
     val scale by animateFloatAsState(if (selected) 1.04f else 1f, spring(dampingRatio = 0.6f, stiffness = 400f), label = "tileScale")
     val stroke by animateColorAsState(if (selected) Amy.AccentHi else Amy.StrokeSoft, tween(200), label = "tileStroke")
     val titleCol by animateColorAsState(if (selected) Amy.Text else Amy.TextDim, tween(200), label = "tileTitle")
@@ -1085,19 +1085,6 @@ private fun GameTile(game: GameMeta, selected: Boolean, modifier: Modifier, onCl
                 Image(bmp, game.title, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             } else {
                 CoverPlaceholder(game, Modifier.fillMaxSize())
-            }
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Box(
-                    Modifier
-                        .size(7.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(accent)
-                )
             }
             if (game.fav) {
                 AmyGlyph(
@@ -2852,4 +2839,13 @@ private fun SetActionBtn(text: String, modifier: Modifier, onClick: () -> Unit) 
     ) {
         Text(text, color = Amy.Text, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
     }
+}
+
+/** 16384 KB vira "16 MB"; ROMs menores ficam em KB. */
+private fun formatRomSize(bytes: Int): String {
+    val kb = (bytes / 1024).coerceAtLeast(1)
+    return if (kb >= 1024) {
+        val mb = kb / 1024f
+        if (kb % 1024 == 0) "${kb / 1024} MB" else String.format(Locale.US, "%.1f MB", mb)
+    } else "$kb KB"
 }
