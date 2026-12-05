@@ -40,12 +40,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -687,32 +689,34 @@ private fun Dpad3D(
                 tri(arm * 2.5f, h * 0.5f, (mask and 1) != 0, 3)
             }
         } else {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            // Margem interna de 6% para que o socket 3D e a inclinação nunca cortem as pontas
-            val pad = size.width * 0.06f
-            val w = size.width - pad * 2f
-            val h = size.height - pad * 2f
-            val arm = w / 3f
-            val rBezel = arm * 0.48f
-            val rCap = arm * 0.36f
-            val ext = arm * 0.13f
+        val bezelBrush = remember { Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))) }
+        val capBrushNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
+        val capBrushPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
 
-            // Socket outer bezel
-            drawRoundRect(Color(0xFF3B2D63), Offset(pad + w * 0.28f, pad - h * 0.03f), Size(w * 0.44f, h * 1.06f), CornerRadius(rBezel))
-            drawRoundRect(Color(0xFF3B2D63), Offset(pad - w * 0.03f, pad + h * 0.28f), Size(w * 1.06f, h * 0.44f), CornerRadius(rBezel))
-
-            // Dark recessed well
-            drawRoundRect(Color(0xFF130E1F), Offset(pad + w * 0.305f, pad - h * 0.01f), Size(w * 0.39f, h * 1.02f), CornerRadius(rCap))
-            drawRoundRect(Color(0xFF130E1F), Offset(pad - w * 0.01f, pad + h * 0.305f), Size(w * 1.02f, h * 0.39f), CornerRadius(rCap))
-
-            // 3D extrusion skirt
-            val skirtY = ext * (0.28f + pr * 0.06f)
-            drawRoundRect(Color(0xFF1A1426), Offset(pad + w * 0.333f, pad + skirtY), Size(w * 0.334f, h), CornerRadius(rCap))
-            drawRoundRect(Color(0xFF1A1426), Offset(pad, pad + h * 0.333f + skirtY), Size(w, h * 0.334f), CornerRadius(rCap))
+        // Cruz única (união de dois retângulos arredondados), mesma linguagem dos botões de ação
+        fun crossPath(pad: Float, arm: Float, inset: Float, dy: Float): Path {
+            val r = CornerRadius(arm * 0.42f)
+            val full = arm * 3f
+            val v = Path().apply {
+                addRoundRect(RoundRect(pad + arm + inset, pad + inset + dy, pad + arm * 2f - inset, pad + full - inset + dy, r))
+            }
+            val h = Path().apply {
+                addRoundRect(RoundRect(pad + inset, pad + arm + inset + dy, pad + full - inset, pad + arm * 2f - inset + dy, r))
+            }
+            return Path.combine(PathOperation.Union, v, h)
         }
 
-        // Raised 3D cross cap (GPU transform animated)
-        val capBrush = remember { Brush.verticalGradient(listOf(Color(0xFF49405E), Color(0xFF322A44), Color(0xFF272136))) }
+        // Base: moldura escura + borda roxa + sombra inferior (como o bezel dos botões)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val pad = size.width * 0.06f
+            val arm = (size.width - pad * 2f) / 3f
+            val bezel = crossPath(pad, arm, -arm * 0.07f, 0f)
+            drawPath(bezel, bezelBrush)
+            drawPath(bezel, Color(0xFF3B2D63), style = Stroke(width = 3.dp.toPx()))
+            drawPath(crossPath(pad, arm, arm * 0.05f, arm * (0.07f + pr * 0.02f)), Color(0xFF2B1D4D))
+        }
+
+        // Tampa roxa elevada (animada via GPU), com o mesmo gradiente dos botões
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -720,61 +724,41 @@ private fun Dpad3D(
                     val e = size.width / 3f * 0.12f
                     translationX = ry * e * 0.2f
                     translationY = e * (-0.75f + pr * 0.55f) - rx * e * 0.2f
-                    // Sem rotationX/rotationY: a rotação 3D com perspectiva entortava o direcional
-                    // (principalmente nas diagonais). O efeito de "gangorra" é feito por sombreamento.
+                    rotationX = rx * 12f
+                    rotationY = ry * 12f
+                    cameraDistance = 12f * density
                 }
         ) {
             val pad = size.width * 0.06f
-            val w = size.width - pad * 2f
-            val h = size.height - pad * 2f
-            val arm = w / 3f
-            val rCap = arm * 0.36f
-            drawRoundRect(capBrush, Offset(pad + w * 0.333f, pad), Size(w * 0.334f, h), CornerRadius(rCap))
-            drawRoundRect(capBrush, Offset(pad, pad + h * 0.333f), Size(w, h * 0.334f), CornerRadius(rCap))
+            val arm = (size.width - pad * 2f) / 3f
+            val cx = pad + arm * 1.5f
+            val cy = pad + arm * 1.5f
+            drawPath(crossPath(pad, arm, arm * 0.05f, 0f), if (pr > 0.5f) capBrushPressed else capBrushNormal)
 
-            // Efeito de gangorra 2D: escurece o braço pressionado e clareia o braço oposto
-            val armLen = h * 0.36f
-            val armX = pad + w * 0.333f
-            val armW = w * 0.334f
-            val armY = pad + h * 0.333f
-            val armH = h * 0.334f
-            val pUp = maxOf(rx, 0f)
-            val pDown = maxOf(-rx, 0f)
-            val pRight = maxOf(ry, 0f)
-            val pLeft = maxOf(-ry, 0f)
-            fun shade(topLeft: Offset, sz: Size, press: Float, lift: Float) {
-                if (press > 0.01f) drawRoundRect(Color.Black.copy(alpha = 0.35f * press), topLeft, sz, CornerRadius(rCap))
-                if (lift > 0.01f) drawRoundRect(Color.White.copy(alpha = 0.10f * lift), topLeft, sz, CornerRadius(rCap))
-            }
-            shade(Offset(armX, pad), Size(armW, armLen), pUp, pDown)
-            shade(Offset(armX, pad + h - armLen), Size(armW, armLen), pDown, pUp)
-            shade(Offset(pad, armY), Size(armLen, armH), pLeft, pRight)
-            shade(Offset(pad + w - armLen, armY), Size(armLen, armH), pRight, pLeft)
-
-            // Center dish
+            // Centro levemente afundado
             drawCircle(
-                Brush.radialGradient(listOf(Color(0xFF1E182B), Color(0xFF342B47)), Offset(pad + w * 0.46f, pad + h * 0.44f), arm * 0.37f),
-                radius = arm * 0.37f,
-                center = Offset(pad + w * 0.5f, pad + h * 0.5f)
+                Brush.radialGradient(listOf(Color(0xFF583A94), Color(0xFF7A56BE)), Offset(cx, cy), arm * 0.3f),
+                radius = arm * 0.3f,
+                center = Offset(cx, cy)
             )
 
-            // Directional triangles (U, D, L, R)
-            fun tri(cx: Float, cy: Float, active: Boolean, dir: Int) {
-                val s = arm * 0.22f
+            // Setas (cor do rótulo dos botões de ação; clara quando ativa)
+            fun tri(tx: Float, ty: Float, active: Boolean, dir: Int) {
+                val s = arm * 0.2f
                 val p = Path()
                 when (dir) {
-                    0 -> { p.moveTo(cx, cy - s); p.lineTo(cx + s, cy + s); p.lineTo(cx - s, cy + s) } // U
-                    1 -> { p.moveTo(cx, cy + s); p.lineTo(cx + s, cy - s); p.lineTo(cx - s, cy - s) } // D
-                    2 -> { p.moveTo(cx - s, cy); p.lineTo(cx + s, cy - s); p.lineTo(cx + s, cy + s) } // L
-                    else -> { p.moveTo(cx + s, cy); p.lineTo(cx - s, cy - s); p.lineTo(cx - s, cy + s) } // R
+                    0 -> { p.moveTo(tx, ty - s); p.lineTo(tx + s, ty + s); p.lineTo(tx - s, ty + s) } // U
+                    1 -> { p.moveTo(tx, ty + s); p.lineTo(tx + s, ty - s); p.lineTo(tx - s, ty - s) } // D
+                    2 -> { p.moveTo(tx - s, ty); p.lineTo(tx + s, ty - s); p.lineTo(tx + s, ty + s) } // L
+                    else -> { p.moveTo(tx + s, ty); p.lineTo(tx - s, ty - s); p.lineTo(tx - s, ty + s) } // R
                 }
                 p.close()
-                drawPath(p, if (active) Color(0xFFA98CF2) else Color(0xFF5F5282))
+                drawPath(p, if (active) Color(0xFFF3EAFF) else Color(0xFF23183A))
             }
-            tri(pad + w * 0.5f, pad + arm * 0.5f, (mask and 4) != 0, 0)
-            tri(pad + w * 0.5f, pad + arm * 2.5f, (mask and 8) != 0, 1)
-            tri(pad + arm * 0.5f, pad + h * 0.5f, (mask and 2) != 0, 2)
-            tri(pad + arm * 2.5f, pad + h * 0.5f, (mask and 1) != 0, 3)
+            tri(cx, pad + arm * 0.5f, (mask and 4) != 0, 0)
+            tri(cx, pad + arm * 2.5f, (mask and 8) != 0, 1)
+            tri(pad + arm * 0.5f, cy, (mask and 2) != 0, 2)
+            tri(pad + arm * 2.5f, cy, (mask and 1) != 0, 3)
         }
         }
     }
