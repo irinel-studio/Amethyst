@@ -112,6 +112,9 @@ bool Bus::load_rom(std::vector<u8> data) {
     else if (has_tag("FLASH512_V") || has_tag("FLASH_V")) { save_kind = 1; flash.assign(64 * 1024, 0xFF); }
     else flash.clear();
     has_eeprom_ = has_tag("EEPROM_V");
+    // O jogo diz qual chip de save usa (biblioteca da Nintendo gravada na ROM).
+    save_detected_ = save_kind != 0 || has_eeprom_ || has_tag("SRAM_V") || has_tag("SRAM_F_V");
+    rom_eeprom_ = has_eeprom_; rom_save_kind_ = save_kind;
     if (has_eeprom_) { eeprom_.assign(8192, 0xFF); eeprom_is_14bit_ = false; }
     else eeprom_.clear();
     return true;
@@ -137,6 +140,11 @@ size_t Bus::save_size() const {
 }
 
 void Bus::apply_save_override(int kind) {
+    // A opção "Tipo de Save GBA" vale para todos os jogos GBA. Se ela forçasse, por exemplo,
+    // SRAM num jogo com EEPROM (Zelda Minish Cap), o jogo lia lixo ("arquivo corrompido") e
+    // não conseguia salvar. Quando a própria ROM diz o tipo, a detecção automática vence;
+    // a opção só serve para jogos sem essa marca.
+    if (save_detected_) return;
     if (kind == 1) { // SRAM
         save_kind = 0; has_eeprom_ = false; flash.clear(); eeprom_.clear();
     } else if (kind == 2) { // Flash 64K
@@ -151,6 +159,9 @@ void Bus::apply_save_override(int kind) {
 void Bus::load_save_data(const u8* data, size_t len) {
     if (!data || !len) return;
     if (has_eeprom_ && !eeprom_.empty()) {
+        // Um .sav maior que 8 KB veio de outro tipo de chip (ex.: gravado quando a opção
+        // forçava SRAM). Copiar ele para a EEPROM só faria o jogo ver "arquivo corrompido".
+        if (len > eeprom_.size()) return;
         std::memcpy(eeprom_.data(), data, std::min(len, eeprom_.size()));
     } else if (save_kind != 0 && !flash.empty()) {
         std::memcpy(flash.data(), data, std::min(len, flash.size()));
@@ -2604,7 +2615,9 @@ bool GBA::load_state(const u8* data, size_t len) {
     // Carregamento "tudo ou nada": se o arquivo estiver cortado ou for de outra versão, volta ao
     // estado de antes em vez de deixar o jogo meio carregado.
     const std::vector<u8> backup = save_state();
-    if (load_state_raw(data, len)) return true;
+    // Estado gravado com outro tipo de save (quando a opção forçava errado) traria o chip
+    // errado de volta: recusa e mantém o jogo como está.
+    if (load_state_raw(data, len) && bus.save_config_ok()) return true;
     load_state_raw(backup.data(), backup.size());
     return false;
 }
