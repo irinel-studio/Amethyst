@@ -776,10 +776,9 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             Box(contentAlignment = Alignment.Center) {
-                                val shown = title.take(typed) + if (typed in 1 until title.length && (tick % 2 == 0)) "_" else ""
-                                // Reserva a largura do nome inteiro para o texto não "andar" enquanto é digitado.
-                                Text(title, color = Color.Transparent, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace, letterSpacing = 5.sp)
+                                // Completa com espaços (fonte monoespaçada) para o texto não "andar" enquanto é digitado.
+                                val shown = (title.take(typed) + if (typed in 1 until title.length && (tick % 2 == 0)) "_" else "")
+                                    .padEnd(title.length, ' ')
                                 if (titleSplit > 0.05f) {
                                     Text(shown, color = Color(0xB3FF4FD8), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
                                         fontFamily = FontFamily.Monospace, letterSpacing = 5.sp,
