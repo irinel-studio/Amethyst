@@ -792,7 +792,6 @@ private fun ActionButton3D(
     onPressChange: (Boolean) -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
-    val ty by animateFloatAsState(if (pressed) 0.05f else -0.08f, tween(60), label = "btn")
 
     val baseTouchMod = if (!editMode) {
         Modifier.pointerInput(Unit) {
@@ -832,42 +831,92 @@ private fun ActionButton3D(
         return
     }
 
-    val bezelBrush = remember { Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))) }
-    val capBrushPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
-    val capBrushNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
+    Raised3D(
+        modifier = modifier.then(baseTouchMod),
+        shape = CircleShape,
+        pressed = pressed,
+        borderWidth = 3.dp
+    ) {
+        Text(
+            label,
+            color = Color(0xFF23183A),
+            fontWeight = FontWeight.Black,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 24.sp
+        )
+    }
+}
 
+/**
+ * Superfície 3D compartilhada por todos os botões: moldura escura com borda roxa,
+ * lateral extrudada (profundidade) e tampa roxa com brilho, igual ao D-pad.
+ */
+@Composable
+private fun Raised3D(
+    modifier: Modifier,
+    shape: androidx.compose.ui.graphics.Shape,
+    pressed: Boolean,
+    active: Boolean = false,
+    inset: Float = 0.84f,
+    depth: Float = 0.07f,
+    borderWidth: androidx.compose.ui.unit.Dp = 2.5.dp,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+) {
+    val ty by animateFloatAsState(if (pressed) 0.04f else -0.05f, tween(60), label = "raised")
+    val wellBrush = remember { Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))) }
+    val borderBrush = remember(active) {
+        Brush.verticalGradient(
+            if (active) listOf(Color(0xFFFFD23F), Color(0xFFB8901F))
+            else listOf(Color(0xFF4B3A7C), Color(0xFF2A1F47))
+        )
+    }
+    val capNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
+    val capPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
+    val capActive = remember { Brush.verticalGradient(listOf(Color(0xFFB08AF0), Color(0xFF7D5EC0), Color(0xFF6A46AC))) }
+    val sheen = remember { Brush.verticalGradient(listOf(Color(0x44FFFFFF), Color(0x00FFFFFF))) }
+    val edge = remember { Brush.verticalGradient(listOf(Color(0x88FFFFFF), Color(0x00FFFFFF), Color(0x55000000))) }
+    val cap = when {
+        pressed -> capPressed
+        active -> capActive
+        else -> capNormal
+    }
     Box(
         modifier = modifier
-            .clip(CircleShape)
-            .background(bezelBrush)
-            .border(3.dp, Color(0xFF3B2D63), CircleShape)
-            .then(baseTouchMod),
+            .clip(shape)
+            .background(wellBrush)
+            .border(borderWidth, borderBrush, shape),
         contentAlignment = Alignment.Center
     ) {
-        // 3D base shadow rim
         Box(
             modifier = Modifier
-                .fillMaxSize(0.84f)
-                .graphicsLayer { translationY = size.height * 0.06f }
-                .clip(CircleShape)
+                .fillMaxSize(inset)
+                .graphicsLayer { translationY = size.height * depth }
+                .clip(shape)
+                .background(Color(0xFF1E1438))
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize(inset)
+                .graphicsLayer { translationY = size.height * depth * 0.55f }
+                .clip(shape)
                 .background(Color(0xFF2B1D4D))
         )
-        // Raised 3D cap
         Box(
             modifier = Modifier
-                .fillMaxSize(0.84f)
+                .fillMaxSize(inset)
                 .graphicsLayer { translationY = size.height * ty }
-                .clip(CircleShape)
-                .background(if (pressed) capBrushPressed else capBrushNormal),
+                .clip(shape)
+                .background(cap)
+                .border(1.5.dp, edge, shape),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                label,
-                color = Color(0xFF23183A),
-                fontWeight = FontWeight.Black,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 24.sp
+            Box(
+                modifier = Modifier
+                    .fillMaxSize(0.86f)
+                    .clip(shape)
+                    .background(sheen)
             )
+            content()
         }
     }
 }
@@ -912,44 +961,19 @@ private fun ShoulderButton3D(
         }
         return
     }
-    val ty by animateFloatAsState(if (pressed) 0.06f else -0.05f, tween(50), label = "trigPress")
-    val pillShape = RoundedCornerShape(999.dp)
-    val bezelBrush = remember { Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))) }
-    val capBrushPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
-    val capBrushNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
-    Box(
-        modifier = Modifier
-            .size(width = width, height = height)
-            .clip(pillShape)
-            .background(bezelBrush)
-            .border(2.5.dp, Color(0xFF3B2D63), pillShape),
-        contentAlignment = Alignment.Center
+    Raised3D(
+        modifier = Modifier.size(width = width, height = height),
+        shape = shape,
+        pressed = pressed,
+        inset = 0.86f
     ) {
-        // 3D base shadow rim (estilo Start/A/B)
-        Box(
-            modifier = Modifier
-                .fillMaxSize(0.86f)
-                .graphicsLayer { translationY = size.height * 0.07f }
-                .clip(pillShape)
-                .background(Color(0xFF2B1D4D))
+        Text(
+            label,
+            color = Color(0xFF23183A),
+            fontWeight = FontWeight.Black,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 15.sp
         )
-        // Raised 3D pill cap
-        Box(
-            modifier = Modifier
-                .fillMaxSize(0.86f)
-                .graphicsLayer { translationY = size.height * ty }
-                .clip(pillShape)
-                .background(if (pressed) capBrushPressed else capBrushNormal),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                label,
-                color = Color(0xFF23183A),
-                fontWeight = FontWeight.Black,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 15.sp
-            )
-        }
     }
 }
 
@@ -972,20 +996,14 @@ private fun PillButton3D(
         }
         return
     }
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                Brush.verticalGradient(
-                    if (pressed) listOf(Color(0xFF6542A5), Color(0xFF4B327E))
-                    else listOf(Color(0xFF8663C8), Color(0xFF6542A5))
-                )
-            )
-            .border(1.5.dp, Color(0xFF555555), RoundedCornerShape(999.dp))
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
+    Raised3D(
+        modifier = Modifier.size(width = 70.dp, height = 30.dp),
+        shape = RoundedCornerShape(999.dp),
+        pressed = pressed,
+        inset = 0.88f,
+        borderWidth = 2.dp
     ) {
-        Text(label, color = Color(0xFF1F1638), fontWeight = FontWeight.ExtraBold, fontSize = 10.sp)
+        Text(label, color = Color(0xFF23183A), fontWeight = FontWeight.Black, fontSize = 10.sp)
     }
 }
 
@@ -997,23 +1015,26 @@ private fun TopIconButton3D(
     onPressChanged: (Boolean) -> Unit,
     content: @Composable () -> Unit
 ) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (active) Color(0xFF4A3380) else Color(0xFF2B2437))
-            .border(2.dp, if (active) Color(0xFFFFD23F) else Color(0xFF4B3A78), RoundedCornerShape(12.dp))
-            .pointerInput(editMode, active) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    onPressChanged(true)
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        if (ev.changes.all { !it.pressed }) break
-                    }
-                    onPressChanged(false)
+    var down by remember { mutableStateOf(false) }
+    Raised3D(
+        modifier = modifier.pointerInput(editMode, active) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                down = true
+                onPressChanged(true)
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    if (ev.changes.all { !it.pressed }) break
                 }
-            },
-        contentAlignment = Alignment.Center
+                down = false
+                onPressChanged(false)
+            }
+        },
+        shape = RoundedCornerShape(12.dp),
+        pressed = down,
+        active = active,
+        inset = 0.88f,
+        borderWidth = 2.dp
     ) {
         content()
     }
