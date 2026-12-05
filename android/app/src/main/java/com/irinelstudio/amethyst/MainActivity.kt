@@ -1,5 +1,6 @@
 package com.irinelstudio.amethyst
 
+import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -1236,6 +1237,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Sobrescrever dispatchKeyEvent é a única forma de interceptar as teclas do gamepad antes da Activity.
+    // O lint marca como API restrita do androidx.core, mas esse uso é intencional.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val mapTarget = mappingKeyTarget
         if (pausedMenu && mapTarget != null && event.action == KeyEvent.ACTION_DOWN && event.keyCode != KeyEvent.KEYCODE_BACK) {

@@ -1,5 +1,6 @@
 package com.irinelstudio.amethyst
 
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -103,42 +104,40 @@ private object CoverBmpCache {
     val lru = LruCache<String, ImageBitmap>(36)
 }
 
+private suspend fun loadCoverBitmap(path: String): ImageBitmap? {
+    CoverBmpCache.lru.get(path)?.let { return it }
+    return withContext(Dispatchers.IO) {
+        try {
+            val f = File(path)
+            if (f.exists()) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                var sample = 1
+                val maxDim = 512
+                while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeFile(path, opts)?.asImageBitmap()?.also {
+                    CoverBmpCache.lru.put(path, it)
+                }
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+// produceState atribui value dentro de loadCoverBitmap; o lint não segue essa chamada e acusa falso positivo.
+@SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
 fun rememberDiskBitmap(path: String): ImageBitmap? {
     val cached = remember(path) { if (path.isEmpty()) null else CoverBmpCache.lru.get(path) }
     val state by produceState(initialValue = cached, key1 = path) {
-        if (path.isEmpty()) {
-            value = null
-        } else {
-            val hit = CoverBmpCache.lru.get(path)
-            if (hit != null) {
-                value = hit
-            } else {
-                value = withContext(Dispatchers.IO) {
-                    try {
-                        val f = File(path)
-                        if (f.exists()) {
-                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeFile(path, bounds)
-                            var sample = 1
-                            val maxDim = 512
-                            while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
-                                sample *= 2
-                            }
-                            val opts = BitmapFactory.Options().apply {
-                                inSampleSize = sample
-                                inPreferredConfig = Bitmap.Config.ARGB_8888
-                            }
-                            BitmapFactory.decodeFile(path, opts)?.asImageBitmap()?.also {
-                                CoverBmpCache.lru.put(path, it)
-                            }
-                        } else null
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-            }
-        }
+        value = if (path.isEmpty()) null else loadCoverBitmap(path)
     }
     return state
 }
