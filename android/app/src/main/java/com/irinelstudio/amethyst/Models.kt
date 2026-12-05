@@ -1125,6 +1125,40 @@ object MetadataScraper {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
+    /**
+     * Nomes exatos (com região/revisão) das capas de jogos de Game Boy famosos no acervo da libretro,
+     * para os casos em que as combinações de região abaixo não acertam. "gb"/"gbc" = pasta onde a capa está.
+     */
+    private val GB_EXACT_COVER = mapOf(
+        "Pokemon - Yellow Version - Special Pikachu Edition" to ("gb" to "Pokemon - Yellow Version - Special Pikachu Edition (USA, Europe) (CGB+SGB Enhanced)"),
+        "Pokemon Pinball" to ("gbc" to "Pokemon Pinball (USA, Australia) (Rumble Version) (SGB Enhanced) (GB Compatible)"),
+        "Legend of Zelda, The - Link's Awakening DX" to ("gbc" to "Legend of Zelda, The - Link's Awakening DX (USA, Europe) (Rev 2) (SGB Enhanced) (GB Compatible)"),
+        "Donkey Kong" to ("gb" to "Donkey Kong (World) (Rev 1) (SGB Enhanced)"),
+        "Pokemon - Crystal Version" to ("gbc" to "Pokemon - Crystal Version (USA, Europe) (Rev 1)")
+    )
+
+    /** Regiões mais comuns nos nomes das capas de GB/GBC (jogos de GBC costumam ter "(GB Compatible)"). */
+    private val GB_REGIONS = listOf(
+        " (USA, Europe) (SGB Enhanced)",
+        " (USA, Europe)",
+        " (USA)",
+        " (World)",
+        " (Europe)",
+        " (USA) (SGB Enhanced)",
+        " (USA, Europe) (SGB Enhanced) (GB Compatible)",
+        " (USA, Europe) (GB Compatible)",
+        " (USA, Australia) (SGB Enhanced) (GB Compatible)",
+        " (USA) (SGB Enhanced) (GB Compatible)",
+        " (World) (SGB Enhanced) (GB Compatible)",
+        " (USA) (GB Compatible)",
+        " (USA, Europe) (CGB+SGB Enhanced)",
+        " (USA, Australia)",
+        " (World) (Rev 1)",
+        " (World) (En,Ja)",
+        " (USA, Europe) (Rev 1)",
+        " (Japan)"
+    )
+
     private fun fold(s: String): String =
         Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "").lowercase()
 
@@ -1181,18 +1215,34 @@ object MetadataScraper {
                     " (Japan)"
                 )
             } else {
-                listOf(" (USA, Europe) (SGB Enhanced)", " (USA, Europe)", " (USA)", " (World)", " (Europe)")
+                GB_REGIONS
             }
-            val cands = mutableListOf<String>()
-            if (effectiveTitle.contains("(")) cands.add(effectiveTitle)
-            for (b in bases) for (rg in regs) cands.add(b + rg)
+            // Cada candidato é (pasta da plataforma, nome do arquivo).
+            val cands = mutableListOf<Pair<String, String>>()
+            if (game.sys != "gba") {
+                val exact = GB_EXACT_COVER[clean] ?: GB_EXACT_COVER[norm]
+                if (exact != null) {
+                    cands.add((if (exact.first == "gbc") "Nintendo_-_Game_Boy_Color" else "Nintendo_-_Game_Boy") to exact.second)
+                }
+            }
+            if (effectiveTitle.contains("(")) cands.add(pl to effectiveTitle)
+            for (b in bases) for (rg in regs) cands.add(pl to b + rg)
+            // Jogos de GB que funcionam no GBC (e vice-versa) às vezes têm a capa guardada na outra pasta.
+            val otherPl = when (game.sys) {
+                "gbc" -> "Nintendo_-_Game_Boy"
+                "gb" -> "Nintendo_-_Game_Boy_Color"
+                else -> null
+            }
 
             var coverFilePath = if (force) "" else game.coverPath
             for (folder in listOf("Named_Boxarts", "Named_Titles", "Named_Snaps")) {
                 if (coverFilePath.isNotEmpty()) break
-                for (c in cands) {
+                val tries = if (folder == "Named_Boxarts" && otherPl != null) {
+                    cands + bases.flatMap { b -> regs.map { rg -> otherPl to b + rg } }
+                } else cands
+                for ((plat, c) in tries) {
                     val san = enc(c.replace(Regex("[&*/:<>?\\\\|\"]"), "_"))
-                    val png = httpGet("https://raw.githubusercontent.com/libretro-thumbnails/$pl/master/$folder/$san.png")
+                    val png = httpGet("https://raw.githubusercontent.com/libretro-thumbnails/$plat/master/$folder/$san.png")
                     if (png != null && png.size > 100) {
                         val out = File(storage.coverDir, game.id.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".png")
                         out.writeBytes(png)
