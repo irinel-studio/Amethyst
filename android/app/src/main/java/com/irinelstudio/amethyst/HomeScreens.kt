@@ -2596,9 +2596,9 @@ fun AmethystGemIcon(modifier: Modifier, glitch: Float = 1f, offsets: FloatArray?
             drawContext.canvas.clipRect(0f, top, size.width, bottom)
             val ghost = GemGhostColors[bi]
             if (ghost != Color.Transparent && ghostDx != 0f) {
-                GemFacets.forEach { (_, pts) -> drawPath(facetPath(pts, ghostDx), ghost) }
+                GemFacets.forEach { (_, pts) -> drawPath(facetPath(pts, ghostDx), ghost.t()) }
             }
-            GemFacets.forEach { (c, pts) -> drawPath(facetPath(pts, gemDx), c) }
+            GemFacets.forEach { (c, pts) -> drawPath(facetPath(pts, gemDx), c.t()) }
             drawContext.canvas.restore()
         }
     }
