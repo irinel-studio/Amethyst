@@ -47,7 +47,8 @@ data class GameMeta(
 data class LayoutItem(
     val x: Float = 0f,
     val y: Float = 0f,
-    val s: Float = 1f
+    val s: Float = 1f,
+    val a: Float? = null // opacidade por controle; null = usa a opacidade geral
 )
 
 data class AppSettings(
@@ -637,7 +638,8 @@ class AmethystStorage(private val ctx: Context) {
                 map[k] = LayoutItem(
                     x = it.optDouble("x", 0.0).toFloat(),
                     y = it.optDouble("y", 0.0).toFloat(),
-                    s = it.optDouble("s", 1.0).toFloat()
+                    s = it.optDouble("s", 1.0).toFloat(),
+                    a = if (it.has("a")) it.optDouble("a", 1.0).toFloat() else null
                 )
             }
         }
@@ -651,6 +653,7 @@ class AmethystStorage(private val ctx: Context) {
                 put("x", v.x.toDouble())
                 put("y", v.y.toDouble())
                 put("s", v.s.toDouble())
+                v.a?.let { put("a", it.toDouble()) }
             })
         }
         return obj

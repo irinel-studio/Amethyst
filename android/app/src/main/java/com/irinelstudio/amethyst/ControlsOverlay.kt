@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -133,7 +134,8 @@ fun ControlsAndEditorOverlay(
                 .graphicsLayer {
                     scaleX = l.s
                     scaleY = l.s
-                    if (alphaVal < 0.99f) alpha = alphaVal
+                    val itemAlpha = if (editMode) 1f else (l.a ?: settings.op)
+                    if (itemAlpha < 0.99f) alpha = itemAlpha
                 }
                 .then(
                     if (editMode) {
@@ -327,7 +329,7 @@ fun ControlsAndEditorOverlay(
                                 .align(if (isLandscape) Alignment.TopStart else Alignment.BottomStart)
                                 .padding(
                                     start = 14.dp,
-                                    top = if (isLandscape) 54.dp else 0.dp,
+                                    top = if (isLandscape) 74.dp else 0.dp,
                                     bottom = if (isLandscape) 0.dp else lBotPad
                                 )
                         )
@@ -359,7 +361,7 @@ fun ControlsAndEditorOverlay(
                                 .align(if (isLandscape) Alignment.TopEnd else Alignment.BottomEnd)
                                 .padding(
                                     end = 14.dp,
-                                    top = if (isLandscape) 58.dp else 0.dp,
+                                    top = if (isLandscape) 74.dp else 0.dp,
                                     bottom = if (isLandscape) 0.dp else rBotPad
                                 )
                         )
@@ -553,39 +555,79 @@ fun ControlsAndEditorOverlay(
                 "mb" to "Menu"
             )
             val curScale = (editDraft[selectedEd]?.s ?: 1f)
-            Row(
+            val curAlpha = (editDraft[selectedEd]?.a ?: settings.op)
+            var barOffset by remember { mutableStateOf(Offset.Zero) }
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 12.dp)
+                    .offset { IntOffset(barOffset.x.roundToInt(), barOffset.y.roundToInt()) }
                     .widthIn(max = 580.dp)
                     .background(Color(0xF218112C), RoundedCornerShape(18.dp))
                     .border(2.dp, Color(0xFF5D4894), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
-                Text(
-                    names[selectedEd] ?: selectedEd,
-                    color = Color(0xFFFFD23F),
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 12.sp
-                )
-                Slider(
-                    value = curScale,
-                    onValueChange = { nv ->
-                        val cur = editDraft[selectedEd] ?: LayoutItem()
-                        editDraft[selectedEd] = cur.copy(s = nv)
-                    },
-                    valueRange = 0.5f..1.8f,
-                    modifier = Modifier.weight(1f),
-                    colors = SliderDefaults.colors(thumbColor = Color(0xFFFFD23F), activeTrackColor = Color(0xFFFFD23F))
-                )
-                TextButton(onClick = {
-                    editDraft.clear()
-                }) { Text("↺ Padrão", color = Color.White, fontSize = 12.sp) }
-                TextButton(onClick = onCancelEdit) { Text("✕", color = Color(0xFFFF5A76), fontSize = 14.sp) }
-                TextButton(onClick = { onSaveLayout(editDraft.toMap()) }) {
-                    Text("✓ Salvar", color = Color(0xFF4FF08A), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Alça para arrastar a barra de configuração
+                    Text(
+                        "≡",
+                        color = Color(0xFFFFD23F),
+                        fontWeight = FontWeight.Black,
+                        fontSize = 18.sp,
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .pointerInput("barDrag") {
+                                detectDragGestures(
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        barOffset += dragAmount
+                                    }
+                                )
+                            }
+                    )
+                    Text(
+                        names[selectedEd] ?: selectedEd,
+                        color = Color(0xFFFFD23F),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.sp
+                    )
+                    Slider(
+                        value = curScale,
+                        onValueChange = { nv ->
+                            val cur = editDraft[selectedEd] ?: LayoutItem()
+                            editDraft[selectedEd] = cur.copy(s = nv)
+                        },
+                        valueRange = 0.5f..1.8f,
+                        modifier = Modifier.weight(1f),
+                        colors = SliderDefaults.colors(thumbColor = Color(0xFFFFD23F), activeTrackColor = Color(0xFFFFD23F))
+                    )
+                    TextButton(onClick = {
+                        editDraft.clear()
+                    }) { Text("↺ Padrão", color = Color.White, fontSize = 12.sp) }
+                    TextButton(onClick = onCancelEdit) { Text("✕", color = Color(0xFFFF5A76), fontSize = 14.sp) }
+                    TextButton(onClick = { onSaveLayout(editDraft.toMap()) }) {
+                        Text("✓ Salvar", color = Color(0xFF4FF08A), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Opacidade", color = Color.White, fontSize = 12.sp)
+                    Slider(
+                        value = curAlpha,
+                        onValueChange = { nv ->
+                            val cur = editDraft[selectedEd] ?: LayoutItem()
+                            editDraft[selectedEd] = cur.copy(a = nv)
+                        },
+                        valueRange = 0.2f..1f,
+                        modifier = Modifier.weight(1f),
+                        colors = SliderDefaults.colors(thumbColor = Color(0xFFFFD23F), activeTrackColor = Color(0xFFFFD23F))
+                    )
+                    Text("${(curAlpha * 100).toInt()}%", color = Color.White, fontSize = 12.sp)
                 }
             }
         }
