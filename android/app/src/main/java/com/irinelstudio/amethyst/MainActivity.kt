@@ -708,19 +708,38 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // Animated Entry Splash
+                // Animated Entry Splash: a gema "glitch" entra tremendo, assenta no logo final,
+                // o nome é digitado com separação de cor e a tela sai com fade + leve zoom.
                 AnimatedVisibility(
                     visible = showSplash,
-                    exit = fadeOut(tween(350))
+                    exit = fadeOut(tween(380)) + scaleOut(targetScale = 1.08f, animationSpec = tween(380))
                 ) {
-                    val scaleAnim = remember { Animatable(0.65f) }
-                    val alphaAnim = remember { Animatable(0f) }
+                    val progress = remember { Animatable(0f) }
                     LaunchedEffect(Unit) {
-                        alphaAnim.animateTo(1f, tween(350))
-                        scaleAnim.animateTo(1f, tween(450, easing = FastOutSlowInEasing))
-                        delay(500)
+                        progress.animateTo(1f, tween(1700, easing = androidx.compose.animation.core.LinearEasing))
                         showSplash = false
                     }
+                    val t = progress.value
+                    // Ruído determinístico por "quadro" de 45 ms, para o tremor não depender do FPS da tela.
+                    val tick = (t * 1700f / 45f).toInt()
+                    fun noise(i: Int): Float {
+                        var x = (tick * 374761393 + i * 668265263)
+                        x = (x xor (x ushr 13)) * 1274126177
+                        return ((x xor (x ushr 16)) and 0xFFFF) / 32767.5f - 1f
+                    }
+                    fun seg(a: Float, b: Float) = ((t - a) / (b - a)).coerceIn(0f, 1f)
+                    val settle = seg(0f, 0.34f)                       // 0..580 ms: a gema assenta
+                    val blip = t in 0.74f..0.78f                       // pequeno glitch antes de sair
+                    val shake = (1f - settle) * (1f - settle) * 9f + (if (blip) 3f else 0f)
+                    val gemOffsets = FloatArray(5) { noise(it) * shake }
+                    val gemGlitch = 1f + (1f - settle) * 1.6f + (if (blip) 0.8f else 0f)
+                    val gemAlpha = if (settle < 1f && noise(9) > 0.55f) 0.35f else seg(0f, 0.08f)
+                    val gemScale = 0.82f + 0.18f * FastOutSlowInEasing.transform(settle)
+                    val glow = seg(0.28f, 0.5f) * (0.85f + 0.15f * kotlin.math.sin(t * 18f))
+                    val title = "AMETHYST"
+                    val typed = (seg(0.36f, 0.62f) * title.length).toInt()
+                    val titleSplit = (1f - seg(0.36f, 0.7f)) * 3f + (if (blip) 2f else 0f)
+                    val sub = FastOutSlowInEasing.transform(seg(0.6f, 0.78f))
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -730,28 +749,58 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = scaleAnim.value
-                                scaleY = scaleAnim.value
-                                alpha = alphaAnim.value
-                            }
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            AmethystGemIcon(Modifier.size(72.dp))
-                            Text(
-                                "AMETHYST",
-                                color = Color(0xFFD9C4FF),
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFamily = FontFamily.Monospace,
-                                letterSpacing = 4.sp
-                            )
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(150.dp)) {
+                                // Brilho roxo atrás da gema
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = glow }
+                                        .background(
+                                            androidx.compose.ui.graphics.Brush.radialGradient(
+                                                listOf(Color(0x807A4BE8), Color(0x2A5A2BBE), Color.Transparent)
+                                            )
+                                        )
+                                )
+                                AmethystGemIcon(
+                                    modifier = Modifier
+                                        .size(96.dp)
+                                        .graphicsLayer {
+                                            scaleX = gemScale
+                                            scaleY = gemScale
+                                            alpha = gemAlpha
+                                        },
+                                    glitch = gemGlitch,
+                                    offsets = gemOffsets
+                                )
+                            }
+                            Box(contentAlignment = Alignment.Center) {
+                                val shown = title.take(typed) + if (typed in 1 until title.length && (tick % 2 == 0)) "_" else ""
+                                // Reserva a largura do nome inteiro para o texto não "andar" enquanto é digitado.
+                                Text(title, color = Color.Transparent, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace, letterSpacing = 5.sp)
+                                if (titleSplit > 0.05f) {
+                                    Text(shown, color = Color(0xB3FF4FD8), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace, letterSpacing = 5.sp,
+                                        modifier = Modifier.graphicsLayer { translationX = -titleSplit * density })
+                                    Text(shown, color = Color(0xB338E1FF), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace, letterSpacing = 5.sp,
+                                        modifier = Modifier.graphicsLayer { translationX = titleSplit * density })
+                                }
+                                Text(shown, color = Color(0xFFE6D6FF), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace, letterSpacing = 5.sp)
+                            }
                             Text(
                                 "GAME BOY · COLOR · ADVANCE",
-                                color = Color(0xFF7D709C),
+                                color = Color(0xFF8E7FB5),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = 2.sp
+                                letterSpacing = 2.sp,
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = sub
+                                    translationY = (1f - sub) * 10f * density
+                                }
                             )
                         }
                     }
