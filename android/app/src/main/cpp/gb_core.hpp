@@ -134,6 +134,8 @@ private:
     uint8_t ie_ = 0;
     uint8_t if_ = 0xE1;
     int cyc_ = 0;
+    int tSync_ = 0;                 // ciclos da instrução atual já aplicados ao timer
+    static constexpr int kTimerAccessLag = 0;
     uint16_t div_ = 0xABCC;
     int tacc_ = 0;
     int dot_ = 0;
@@ -170,8 +172,12 @@ private:
     void syncPal();
     uint8_t rb(uint16_t a) const;
     void wb(uint16_t a, uint8_t v);
-    uint8_t rd(uint16_t a) { cyc_ += 4; return rb(a); }
-    void wr(uint16_t a, uint8_t v) { cyc_ += 4; wb(a, v); }
+    // Timer/DIV são atualizados "na hora" quando o jogo acessa FF04-FF07 no meio de uma instrução
+    // (testes mem_timing do Blargg); o resto do hardware continua sendo avançado no fim da instrução.
+    void syncTimer(int upTo);
+    void tickTimer(int c);
+    uint8_t rd(uint16_t a) { cyc_ += 4; if (__builtin_expect((a & 0xFFFC) == 0xFF04, 0)) syncTimer(cyc_ - kTimerAccessLag); return rb(a); }
+    void wr(uint16_t a, uint8_t v) { cyc_ += 4; if (__builtin_expect((a & 0xFFFC) == 0xFF04, 0)) syncTimer(cyc_ - kTimerAccessLag); wb(a, v); }
     uint16_t hl() const { return (static_cast<uint16_t>(r_[4]) << 8) | r_[5]; }
     uint8_t g(int i) { return i == 6 ? rd(hl()) : r_[i]; }
     void s(int i, uint8_t v) { if (i == 6) wr(hl(), v); else r_[i] = v; }
