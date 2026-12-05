@@ -303,6 +303,8 @@ void GbCore::reset() {
     io_[0x40] = 0x91; io_[0x47] = 0xFC; io_[0x48] = 0xFF; io_[0x49] = 0xFF;
     dirs_.store(15, std::memory_order_relaxed);
     btns_.store(15, std::memory_order_relaxed);
+    latchD_.store(0, std::memory_order_relaxed);
+    latchB_.store(0, std::memory_order_relaxed);
     std::memset(rtc_, 0, sizeof(rtc_));
     std::memset(rtcLatched_, 0, sizeof(rtcLatched_));
     rtcLatchPrev_ = 0;
@@ -319,6 +321,8 @@ void GbCore::setInput(uint8_t dirsMask, uint8_t btnsMask) {
     uint8_t nb = btnsMask & 15;
     uint8_t prevD = dirs_.exchange(nd, std::memory_order_relaxed);
     uint8_t prevB = btns_.exchange(nb, std::memory_order_relaxed);
+    latchD_.fetch_or(static_cast<uint8_t>(~nd & prevD & 15), std::memory_order_relaxed);
+    latchB_.fetch_or(static_cast<uint8_t>(~nb & prevB & 15), std::memory_order_relaxed);
     if (((~nd & prevD) != 0) || ((~nb & prevB) != 0)) {
         if_ |= 16;
     }
@@ -362,8 +366,8 @@ uint8_t GbCore::rb(uint16_t a) const {
             case 0xFF00: {
                 uint8_t s = io_[0];
                 uint8_t r = 0xCF | s;
-                if (!(s & 16)) r &= (0xF0 | dirs_.load(std::memory_order_relaxed));
-                if (!(s & 32)) r &= (0xF0 | btns_.load(std::memory_order_relaxed));
+                if (!(s & 16)) r &= (0xF0 | (dirs_.load(std::memory_order_relaxed) & ~latchD_.load(std::memory_order_relaxed)));
+                if (!(s & 32)) r &= (0xF0 | (btns_.load(std::memory_order_relaxed) & ~latchB_.load(std::memory_order_relaxed)));
                 return r;
             }
             case 0xFF04: return static_cast<uint8_t>(div_ >> 8);
@@ -1304,7 +1308,10 @@ void GbCore::runFrame(bool skipRender, AudioEngine* audio, bool mute, float vol,
     if ((++rtcTickSkip_ & 63) == 0) tickRtc();
     if (__builtin_expect(!cheats_.empty(), 0)) applySharkCheats();
     AudioFrameParams ap = buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
+    uint8_t ld, lb;
+    beginInputFrame(ld, lb);
     runSlice(70224, skipRender, audio, ap);
+    endInputFrame(ld, lb);
     if (!skipRender) frameDirty_ = true;
 }
 
@@ -1317,6 +1324,9 @@ void GbCore::runLinkFrame(
     if (__builtin_expect(!p2.cheats_.empty(), 0)) p2.applySharkCheats();
     AudioFrameParams apActive = p1.buildAudioParams(audio, mute, vol, ffMul, lowAudioQuality);
     AudioFrameParams apSilent;
+    uint8_t l1d, l1b, l2d, l2b;
+    p1.beginInputFrame(l1d, l1b);
+    p2.beginInputFrame(l2d, l2b);
     int n1 = 0, n2 = 0;
     while (n1 < 70224 || n2 < 70224) {
         if (n1 < 70224) {
@@ -1328,6 +1338,8 @@ void GbCore::runLinkFrame(
             n2 += p2.runSlice(slice, skipRender && activePlayer == 1, audio, activePlayer == 1 ? apActive : apSilent);
         }
     }
+    p1.endInputFrame(l1d, l1b);
+    p2.endInputFrame(l2d, l2b);
     if (!skipRender) {
         p1.frameDirty_ = true;
         p2.frameDirty_ = true;

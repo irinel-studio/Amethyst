@@ -146,6 +146,12 @@ private:
     int wly_ = 0;
     std::atomic<uint8_t> dirs_{15};
     std::atomic<uint8_t> btns_{15};
+    // Toques rápidos (apertar e soltar em menos de 1 quadro) ficam "segurados" até o fim do quadro
+    // seguinte, para o jogo conseguir ler. Bits em 1 = apertado.
+    std::atomic<uint8_t> latchD_{0};
+    std::atomic<uint8_t> latchB_{0};
+    void beginInputFrame(uint8_t& d0, uint8_t& b0) { d0 = latchD_.load(std::memory_order_relaxed); b0 = latchB_.load(std::memory_order_relaxed); }
+    void endInputFrame(uint8_t d0, uint8_t b0) { latchD_.fetch_and(static_cast<uint8_t>(~d0), std::memory_order_relaxed); latchB_.fetch_and(static_cast<uint8_t>(~b0), std::memory_order_relaxed); }
 
     // APU
     struct ApuState {

@@ -42,6 +42,7 @@ void emuThreadLoop() {
     auto nextFrameAt = clock::now();
     uint32_t frameIdx = 0;
     int autoSkipStreak = 0; // quadros seguidos pulados pelo "Pular quadros: Auto"
+    bool lastBehind = false;
 
     while (!gEmuThreadQuit.load(std::memory_order_acquire)) {
         if (!gEmuRunning.load(std::memory_order_acquire)) {
@@ -70,8 +71,9 @@ void emuThreadLoop() {
                 std::this_thread::sleep_for(std::chrono::microseconds(1500));
                 continue;
             }
-            // Pouco áudio na fila = o som vai engasgar se não acelerarmos.
-            behind = gAudio.available() < gAudio.prebufferFrames() / 2;
+            // Fila de áudio quase vazia = o som vai engasgar se não acelerarmos.
+            // Limite baixo de propósito: só celulares que realmente não dão conta pulam quadros.
+            behind = gAudio.available() < gAudio.prebufferFrames() / 4;
         } else {
             const double factor = slow ? 0.5 : 1.0;
             const auto frameDur = std::chrono::duration_cast<clock::duration>(
@@ -85,7 +87,7 @@ void emuThreadLoop() {
                 continue;
             }
             nextFrameAt += frameDur;
-            behind = now > nextFrameAt; // ainda devemos mais de um quadro
+            behind = now > nextFrameAt + frameDur; // atrasado mais de 2 quadros
             if (now - nextFrameAt > frameDur * 3) {
                 nextFrameAt = now + frameDur;
             }
@@ -96,10 +98,11 @@ void emuThreadLoop() {
             if (batSaver && (frameIdx & 1u)) baseSkipRender = true;
             else if (fsMode == 2 && (frameIdx & 1u)) baseSkipRender = true;
             else if (fsMode == 3 && (frameIdx % 3u) != 0u) baseSkipRender = true;
-            else if (fsMode == 1 && behind && autoSkipStreak < 3) baseSkipRender = true;
+            else if (fsMode == 1 && behind && lastBehind && autoSkipStreak < 3) baseSkipRender = true;
             // "Auto" (padrão): só pula o desenho quando o celular não está dando conta,
             // e nunca mais de 3 quadros seguidos, para a imagem não congelar.
             autoSkipStreak = (fsMode == 1 && baseSkipRender) ? autoSkipStreak + 1 : 0;
+            lastBehind = behind; // precisa estar atrasado 2 vezes seguidas (evita pular por um soluço)
         }
         ++frameIdx;
 
