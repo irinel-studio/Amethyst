@@ -245,6 +245,17 @@ class MainActivity : ComponentActivity() {
         profile = storage.loadProfile()
         applyPalette(settings)
         AppLog.info("Amethyst iniciado (${games.size} ROMs)")
+        // Jogos importados antes da correção podem ter a descrição de um personagem: busca de novo só esses.
+        games.filter { MetadataScraper.looksLikeCharacter(it.desc) }.takeIf { it.isNotEmpty() }?.let { bad ->
+            scope.launch {
+                for (g in bad) {
+                    val res = MetadataScraper.scrape(g, storage, false)
+                    val updated = games.map { if (it.id == res.id) res else it }
+                    games = updated
+                    storage.saveGames(updated)
+                }
+            }
+        }
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             AppLog.error("Crash [${t.name}]: ${e.message ?: e.javaClass.simpleName}")

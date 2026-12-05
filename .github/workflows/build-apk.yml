@@ -62,19 +62,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.0.0-build${GITHUB_RUN_NUMBER}"
+          TAG="v3.0.1-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 3.0.0 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 3.0.1 (build ${GITHUB_RUN_NUMBER})
 
-          Novo visual Roxo Escuro, pensado para paisagem. Os controles de gameplay não mudaram.
+          Correção de descrição dos jogos; nenhuma mudança nos controles.
 
-          - Início virou uma dashboard de console: menu lateral, "Continuar jogando", blocos de GB/GBC/GBA e jogos recentes.
-          - Biblioteca nova: painel de detalhes, grade animada e carrossel com a capa central em destaque; jogos sem capa ganham capa própria.
-          - Configurações com abas em trilho lateral.
-          - Trainer Card premium: borda dourada, chip e brilho holográfico animado.
-          - Transições suaves entre telas e animação ao tocar nos botões.
-          - O botão Jogos abre sempre em "Todos"; tamanho da ROM em MB; tela de abertura cita o Game Boy Advance.
-          - Builds de debug passam a usar assinatura fixa, para atualizar sem desinstalar.
+          - A descrição vinda da Wikipedia não pega mais o artigo de um personagem (ex.: "Red" no lugar do Pokémon Red).
+          - Jogos que já estavam com a descrição errada são corrigidos sozinhos ao abrir o app.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 3.0.0" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 3.0.1" --latest --notes-file notes.md
