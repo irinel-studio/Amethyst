@@ -68,5 +68,5 @@ jobs:
           - Controles do D-pad atualizados (overlay de controles publicado a partir da branch Control-fix).
           - Correções de lint: tratamento de capas na biblioteca e leitura de teclas do gamepad.
           NOTES
-          gh release create "$TAG" Amethyst-release.apk Amethyst-debug.apk \
+          gh release create "$TAG" Amethyst-release.apk \
             --target "$GITHUB_SHA" --title "Amethyst" --notes-file notes.md
