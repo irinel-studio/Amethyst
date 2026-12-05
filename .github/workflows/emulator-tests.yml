@@ -1,0 +1,17 @@
+name: Emulator Tests
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  cores:
+    runs-on: ubuntu-latest
+    # Começa sem bloquear o merge: serve para enxergar o que ainda falha nos núcleos.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rodar testes de compatibilidade (GB/GBC/GBA)
+        run: tests/run_tests.sh
