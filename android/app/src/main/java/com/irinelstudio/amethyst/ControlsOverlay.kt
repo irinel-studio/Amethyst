@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -177,6 +178,7 @@ fun ControlsAndEditorOverlay(
                             .size(dpSizeDp)
                     ),
                     deadzonePct = settings.dz,
+                    diagonal = settings.dpadDiagonal,
                     simpleStyle = simpleStyle,
                     editMode = editMode,
                     onDirMask = { m ->
@@ -592,6 +594,7 @@ fun ControlsAndEditorOverlay(
 private fun Dpad3D(
     modifier: Modifier,
     deadzonePct: Int,
+    diagonal: Boolean,
     simpleStyle: Boolean,
     editMode: Boolean,
     onDirMask: (Int) -> Unit
@@ -608,7 +611,7 @@ private fun Dpad3D(
     Box(
         modifier = modifier.then(
             if (!editMode) {
-                Modifier.pointerInput(deadzonePct) {
+                Modifier.pointerInput(deadzonePct, diagonal) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         fun update(pos: Offset) {
@@ -617,11 +620,24 @@ private fun Dpad3D(
                             val dx = pos.x - w / 2f
                             val dy = pos.y - h / 2f
                             val z = w * (deadzonePct / 100f)
+                            val ax = abs(dx)
+                            val ay = abs(dy)
                             var m = 0
-                            if (dx > z) m = m or 1
-                            if (dx < -z) m = m or 2
-                            if (dy < -z) m = m or 4
-                            if (dy > z) m = m or 8
+                            if (maxOf(ax, ay) > z) {
+                                // Eixo horizontal/vertical ativo conforme o dedo; na diagonal só quando
+                                // o eixo secundário passa de ~41% do principal (setor de 45°, tan 22,5°).
+                                val useH: Boolean
+                                val useV: Boolean
+                                if (diagonal) {
+                                    useH = ax > z && ax >= ay * 0.414f
+                                    useV = ay > z && ay >= ax * 0.414f
+                                } else {
+                                    useH = ax >= ay
+                                    useV = ay > ax
+                                }
+                                if (useH) m = m or (if (dx > 0f) 1 else 2)
+                                if (useV) m = m or (if (dy > 0f) 8 else 4)
+                            }
                             if (m != mask) {
                                 mask = m
                                 onDirMask(m)
@@ -704,9 +720,8 @@ private fun Dpad3D(
                     val e = size.width / 3f * 0.12f
                     translationX = ry * e * 0.2f
                     translationY = e * (-0.75f + pr * 0.55f) - rx * e * 0.2f
-                    rotationX = rx * 12f
-                    rotationY = ry * 12f
-                    cameraDistance = 12f * density
+                    // Sem rotationX/rotationY: a rotação 3D com perspectiva entortava o direcional
+                    // (principalmente nas diagonais). O efeito de "gangorra" é feito por sombreamento.
                 }
         ) {
             val pad = size.width * 0.06f
@@ -716,6 +731,25 @@ private fun Dpad3D(
             val rCap = arm * 0.36f
             drawRoundRect(capBrush, Offset(pad + w * 0.333f, pad), Size(w * 0.334f, h), CornerRadius(rCap))
             drawRoundRect(capBrush, Offset(pad, pad + h * 0.333f), Size(w, h * 0.334f), CornerRadius(rCap))
+
+            // Efeito de gangorra 2D: escurece o braço pressionado e clareia o braço oposto
+            val armLen = h * 0.36f
+            val armX = pad + w * 0.333f
+            val armW = w * 0.334f
+            val armY = pad + h * 0.333f
+            val armH = h * 0.334f
+            val pUp = maxOf(rx, 0f)
+            val pDown = maxOf(-rx, 0f)
+            val pRight = maxOf(ry, 0f)
+            val pLeft = maxOf(-ry, 0f)
+            fun shade(topLeft: Offset, sz: Size, press: Float, lift: Float) {
+                if (press > 0.01f) drawRoundRect(Color.Black.copy(alpha = 0.35f * press), topLeft, sz, CornerRadius(rCap))
+                if (lift > 0.01f) drawRoundRect(Color.White.copy(alpha = 0.10f * lift), topLeft, sz, CornerRadius(rCap))
+            }
+            shade(Offset(armX, pad), Size(armW, armLen), pUp, pDown)
+            shade(Offset(armX, pad + h - armLen), Size(armW, armLen), pDown, pUp)
+            shade(Offset(pad, armY), Size(armLen, armH), pLeft, pRight)
+            shade(Offset(pad + w - armLen, armY), Size(armLen, armH), pRight, pLeft)
 
             // Center dish
             drawCircle(
