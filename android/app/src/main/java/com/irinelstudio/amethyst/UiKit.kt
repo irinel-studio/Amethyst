@@ -41,37 +41,50 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** Um tema do app: para qual matiz o roxo vai e quanto muda a saturação e o brilho. */
+class AmyThemeDef(val name: String, val hue: Float, val sat: Float = 1f, val accentValue: Float = 1f)
+
 /**
- * Tema de destaque escolhido em Ajustes → Sistema (0=Ametista, 1=Grafite, 2=Índigo, 3=Esmeralda).
- * É estado do Compose: trocar o valor recolore o app inteiro na hora.
+ * Tema escolhido em Ajustes → Sistema → Tema do app. É estado do Compose:
+ * trocar [id] recolore o app inteiro na hora. O índice é o salvo em AppSettings.themeId,
+ * então só acrescente temas no fim da lista.
  */
 object AmyTheme {
     var id by androidx.compose.runtime.mutableIntStateOf(0)
+
+    val all = listOf(
+        AmyThemeDef("Ametista", 263f),
+        AmyThemeDef("Grafite", 220f, sat = 0.12f, accentValue = 0.9f),
+        AmyThemeDef("Índigo", 232f),
+        AmyThemeDef("Esmeralda", 154f, accentValue = 0.82f),
+        AmyThemeDef("Safira", 210f, accentValue = 0.95f),
+        AmyThemeDef("Oceano", 186f, accentValue = 0.85f),
+        AmyThemeDef("Rubi", 350f, accentValue = 0.95f),
+        AmyThemeDef("Rosa", 322f, sat = 0.85f),
+        AmyThemeDef("Âmbar", 38f, accentValue = 0.95f),
+        AmyThemeDef("Vulcão", 16f, accentValue = 0.95f),
+        AmyThemeDef("Lima", 88f, sat = 0.95f, accentValue = 0.8f),
+        AmyThemeDef("Meia-noite", 240f, sat = 0.55f, accentValue = 0.9f)
+    )
 }
 
+/** Recolore um tom roxo do app para o tema atual. */
+fun Color.t(): Color = themedFor(AmyTheme.id)
+
 /**
- * Recolore um tom roxo do app para o tema atual. Só mexe em cores na faixa do roxo
- * (matiz 230°–305°); dourado, verde, vermelho e as cores dos consoles ficam iguais.
+ * Recolore este tom para o tema [id]. Só mexe em cores na faixa do roxo (matiz 230°–305°);
+ * dourado, verde, vermelho e as cores dos consoles ficam iguais.
  */
-fun Color.t(): Color {
-    val id = AmyTheme.id
-    if (id == 0) return this
+fun Color.themedFor(id: Int): Color {
+    if (id <= 0) return this
+    val th = AmyTheme.all.getOrNull(id) ?: return this
     val hsv = FloatArray(3)
     android.graphics.Color.RGBToHSV((red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt(), hsv)
     if (hsv[0] < 230f || hsv[0] > 305f || hsv[1] < 0.08f) return this
-    when (id) {
-        1 -> { // Grafite: cinza neutro, levemente frio
-            hsv[0] = 220f
-            hsv[1] *= 0.12f
-            if (hsv[1] > 0.04f) hsv[2] *= 0.9f
-        }
-        2 -> hsv[0] -= 31f // Índigo
-        3 -> { // Esmeralda
-            hsv[0] -= 109f
-            if (hsv[1] > 0.3f) hsv[2] *= 0.82f
-        }
-    }
-    if (hsv[0] < 0f) hsv[0] += 360f
+    // Desloca o matiz mantendo a variação entre os tons (o roxo-base do app é 263°).
+    hsv[0] = ((hsv[0] + th.hue - 263f) % 360f + 360f) % 360f
+    hsv[1] = (hsv[1] * th.sat).coerceIn(0f, 1f)
+    if (hsv[1] > 0.3f) hsv[2] *= th.accentValue
     return Color(android.graphics.Color.HSVToColor((alpha * 255).toInt(), hsv))
 }
 

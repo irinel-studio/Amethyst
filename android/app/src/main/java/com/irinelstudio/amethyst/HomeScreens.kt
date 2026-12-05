@@ -1911,7 +1911,7 @@ fun SettingsModal(
 
                         SetSectionHeader("INTERFACE E INDICADORES")
                         SetSectionCard {
-                            SetChoiceRow("Tema de destaque", listOf("Ametista", "Grafite", "Índigo", "Esmeralda"), settings.themeId) { onUpdateSettings(settings.copy(themeId = it)) }
+                            SetThemeRow(settings.themeId) { onUpdateSettings(settings.copy(themeId = it)) }
                             SetDivider()
                             SetSwitchRow("Continuar último jogo no Hub", "Exibe atalho rápido na tela inicial", settings.quickResumeHub) { onUpdateSettings(settings.copy(quickResumeHub = it)) }
                             SetDivider()
@@ -2786,6 +2786,47 @@ private fun SetSwitchRow(title: String, subtitle: String, checked: Boolean, onCh
                 uncheckedBorderColor = Amy.Stroke
             )
         )
+    }
+}
+
+/** Escolha do tema do app: uma bolinha por cor, com o nome do tema escolhido. */
+@Composable
+private fun SetThemeRow(selected: Int, onSelect: (Int) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Tema do app", color = Amy.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(AmyTheme.all.getOrNull(selected)?.name ?: "", color = Amy.AccentHi, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AmyTheme.all.forEachIndexed { idx, _ ->
+                val isSel = selected == idx
+                val ring by animateColorAsState(if (isSel) Color.White else Color.Transparent, tween(200), label = "themeRing")
+                val c = Color(0xFF9B6CFF).themedFor(idx)
+                val deep = Color(0xFF4E2C9E).themedFor(idx)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .border(2.dp, ring, CircleShape)
+                        .padding(4.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(c, deep)))
+                        .clickable { onSelect(idx) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSel) Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 
