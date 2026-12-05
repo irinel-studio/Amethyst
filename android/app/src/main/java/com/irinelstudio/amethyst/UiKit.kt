@@ -1,5 +1,7 @@
 package com.irinelstudio.amethyst
 
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.using
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -11,6 +13,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -338,3 +342,125 @@ fun trainerLevel(games: List<GameMeta>): Int {
     val mins = games.sumOf { it.playedMs } / 60000L
     return (1 + (mins / 10).toInt() + games.size).coerceAtMost(99)
 }
+
+/** Tom do aviso: define a cor e o ícone do balão. */
+enum class ToastTone { Success, Danger, Info }
+
+/** Descobre o tom pelo texto, para nenhum ponto do app precisar dizer o tipo do aviso. */
+fun toastToneOf(msg: String): ToastTone {
+    val m = msg.lowercase()
+    val bad = listOf("erro", "falha", "inválid", "vazio", "não encontrad", "não possui", "sem histórico", "desconectado")
+    if (bad.any { it in m }) return ToastTone.Danger
+    val good = listOf("salvo", "salva", "carregado", "importado", "exportado", "restaurad", "conectado", "adicionad",
+        "ativada", "criada", "mapeado", "reiniciado", "limpos", "separado", "ganharam", "voltou")
+    if (good.any { it in m }) return ToastTone.Success
+    return ToastTone.Info
+}
+
+/**
+ * Aviso flutuante do Amethyst (ex.: "Slot 1 carregado"). Desce do topo com uma mola,
+ * troca de texto com uma transição suave se outro aviso chegar e sobe de volta ao sumir.
+ * A linha fina embaixo encolhe mostrando quanto tempo falta.
+ */
+@Composable
+fun AmyToast(message: String, visible: Boolean, seq: Int, durationMs: Int, modifier: Modifier = Modifier) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = androidx.compose.animation.slideInVertically(
+            spring(dampingRatio = 0.62f, stiffness = 420f)
+        ) { -it * 2 } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)) +
+            androidx.compose.animation.scaleIn(spring(dampingRatio = 0.62f, stiffness = 420f), initialScale = 0.82f),
+        exit = androidx.compose.animation.slideOutVertically(
+            androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutLinearInEasing)
+        ) { -it * 2 } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(220)) +
+            androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(260), targetScale = 0.9f)
+    ) {
+        androidx.compose.animation.AnimatedContent(
+            targetState = message,
+            transitionSpec = {
+                (androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(220)) { it / 2 } +
+                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220))) togetherWith
+                    (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(180)) { -it / 2 } +
+                        androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160))) using
+                    androidx.compose.animation.SizeTransform(clip = false)
+            },
+            contentAlignment = Alignment.Center,
+            label = "toast"
+        ) { msg ->
+            val tone = toastToneOf(msg)
+            val toneColor = when (tone) {
+                ToastTone.Success -> Amy.Success
+                ToastTone.Danger -> Amy.Danger
+                ToastTone.Info -> Amy.AccentHi
+            }
+            val shape = RoundedCornerShape(999.dp)
+            // Barra de tempo restante; reinicia a cada novo aviso.
+            val life = remember(seq) { androidx.compose.animation.core.Animatable(1f) }
+            androidx.compose.runtime.LaunchedEffect(seq) {
+                life.animateTo(0f, androidx.compose.animation.core.tween(durationMs, easing = androidx.compose.animation.core.LinearEasing))
+            }
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .clip(shape)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Amy.SurfaceHi, Amy.Panel)),
+                        shape
+                    )
+                    .border(1.dp, androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        listOf(toneColor.copy(alpha = 0.75f), Amy.Accent.copy(alpha = 0.35f))
+                    ), shape)
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 8.dp, end = 18.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .background(toneColor.copy(alpha = 0.16f), androidx.compose.foundation.shape.CircleShape)
+                            .border(1.dp, toneColor.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(Modifier.size(12.dp)) {
+                            val w = size.width
+                            val h = size.height
+                            val st = Stroke(width = w * 0.17f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            when (tone) {
+                                ToastTone.Success -> drawPath(Path().apply {
+                                    moveTo(w * 0.12f, h * 0.55f); lineTo(w * 0.4f, h * 0.82f); lineTo(w * 0.9f, h * 0.2f)
+                                }, toneColor, style = st)
+                                ToastTone.Danger -> {
+                                    drawLine(toneColor, Offset(w / 2, h * 0.1f), Offset(w / 2, h * 0.58f), st.width, StrokeCap.Round)
+                                    drawCircle(toneColor, w * 0.1f, Offset(w / 2, h * 0.88f))
+                                }
+                                ToastTone.Info -> drawPath(Path().apply {
+                                    // gema (losango) do Amethyst
+                                    moveTo(w / 2, 0f); lineTo(w, h / 2); lineTo(w / 2, h); lineTo(0f, h / 2); close()
+                                }, toneColor)
+                            }
+                        }
+                    }
+                    Text(
+                        msg,
+                        color = Amy.Text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 2
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 16.dp)
+                        .fillMaxWidth(life.value.coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .background(toneColor.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                )
+            }
+        }
+    }
+}
+

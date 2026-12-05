@@ -96,6 +96,8 @@ import java.util.Locale
 import java.util.zip.ZipInputStream
 import kotlin.math.roundToInt
 
+private const val TOAST_MS = 2800
+
 class MainActivity : ComponentActivity() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -125,6 +127,8 @@ class MainActivity : ComponentActivity() {
     private var cartInfo by mutableStateOf(IntArray(5))
     private var fpsText by mutableIntStateOf(60)
     private var toastText by mutableStateOf("")
+    private var toastVisible by mutableStateOf(false)
+    private var toastSeq by mutableIntStateOf(0)
     private var clockBatText by mutableStateOf("")
 
     private var activeGame: GameMeta? = null
@@ -282,10 +286,10 @@ class MainActivity : ComponentActivity() {
         })
 
         setContent {
-            LaunchedEffect(toastText) {
-                if (toastText.isNotEmpty()) {
-                    delay(3200)
-                    toastText = ""
+            LaunchedEffect(toastSeq) {
+                if (toastVisible) {
+                    delay(TOAST_MS.toLong())
+                    toastVisible = false
                 }
             }
 
@@ -701,19 +705,15 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (toastText.isNotEmpty()) {
-                    Text(
-                        toastText,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 16.dp)
-                            .background(Color(0xFF2A1F45), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
+                AmyToast(
+                    message = toastText,
+                    visible = toastVisible,
+                    seq = toastSeq,
+                    durationMs = TOAST_MS,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 14.dp)
+                )
 
                 // Animated Entry Splash: a gema "glitch" entra tremendo, assenta no logo final,
                 // o nome é digitado com separação de cor e a tela sai com fade + leve zoom.
@@ -1437,6 +1437,8 @@ class MainActivity : ComponentActivity() {
 
     private fun showToast(m: String) {
         toastText = m
+        toastVisible = true
+        toastSeq++
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
