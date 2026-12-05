@@ -306,6 +306,7 @@ void GbCore::reset() {
 
     vbk_ = 0; vbkOff_ = 0;
     sb_ = 1; sbOff_ = 0x1000;
+    hdmaStall_ = 0;
     dbl_ = 0; spd_ = 0; hon_ = false; hrem_ = 0; hs_ = 0; hd_ = 0;
     bcps_ = 0; ocps_ = 0;
     std::memset(bcp_, 255, sizeof(bcp_));
@@ -396,7 +397,11 @@ uint8_t GbCore::rb(uint16_t a) const {
             case 0xFF0F: return if_ | 0xE0;
             case 0xFF4D: return cgb_ ? static_cast<uint8_t>(0x7E | (dbl_ << 7) | spd_) : 0xFF;
             case 0xFF4F: return cgb_ ? static_cast<uint8_t>(0xFE | vbk_) : 0xFF;
-            case 0xFF55: return hon_ ? static_cast<uint8_t>(hrem_ - 1) : 255;
+            case 0xFF51: case 0xFF52: case 0xFF53: case 0xFF54: return 0xFF; // só escrita
+            case 0xFF55:
+                // Ativo: bit 7 = 0 e blocos restantes - 1. Parado no meio: bit 7 = 1 com o que faltava.
+                if (hon_) return static_cast<uint8_t>((hrem_ - 1) & 0x7F);
+                return hrem_ > 0 ? static_cast<uint8_t>(0x80 | ((hrem_ - 1) & 0x7F)) : 0xFF;
             case 0xFF68: return bcps_;
             case 0xFF69: return bcp_[bcps_ & 63];
             case 0xFF6A: return ocps_;
@@ -542,10 +547,17 @@ void GbCore::wb(uint16_t a, uint8_t v) {
             case 0xFF53: hd_ = (hd_ & 255) | (static_cast<uint16_t>(v & 0x1F) << 8); return;
             case 0xFF54: hd_ = (hd_ & 0xFF00) | (v & 0xF0); return;
             case 0xFF55:
+                if (!cgb_) return;
                 if (hon_ && !(v & 128)) { hon_ = false; return; }
                 hrem_ = (v & 127) + 1;
                 if ((v & 128) && (io_[0x40] & 128)) hon_ = true;
-                else { hcopy(hrem_ * 16); hrem_ = 0; hon_ = false; }
+                else {
+                    // DMA geral: a CPU fica parada 8 µs por bloco de 16 bytes (32 pontos de vídeo).
+                    hcopy(hrem_ * 16);
+                    cyc_ += hrem_ * (32 << dbl_);
+                    hrem_ = 0;
+                    hon_ = false;
+                }
                 return;
             case 0xFF68: bcps_ = v; return;
             case 0xFF69: {
@@ -718,7 +730,15 @@ int GbCore::step() {
         switch (z) {
             case 0:
                 if (y == 1) { uint16_t n = f16(); wr(n, sp_ & 255); wr(n + 1, sp_ >> 8); }
-                else if (y == 2) { f8(); if (cgb_ && spd_) { flushPending(); dbl_ ^= 1; spd_ = 0; budget_ = 0; } }
+                else if (y == 2) { f8(); if (cgb_ && spd_) {
+                    // Troca de velocidade do GBC: a CPU fica parada 2050 M-ciclos (8200 T-ciclos) e o DIV não anda.
+                    flushPending();
+                    dbl_ ^= 1;
+                    spd_ = 0;
+                    budget_ = 0;
+                    cyc_ += 8200;
+                    tSync_ += 8200;
+                } }
                 else if (y >= 3) { int8_t e = static_cast<int8_t>(f8()); if (y == 3 || cc(y - 4)) { pc_ = static_cast<uint16_t>(pc_ + e); cyc_ += 4; } }
                 break;
             case 1:
@@ -1294,6 +1314,8 @@ void GbCore::adv(int c, int timerCycles) {
         if (__builtin_expect(hon_, 0)) {
             hcopy(16);
             if (--hrem_ <= 0) hon_ = false;
+            // A CPU fica parada enquanto o bloco é copiado (32 pontos de vídeo).
+            if (!halted_) hdmaStall_ += 32 << dbl_;
         }
         if (io_[0x41] & 8) if_ |= 2;
     }
@@ -1363,7 +1385,7 @@ int GbCore::runSlice(int targetCycles, bool skipRender, AudioEngine* audio, cons
             budget_ = calcBudget();
             continue;
         }
-        const int c = step();
+        const int c = __builtin_expect(hdmaStall_ == 0, 1) ? step() : takeHdmaStall();
         pend_ += c;
         pendT_ += c - tSync_;
         tSync_ = 0;

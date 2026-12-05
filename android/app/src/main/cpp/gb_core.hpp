@@ -231,6 +231,8 @@ private:
         }
     }
     // Lote de ciclos ainda não aplicados ao hardware (veja rd/wr) e o parâmetro do quadro atual.
+    int hdmaStall_ = 0;   // ciclos em que a CPU fica parada pelo HDMA do GBC
+    int takeHdmaStall() { const int c = hdmaStall_; hdmaStall_ = 0; tSync_ = 0; return c; }
     int pend_ = 0;
     int pendT_ = 0;
     int budget_ = 0;
