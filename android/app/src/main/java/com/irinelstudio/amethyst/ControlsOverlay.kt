@@ -327,7 +327,7 @@ fun ControlsAndEditorOverlay(
                                 .align(if (isLandscape) Alignment.TopStart else Alignment.BottomStart)
                                 .padding(
                                     start = 14.dp,
-                                    top = if (isLandscape) 54.dp else 0.dp,
+                                    top = if (isLandscape) 74.dp else 0.dp,
                                     bottom = if (isLandscape) 0.dp else lBotPad
                                 )
                         )
@@ -359,7 +359,7 @@ fun ControlsAndEditorOverlay(
                                 .align(if (isLandscape) Alignment.TopEnd else Alignment.BottomEnd)
                                 .padding(
                                     end = 14.dp,
-                                    top = if (isLandscape) 58.dp else 0.dp,
+                                    top = if (isLandscape) 74.dp else 0.dp,
                                     bottom = if (isLandscape) 0.dp else rBotPad
                                 )
                         )
