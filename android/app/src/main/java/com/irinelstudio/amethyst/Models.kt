@@ -1122,9 +1122,22 @@ object MetadataScraper {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
+    private fun fold(s: String): String =
+        Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "").lowercase()
+
+    /** Resumo que fala de um personagem (ex.: "Red é o personagem fictício..."), não do jogo. */
+    fun looksLikeCharacter(extract: String): Boolean {
+        if (extract.isBlank()) return false
+        val first = extract.substringBefore(". ")
+        val character = Regex("\\b(personagem|character|protagonist|fictional|fict[ií]cio)", RegexOption.IGNORE_CASE)
+        val game = Regex("\\b(jogos? eletr[oô]nicos?|video games?|jogos? de (rpg|v[ií]deo|a[cç][aã]o))\\b", RegexOption.IGNORE_CASE)
+        return character.containsMatchIn(first) && !game.containsMatchIn(first)
+    }
+
     suspend fun scrape(game: GameMeta, storage: AmethystStorage, force: Boolean): GameMeta =
         withContext(Dispatchers.IO) {
-            if (game.metaOk && !force) return@withContext game
+            val badDesc = looksLikeCharacter(game.desc)
+            if (game.metaOk && !force && !badDesc) return@withContext game
             val romBytes = storage.loadRomBytes(game.id)
             val romOfficial = if (romBytes != null && game.sys == "gba") RomHeader.gbaOfficialByCode(romBytes) else null
             val effectiveTitle = if (romOfficial != null && (game.title.length <= 14 || game.title.contains("PT-BR", ignoreCase = true) || game.title.equals("PK FR", ignoreCase = true))) romOfficial else game.title
@@ -1186,7 +1199,7 @@ object MetadataScraper {
                 }
             }
 
-            var desc = if (force) "" else game.desc
+            var desc = if (force || badDesc) "" else game.desc
             var rating = if (force) "" else game.rating
             var year = if (force) "" else game.year
             var wikiThumbUrl = ""
@@ -1202,24 +1215,29 @@ object MetadataScraper {
                 try {
                     val srRaw = httpGet("https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=${enc("$wClean $wikiSys")}&srlimit=5&format=json") ?: continue
                     val hitsArr = JSONObject(String(srRaw)).optJSONObject("query")?.optJSONArray("search") ?: continue
-                    var pickedTitle: String? = null
-                    val firstWord = wClean.lowercase().split(" ").firstOrNull() ?: ""
-                    for (i in 0 until hitsArr.length()) {
-                        val t = hitsArr.getJSONObject(i).optString("title")
-                        if (!skipW.containsMatchIn(t.trim())) {
-                            if (pickedTitle == null || t.lowercase().contains(firstWord)) {
-                                pickedTitle = t
-                                if (t.lowercase().contains(firstWord)) break
-                            }
-                        }
+                    // Ordena os resultados pelas palavras do título que eles contêm (sem acento),
+                    // e fica com o primeiro cujo resumo fala de um jogo e não de um personagem.
+                    val tokens = fold(wClean).split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+                    val ranked = (0 until hitsArr.length())
+                        .map { hitsArr.getJSONObject(it).optString("title") }
+                        .filter { it.isNotBlank() && !skipW.containsMatchIn(it.trim()) }
+                        .withIndex()
+                        .sortedWith(compareByDescending<IndexedValue<String>> { iv -> tokens.count { fold(iv.value).contains(it) } }.thenBy { it.index })
+                        .map { it.value }
+                    val isGame = Regex("\\b(game|jogo|nintendo|pokémon|pokemon|rpg|platform|console|handheld|developed|desenvolvido|published|publicado|video game)\\b", RegexOption.IGNORE_CASE)
+                    var titleHit: String? = null
+                    var sm: JSONObject? = null
+                    for (t in ranked.take(3)) {
+                        val raw = httpGet("https://$lang.wikipedia.org/api/rest_v1/page/summary/${enc(t)}") ?: continue
+                        val obj = JSONObject(String(raw))
+                        val e = obj.optString("extract", "")
+                        if (!isGame.containsMatchIn("$t $e") || looksLikeCharacter(e)) continue
+                        titleHit = t
+                        sm = obj
+                        break
                     }
-                    val titleHit = pickedTitle ?: continue
-                    val smRaw = httpGet("https://$lang.wikipedia.org/api/rest_v1/page/summary/${enc(titleHit)}") ?: continue
-                    val sm = JSONObject(String(smRaw))
+                    if (titleHit == null || sm == null) continue
                     val ex = sm.optString("extract", "")
-                    val isGameWiki = Regex("\\b(game|jogo|nintendo|pokémon|pokemon|rpg|platform|console|handheld|developed|desenvolvido|published|publicado|video game)\\b", RegexOption.IGNORE_CASE)
-                        .containsMatchIn("$titleHit $ex")
-                    if (!isGameWiki) continue
                     if (ex.isNotEmpty() && (lang == "pt" || desc.isEmpty())) desc = ex
                     if ((lang == "en" || wikiThumbUrl.isEmpty())) {
                         val th = sm.optJSONObject("thumbnail")?.optString("source", "") ?: ""
