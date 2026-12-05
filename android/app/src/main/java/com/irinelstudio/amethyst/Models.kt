@@ -1202,30 +1202,36 @@ object MetadataScraper {
                 try {
                     val srRaw = httpGet("https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=${enc("$wClean $wikiSys")}&srlimit=5&format=json") ?: continue
                     val hitsArr = JSONObject(String(srRaw)).optJSONObject("query")?.optJSONArray("search") ?: continue
-                    var pickedTitle: String? = null
-                    val firstWord = wClean.lowercase().split(" ").firstOrNull() ?: ""
-                    for (i in 0 until hitsArr.length()) {
-                        val t = hitsArr.getJSONObject(i).optString("title")
-                        if (!skipW.containsMatchIn(t.trim())) {
-                            if (pickedTitle == null || t.lowercase().contains(firstWord)) {
-                                pickedTitle = t
-                                if (t.lowercase().contains(firstWord)) break
-                            }
+                    fun fold(x: String) = Normalizer.normalize(x, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "").lowercase()
+                    val tokens = fold(wClean).split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+                    val hits = (0 until hitsArr.length()).map { hitsArr.getJSONObject(it).optString("title") }
+                        .filter { !skipW.containsMatchIn(it.trim()) }
+                    // Prefere artigos cujo título contém todas as palavras do jogo; depois os demais
+                    val ranked = hits.sortedBy { t -> if (tokens.all { fold(t).contains(it) }) 0 else 1 }.take(3)
+                    var sm: JSONObject? = null
+                    var ex = ""
+                    for (cand in ranked) {
+                        val smRaw = httpGet("https://$lang.wikipedia.org/api/rest_v1/page/summary/${enc(cand)}") ?: continue
+                        val cur = JSONObject(String(smRaw))
+                        val curEx = cur.optString("extract", "")
+                        // Descarta artigos sobre personagens (ex.: "Red", protagonista de Pokémon) e o que não é jogo
+                        val isCharacter = Regex("(fictional (character|protagonist|trainer)|personagem fictíci|protagonista fictíci)", RegexOption.IGNORE_CASE)
+                            .containsMatchIn(curEx.take(240))
+                        val looksLikeGame = Regex("\\b(game|games|jogo|jogos|video game|videogame)\\b", RegexOption.IGNORE_CASE)
+                            .containsMatchIn("$cand $curEx")
+                        if (!isCharacter && looksLikeGame) {
+                            sm = cur
+                            ex = curEx
+                            break
                         }
                     }
-                    val titleHit = pickedTitle ?: continue
-                    val smRaw = httpGet("https://$lang.wikipedia.org/api/rest_v1/page/summary/${enc(titleHit)}") ?: continue
-                    val sm = JSONObject(String(smRaw))
-                    val ex = sm.optString("extract", "")
-                    val isGameWiki = Regex("\\b(game|jogo|nintendo|pokémon|pokemon|rpg|platform|console|handheld|developed|desenvolvido|published|publicado|video game)\\b", RegexOption.IGNORE_CASE)
-                        .containsMatchIn("$titleHit $ex")
-                    if (!isGameWiki) continue
+                    val smObj = sm ?: continue
                     if (ex.isNotEmpty() && (lang == "pt" || desc.isEmpty())) desc = ex
                     if ((lang == "en" || wikiThumbUrl.isEmpty())) {
-                        val th = sm.optJSONObject("thumbnail")?.optString("source", "") ?: ""
+                        val th = smObj.optJSONObject("thumbnail")?.optString("source", "") ?: ""
                         if (th.isNotEmpty()) wikiThumbUrl = th
                     }
-                    val qid = sm.optString("wikibase_item", "")
+                    val qid = smObj.optString("wikibase_item", "")
                     if (qid.isNotEmpty() && (rating.isEmpty() || year.isEmpty())) {
                         val wdRaw = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=$qid&props=claims&format=json")
                         if (wdRaw != null) {
