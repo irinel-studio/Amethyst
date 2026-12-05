@@ -60,12 +60,15 @@ Tamanho aproximado, para decidir como ler: `gba_core.cpp` 2700 linhas, `HomeScre
   - `gradle lint` — deve passar com 0 erros.
   - `gradle assembleRelease` — release (assinatura via variáveis `AMETHYST_KEYSTORE*`, opcional).
 - Minha nuvem **não tem o Android SDK**: lá só dá para editar código. Compilar e testar de verdade é no PC do Irinel (emulador `AmethystTest`).
+- Emulador de teste `AmethystTest` (AVD): a GPU de hardware travou, então ele roda em modo GPU por software, sem janela, e a tela é 640x320. O app instalado ali precisa ter a mesma assinatura da build de debug; se a instalação falhar por assinatura, desinstale a versão antiga (guarde um backup dos dados antes).
+- Lint: sem as correções do PR de lint (`lint-fixes`), o lint acusa 4 erros conhecidos, todos falsos positivos (`RestrictedApi` em `dispatchKeyEvent` e `ProduceStateDoesNotAssignValue` em `rememberDiskBitmap`).
 - O workflow roda no push para `main` e publica `Amethyst-release.apk` e `Amethyst-debug.apk` como artefatos e Release.
 
 ## Regras
 
-- **Nunca** colocar ROMs, BIOS ou APKs no repositório. O `.gitignore` bloqueia `Roms/`, `.gb`, `.gbc`, `.gba`, `.nes`, `.sfc`, `.smc`, `.zip` e `.apk`.
+- **Nunca** colocar ROMs, BIOS, saves ou APKs no repositório. O `.gitignore` bloqueia `Roms/`, `.gb`, `.gbc`, `.gba`, `.nes`, `.sfc`, `.smc`, `.zip` e `.apk`. Não bloqueia `.nds`, saves nem `android/app/.cxx/` (pasta de build nativo): não use `git add .`, adicione só os arquivos que você mudou.
 - No PC do Irinel, só mexer dentro da pasta aprovada (`Documents\Amethist`) e do emulador. Não procurar nem copiar ROMs ou documentos de outras pastas sem pedir. Para testes, usar só o que ele colocar lá ou pedir por escrito.
 - Não apagar nada por conta própria (arquivos, branches, releases).
 - Não fazer merge de PR sem ordem do Irinel.
+- No PC do Irinel o modo automático de permissões barra `git push` se o pedido não for explícito. A sessão da nuvem publica o código; o PC só compila e testa.
 - Commits e PRs seguem o padrão do projeto, com a atribuição pedida na sessão.
