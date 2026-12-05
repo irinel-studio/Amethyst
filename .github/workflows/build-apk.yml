@@ -58,15 +58,23 @@ jobs:
           path: Amethyst-debug.apk
 
       - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.9.0-build${GITHUB_RUN_NUMBER}"
+          TAG="v3.0.0-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 2.9.0 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 3.0.0 (build ${GITHUB_RUN_NUMBER})
 
-          - Novo D-pad 3D roxo e rework de todos os botões (A/B, L/R, SELECT/START e botões do topo) no mesmo estilo.
-          - Correções de lint: tratamento de capas na biblioteca e leitura de teclas do gamepad.
+          Novo visual Roxo Escuro, pensado para paisagem. Os controles de gameplay não mudaram.
+
+          - Início virou uma dashboard de console: menu lateral, "Continuar jogando", blocos de GB/GBC/GBA e jogos recentes.
+          - Biblioteca nova: painel de detalhes, grade animada e carrossel com a capa central em destaque; jogos sem capa ganham capa própria.
+          - Configurações com abas em trilho lateral.
+          - Trainer Card premium: borda dourada, chip e brilho holográfico animado.
+          - Transições suaves entre telas e animação ao tocar nos botões.
+          - O botão Jogos abre sempre em "Todos"; tamanho da ROM em MB; tela de abertura cita o Game Boy Advance.
+          - Builds de debug passam a usar assinatura fixa, para atualizar sem desinstalar.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 2.9.0" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 3.0.0" --latest --notes-file notes.md

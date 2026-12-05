@@ -37,7 +37,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -484,7 +487,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // Home / Launcher (visible when not inGame and not editMode)
-                if (!inGame && !editMode) {
+                AnimatedVisibility(
+                    visible = !inGame && !editMode,
+                    enter = fadeIn(tween(260)),
+                    exit = fadeOut(tween(160))
+                ) {
                     AmethystHomeScreen(
                         games = games,
                         profile = profile,
@@ -538,7 +545,11 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (pausedMenu && !editMode) {
+                AnimatedVisibility(
+                    visible = pausedMenu && !editMode,
+                    enter = fadeIn(tween(200)) + scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.96f),
+                    exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.97f)
+                ) {
                     val curElapsed = sessionAccumMs + (if (sessionStartMs > 0L) (System.currentTimeMillis() - sessionStartMs) else 0L)
                     val sec = (curElapsed / 1000L).toInt()
                     val sessTxt = String.format(Locale.getDefault(), "%02d:%02d", sec / 60, sec % 60)
@@ -645,7 +656,11 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (profileOpen) {
+                AnimatedVisibility(
+                    visible = profileOpen,
+                    enter = fadeIn(tween(200)) + scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.95f),
+                    exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.97f)
+                ) {
                     ProfileModal(
                         profile = profile,
                         games = games,
@@ -721,7 +736,7 @@ class MainActivity : ComponentActivity() {
                                 letterSpacing = 4.sp
                             )
                             Text(
-                                "GAME BOY & COLOR",
+                                "GAME BOY · COLOR · ADVANCE",
                                 color = Color(0xFF7D709C),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,

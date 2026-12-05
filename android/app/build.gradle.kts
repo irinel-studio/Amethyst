@@ -13,7 +13,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0) + 10
-        versionName = "2.9.0"
+        versionName = "3.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -37,6 +37,14 @@ android {
     }
 
     signingConfigs {
+        // Chave de debug fixa (senha pública "android", só para builds de teste):
+        // assim cada APK de debug novo atualiza o anterior sem precisar desinstalar.
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             val ksPath = System.getenv("AMETHYST_KEYSTORE")
             if (!ksPath.isNullOrEmpty() && file(ksPath).exists()) {
