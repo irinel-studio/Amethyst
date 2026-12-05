@@ -309,7 +309,7 @@ template <class T> T Bus::read_slow(u32 a) {
     }
     switch (region) {
         case 0x0: {
-            if (a >= 0x4000) return T(0);
+            if (a >= 0x4000) return (T)(open_bus() >> ((a & 3u) * 8u));
             if (cpu_pc >= 0x4000) return (T)(last_bios_op >> ((a & 3u) * 8u));
             return rd<T>(&bios[a]);
         }
@@ -334,8 +334,29 @@ template <class T> T Bus::read_slow(u32 a) {
             }
             return (T)((u32)b * ((u32)(T)~T(0) / 255u));
         }
-        default: return T(0);
+        default: return (T)(open_bus() >> ((a & 3u) * 8u));  // região sem nada (0x01, >= 0x10)
     }
+}
+
+// Ler um endereço sem nada mapeado devolve o que ficou no barramento: a instrução que a CPU
+// está buscando (2 adiante em Thumb, 2 adiante em ARM). Antes devolvia 0, e o Zelda Minish Cap
+// lê uma tabela de animação "fantasma" na abertura: com zeros o laço que soma as durações
+// nunca termina e a tela fica preta depois dos vitrais.
+u32 Bus::open_bus() const {
+    const u32 pc = cpu_pc;
+    const u32 rg = pc >> 24;
+    const bool code_ok = (rg == 0x2 || rg == 0x3 || (rg >= 0x8 && rg <= 0xD));
+    if (!code_ok) return pc < 0x4000 ? last_bios_op : 0;
+    auto rd16 = [&](u32 x) -> u32 {
+        x &= ~1u;
+        const u32 r = x >> 24;
+        if (r == 0x2) return rd<u16>(&ewram[x & 0x3FFFE]);
+        if (r == 0x3) return rd<u16>(&iwram[x & 0x7FFE]);
+        u32 o = x & 0x1FFFFFE;
+        return o + 2 <= rom.size() ? rd<u16>(&rom[o]) : ((x >> 1) & 0xFFFF);
+    };
+    if (cpu_thumb) { u32 op = rd16(pc + 4); return op | (op << 16); }
+    return rd16(pc + 8) | (rd16(pc + 10) << 16);
 }
 
 template <class T> void Bus::write_slow(u32 a, T v) {
@@ -1442,6 +1463,7 @@ int CPU::step() {
     cycles_ = 1;
     u32 pc = r[15];
     bus.cpu_pc = pc;
+    bus.cpu_thumb = thumb();
     if (thumb()) {
         u16 op = bus.read16(pc);
         if (pc < 0x4000) bus.last_bios_op = (u32)op | ((u32)op << 16);

@@ -120,6 +120,8 @@ public:
     bool has_rtc = false;
     u32  last_bios_op = 0xE129F000u;
     u32  cpu_pc = 0x08000000u;
+    bool cpu_thumb = false;                        // modo da instrução atual (para o "open bus")
+    u32  open_bus() const;                         // valor lido de endereço sem nada mapeado
 
     const u8* save_data() const;
     size_t    save_size() const;
