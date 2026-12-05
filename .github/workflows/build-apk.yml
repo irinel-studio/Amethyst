@@ -62,18 +62,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.0.4-build${GITHUB_RUN_NUMBER}"
+          TAG="v3.0.5-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 3.0.4 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 3.0.5 (build ${GITHUB_RUN_NUMBER})
 
-          - Ícone novo (gema glitch) e logo novo dentro do app.
-          - Nova animação de abertura com a gema, o nome digitado e saída com fade.
-          - Game Boy/GBC mais leve: 60 FPS estáveis em celulares Mali (antes 56–57), pular quadros automático só quando necessário, telas de 90/120 Hz em 60 Hz durante o jogo.
-          - Saves: hack e jogo original com o mesmo título não dividem mais o save; MBC2, Pokémon Pinball (vibração) e cartuchos de 2 KB agora salvam.
-          - Timer, sprites, som e capas do Game Boy corrigidos (Wikipédia só usada quando o título bate).
-          - Toques rápidos nos botões do Game Boy sempre chegam ao jogo.
-          - Opções de Ajustes separadas por console (GB, GBC, GBA); tema e biblioteca valem para todos.
-          - Corrigida a tela branca piscando no Golden Sun: L e R não ficam mais apertados o tempo todo em jogos de GBA, o que também faz os botões L e R da tela funcionarem.
+          - Game Boy Color e Game Boy bem mais rápidos em celulares fracos (cores, paletas, VRAM, DMA e áudio otimizados).
+          - GBA muito mais leve: jogos que esperam a tela (ex.: Pokémon FireRed) gastam bem menos processador.
+          - Timers do GBA mais rápidos e correção de cor da tela feita sem custo na GPU (melhor em Mali).
+          - Voltar no tempo (rewind) agora é feito dentro do núcleo, sem engasgos.
+          - Save states mais seguros: arquivo cortado ou de outro console não estraga o jogo aberto.
+          - Troca de velocidade e HDMA do Game Boy Color mais fiéis ao aparelho real.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 3.0.4" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 3.0.5" --latest --notes-file notes.md
