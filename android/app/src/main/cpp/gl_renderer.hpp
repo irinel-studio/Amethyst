@@ -6,6 +6,7 @@ class GlRenderer {
 public:
     void init();
     void resize(int width, int height);
+    // fxMask: bit 0 = scanlines, bit 1 = grade de pixels.
     void render(const uint32_t* fb, int fbW, int fbH, bool linearFilter, int fxMask, float ghost, float bright, float contrast, float sat);
     void destroy();
 
@@ -23,7 +24,6 @@ private:
     GLint uTexPrev_ = -1;
     GLint uGhost_ = -1;
     GLint uAdj_ = -1;
-    GLint uLcd_ = -1;
     bool linear_ = false;
     int fx_ = -1;
     float lastGhost_ = -1.0f;

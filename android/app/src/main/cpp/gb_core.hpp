@@ -36,6 +36,7 @@ public:
     size_t getRomSize() const { return rom_.size(); }
 
     std::vector<uint8_t> saveState() const;
+    void saveStateInto(std::vector<uint8_t>& out) const;
     bool loadState(const uint8_t* data, size_t size);
 
     const uint32_t* framebuffer() const { return fb_; }

@@ -127,7 +127,6 @@ class MainActivity : ComponentActivity() {
     private var toastText by mutableStateOf("")
     private var clockBatText by mutableStateOf("")
 
-    private val rewindBuffer = RewindBuffer(24)
     private var activeGame: GameMeta? = null
     private var linkActive by mutableStateOf(false)
     private var linkGame by mutableStateOf<GameMeta?>(null)
@@ -397,7 +396,6 @@ class MainActivity : ComponentActivity() {
                                     getRunning = { running },
                                     getFastForward = { fastForward },
                                     getSlowMotion = { slowMotion },
-                                    rewindBuffer = rewindBuffer,
                                     onFpsUpdate = { fpsText = it },
                                     onAutoSaveSram = { autoSaveSramAsync() },
                                     onPipTick = {
@@ -636,7 +634,7 @@ class MainActivity : ComponentActivity() {
                                 storage.loadRtc(g.sramKey)?.let { NativeCore.setRtcData(it) }
                                 NativeCore.setCheats(g.cheats.toTypedArray())
                             }
-                            rewindBuffer.clear()
+                            NativeCore.rewindClear()
                             resumeFromMenu()
                         },
                         onExitToHome = { exitToHome() },
@@ -909,8 +907,7 @@ class MainActivity : ComponentActivity() {
 
     private fun triggerRewind(): Boolean {
         if (!settings.rewindOn) return false
-        val st = rewindBuffer.pop()
-        if (st != null && NativeCore.loadState(st)) {
+        if (NativeCore.rewindStep()) {
             showToast("⏪ Voltou no tempo")
             return true
         }
@@ -971,7 +968,7 @@ class MainActivity : ComponentActivity() {
         if (loadedSet.autoState) {
             storage.loadState(g.sramKey, 99)?.let { NativeCore.loadState(it) }
         }
-        rewindBuffer.clear()
+        NativeCore.rewindClear()
         cartInfo = NativeCore.getCartInfo()
         AppLog.info("Iniciado: ${g.title} (SYS=${g.sys.uppercase()}, MBC/SAV=${cartInfo.getOrNull(0)}, ${rom.size / 1024}KB)")
         NativeCore.startAudio(loadedSet.lat)
@@ -1074,7 +1071,7 @@ class MainActivity : ComponentActivity() {
                 NativeCore.saveState()?.let { storage.saveState(g.sramKey, it, 99) }
             }
         }
-        rewindBuffer.clear()
+        NativeCore.rewindClear()
         pausedMenu = false
         inGame = false
         fastForward = false

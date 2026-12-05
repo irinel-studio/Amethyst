@@ -10,6 +10,7 @@
 #include "gba_core.hpp"
 #include "audio_engine.hpp"
 #include "gl_renderer.hpp"
+#include "rewind_buffer.hpp"
 #include "triple_video_buffer.hpp"
 
 namespace {
@@ -35,6 +36,18 @@ std::atomic<bool> gEmuLowAudioQ{true};
 std::atomic<int> gEmuFsMode{0};
 std::atomic<bool> gEmuBatSaver{false};
 std::atomic<uint16_t> gGbaKeys{0};
+std::atomic<bool> gRewindOn{false};
+RewindBuffer gRewind;          // protegido por gMutex
+int gRewindFrames = 0;         // protegido por gMutex
+constexpr int kRewindEvery = 45; // um estado a cada 45 quadros (~0,75 s)
+
+// Guarda um estado para o "voltar no tempo". Chamar com gMutex travado.
+void captureRewindLocked() {
+    std::vector<uint8_t>& slot = gRewind.beginPush();
+    if (gIsGba) gGba.save_state_into(slot);
+    else gCore.saveStateInto(slot);
+    if (!slot.empty()) gRewind.commitPush();
+}
 
 void emuThreadLoop() {
     setpriority(PRIO_PROCESS, 0, -4);
@@ -148,6 +161,11 @@ void emuThreadLoop() {
                     }
                 }
             }
+            // Histórico do "voltar no tempo": só em velocidade normal, como antes.
+            if (ffMul == 1 && gRewindOn.load(std::memory_order_relaxed) && ++gRewindFrames >= kRewindEvery) {
+                gRewindFrames = 0;
+                captureRewindLocked();
+            }
         }
         if (publish) {
             gTripleVideo.publishWrite(pubW, pubH);
@@ -196,6 +214,8 @@ Java_com_irinelstudio_amethyst_NativeCore_loadRom(JNIEnv* env, jclass, jbyteArra
         }
         env->ReleaseByteArrayElements(romArr, ptr, JNI_ABORT);
     }
+    gRewind.clear();
+    gRewindFrames = 0;
     ensureEmuThreadStarted();
 }
 
@@ -412,7 +432,9 @@ Java_com_irinelstudio_amethyst_NativeCore_runFrame(
 
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_syncEmuState(
-    JNIEnv*, jclass, jboolean running, jboolean mute, jfloat vol, jint ffMul, jboolean slowMo, jboolean lowAudioQ, jint fsMode, jboolean batSaver) {
+    JNIEnv*, jclass, jboolean running, jboolean mute, jfloat vol, jint ffMul, jboolean slowMo, jboolean lowAudioQ, jint fsMode, jboolean batSaver,
+    jboolean rewindOn) {
+    gRewindOn.store(rewindOn, std::memory_order_relaxed);
     gEmuMute.store(mute, std::memory_order_relaxed);
     gEmuVol.store(vol, std::memory_order_relaxed);
     gEmuFfMul.store(ffMul, std::memory_order_relaxed);
@@ -525,6 +547,24 @@ Java_com_irinelstudio_amethyst_NativeCore_loadState(JNIEnv* env, jclass, jbyteAr
             : gCore.loadState(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
         env->ReleaseByteArrayElements(stateArr, ptr, JNI_ABORT);
     }
+    gAudio.clear();
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_rewindClear(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    gRewind.clear();
+    gRewindFrames = 0;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_rewindStep(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lk(gMutex);
+    const std::vector<uint8_t>* st = gRewind.pop();
+    if (!st) return JNI_FALSE;
+    const bool ok = gIsGba ? gGba.load_state(st->data(), st->size()) : gCore.loadState(st->data(), st->size());
+    gRewindFrames = 0;
     gAudio.clear();
     return ok ? JNI_TRUE : JNI_FALSE;
 }

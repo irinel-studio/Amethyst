@@ -336,6 +336,7 @@ public:
     void set_lcd_color(bool on) { lcd_req_.store(on, std::memory_order_relaxed); }
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
     std::vector<u8> save_state() const;
+    void save_state_into(std::vector<u8>& out) const;
     bool load_state(const u8* data, size_t len);
 
     Bus bus;

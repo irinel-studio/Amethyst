@@ -1478,6 +1478,12 @@ void GbCore::runLinkFrame(
 
 std::vector<uint8_t> GbCore::saveState() const {
     std::vector<uint8_t> out;
+    saveStateInto(out);
+    return out;
+}
+
+void GbCore::saveStateInto(std::vector<uint8_t>& out) const {
+    out.clear();   // reaproveita a memória já reservada (rewind não aloca durante o jogo)
     auto pushVal = [&](const void* p, size_t sz) {
         const auto* b = static_cast<const uint8_t*>(p);
         out.insert(out.end(), b, b + sz);
@@ -1506,7 +1512,6 @@ std::vector<uint8_t> GbCore::saveState() const {
     pushVal(bcp_, sizeof(bcp_));
     pushVal(ocp_, sizeof(ocp_));
     pushVal(&wly_, 4); // campo novo no fim: estados antigos continuam abrindo
-    return out;
 }
 
 bool GbCore::loadState(const uint8_t* data, size_t size) {

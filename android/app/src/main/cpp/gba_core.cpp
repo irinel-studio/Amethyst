@@ -2543,7 +2543,13 @@ bool CPU::deserialize(const u8* data, size_t len, size_t& pos) {
 
 std::vector<u8> GBA::save_state() const {
     std::vector<u8> out;
-    out.reserve(0x60000);
+    out.reserve(0x80000);
+    save_state_into(out);
+    return out;
+}
+
+void GBA::save_state_into(std::vector<u8>& out) const {
+    out.clear();   // reaproveita a memória já reservada (rewind não aloca durante o jogo)
     const u32 magic = 0x41424741u; // "AGBA"
     const u32 ver = 1u;
     st_put(out, magic); st_put(out, ver);
@@ -2558,7 +2564,6 @@ std::vector<u8> GBA::save_state() const {
     st_put(out, resamp_pos_); st_put(out, pull_pos_);
     st_put(out, dc_in_l_); st_put(out, dc_in_r_); st_put(out, dc_out_l_); st_put(out, dc_out_r_);
     st_put(out, line_cycles_); st_put(out, vcount_); st_put(out, frame_cycles_); st_put(out, in_hblank_);
-    return out;
 }
 
 bool GBA::load_state(const u8* data, size_t len) {

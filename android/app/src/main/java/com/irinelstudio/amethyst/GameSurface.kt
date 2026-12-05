@@ -9,31 +9,11 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.roundToInt
 
-class RewindBuffer(private val capacity: Int = 24) {
-    private val ring = ArrayDeque<ByteArray>(capacity)
-
-    @Synchronized
-    fun push(state: ByteArray) {
-        if (ring.size >= capacity) ring.removeFirst()
-        ring.addLast(state)
-    }
-
-    @Synchronized
-    fun pop(): ByteArray? = if (ring.isNotEmpty()) ring.removeLast() else null
-
-    @Synchronized
-    fun clear() = ring.clear()
-
-    @Synchronized
-    fun size(): Int = ring.size
-}
-
 class AmethystRenderer(
     private val getSettings: () -> AppSettings,
     private val getRunning: () -> Boolean,
     private val getFastForward: () -> Boolean,
     private val getSlowMotion: () -> Boolean,
-    private val rewindBuffer: RewindBuffer,
     private val onFpsUpdate: (Int) -> Unit,
     private val onAutoSaveSram: () -> Unit,
     private val onPipTick: () -> Unit
@@ -67,7 +47,8 @@ class AmethystRenderer(
             slowMo = slow,
             lowAudioQ = (s.aq == 0),
             fsMode = s.fs,
-            batSaver = s.batSaver
+            batSaver = s.batSaver,
+            rewindOn = s.rewindOn
         )
         val fxFlags = s.fx or (if (s.lcdColor) 4 else 0)
         NativeCore.glRender(s.lin == 1, fxFlags, s.ghost, s.bright, s.contrast, s.sat)
@@ -78,9 +59,6 @@ class AmethystRenderer(
                 val prev = frameCount
                 frameCount += delta
                 fpsCount += delta
-                if (s.rewindOn && !ff && (frameCount / 45) != (prev / 45)) {
-                    NativeCore.saveState()?.let { rewindBuffer.push(it) }
-                }
                 if (s.asv == 1 && (frameCount / 120) != (prev / 120)) {
                     onAutoSaveSram()
                 }
@@ -138,7 +116,6 @@ fun GameGlSurface(
     getRunning: () -> Boolean,
     getFastForward: () -> Boolean,
     getSlowMotion: () -> Boolean,
-    rewindBuffer: RewindBuffer,
     onFpsUpdate: (Int) -> Unit,
     onAutoSaveSram: () -> Unit,
     onPipTick: () -> Unit = {},
@@ -175,7 +152,6 @@ fun GameGlSurface(
                         getRunning = getRunning,
                         getFastForward = getFastForward,
                         getSlowMotion = getSlowMotion,
-                        rewindBuffer = rewindBuffer,
                         onFpsUpdate = onFpsUpdate,
                         onAutoSaveSram = onAutoSaveSram,
                         onPipTick = onPipTick
