@@ -1072,6 +1072,25 @@ void GbCore::gen(AudioEngine* audio, const AudioFrameParams& ap) {
     if (ap.lowQ) audio->pushSample(sampleL, sampleR);
 }
 
+void GbCore::tickTimer(int c) {
+    div_ = static_cast<uint16_t>(div_ + c);
+    uint8_t t = io_[7];
+    if (t & 4) {
+        tacc_ += c;
+        uint16_t p = kTimerPeriods[t & 3];
+        while (tacc_ >= p) {
+            tacc_ -= p;
+            if (io_[5] == 255) { io_[5] = io_[6]; if_ |= 4; }
+            else io_[5]++;
+        }
+    }
+}
+
+void GbCore::syncTimer(int upTo) {
+    int n = upTo - tSync_;
+    if (n > 0) { tickTimer(n); tSync_ = upTo; }
+}
+
 void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFrameParams& ap) {
     int cp = c >> dbl_;
     apu_.fc += cp;
@@ -1083,7 +1102,11 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
             gen(audio, ap);
         }
     }
-    div_ = static_cast<uint16_t>(div_ + c);
+    {
+        int tc = c - tSync_;
+        tSync_ = 0;
+        if (tc > 0) tickTimer(tc);
+    }
     if (__builtin_expect(serialActive_, 0)) {
         serialCycles_ -= cp;
         if (serialCycles_ <= 0) {
@@ -1103,16 +1126,6 @@ void GbCore::adv(int c, bool skipRender, AudioEngine* audio, const AudioFramePar
                 io_[2] &= 0x7F;
                 if_ |= 8;
             }
-        }
-    }
-    uint8_t t = io_[7];
-    if (t & 4) {
-        tacc_ += c;
-        uint16_t p = kTimerPeriods[t & 3];
-        while (tacc_ >= p) {
-            tacc_ -= p;
-            if (io_[5] == 255) { io_[5] = io_[6]; if_ |= 4; }
-            else io_[5]++;
         }
     }
     if (!(io_[0x40] & 128)) return;
