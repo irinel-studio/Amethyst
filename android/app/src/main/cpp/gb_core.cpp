@@ -502,7 +502,9 @@ void GbCore::wb(uint16_t a, uint8_t v) {
             case 0xFF44: return;
             case 0xFF46: {
                 uint16_t base = static_cast<uint16_t>(v) << 8;
-                for (int i = 0; i < 160; ++i) oam_[i] = rb(base + i);
+                const uint8_t* src = readPage_[base >> 12];
+                if (src && !hasRomCheats_) std::memcpy(oam_, src + (base & 0x0FFF), 160);
+                else for (int i = 0; i < 160; ++i) oam_[i] = rb(base + i);
                 return;
             }
             case 0xFF4D: if (cgb_) spd_ = v & 1; return;
@@ -781,10 +783,21 @@ int GbCore::step() {
 }
 
 void GbCore::hcopy(int n) {
-    for (int i = 0; i < n; ++i) {
+    // HDMA/GDMA do GBC: copia em blocos de 16 bytes. Os blocos são alinhados, então nunca cruzam
+    // uma página de 4 KB nem o fim da VRAM: dá para copiar o bloco inteiro de uma vez.
+    while (n > 0) {
+        const uint8_t* src = readPage_[hs_ >> 12];
+        if (__builtin_expect(src != nullptr && !hasRomCheats_ && (hs_ & 15) == 0 && (hd_ & 15) == 0 && n >= 16, 1)) {
+            std::memcpy(vram_ + (vbkOff_ | (hd_ & 0x1FFF)), src + (hs_ & 0x0FFF), 16);
+            hs_ = static_cast<uint16_t>(hs_ + 16);
+            hd_ = static_cast<uint16_t>((hd_ + 16) & 0x1FFF);
+            n -= 16;
+            continue;
+        }
         vram_[vbkOff_ | (hd_ & 0x1FFF)] = rb(hs_);
         hs_ = static_cast<uint16_t>(hs_ + 1);
         hd_ = static_cast<uint16_t>((hd_ + 1) & 0x1FFF);
+        --n;
     }
 }
 
@@ -899,97 +912,96 @@ void GbCore::lineDMG(int y) {
 }
 
 void GbCore::lineCGB(int y) {
-    uint8_t L = io_[0x40];
-    int o = y * 160;
-    int wy = io_[0x4A], wx = io_[0x4B] - 7, scy = io_[0x42], scx = io_[0x43];
-    bool uw = (L & 32) && y >= wy && wx < 160;
-    int bgEnd = uw ? (wx <= 0 ? 0 : wx) : 160;
-    int mW = (L & 64) ? 0x1C00 : 0x1800, mB = (L & 8) ? 0x1C00 : 0x1800;
-    bool t16 = (L & 16) != 0, bgOn = (L & 1) != 0;
+    const uint8_t L = io_[0x40];
+    uint32_t* __restrict out = fb_ + y * 160;
+    const int wy = io_[0x4A], wx = io_[0x4B] - 7, scy = io_[0x42], scx = io_[0x43];
+    const bool uw = (L & 32) && y >= wy && wx < 160;
+    const int bgEnd = uw ? (wx <= 0 ? 0 : wx) : 160;
+    const int mW = (L & 64) ? 0x1C00 : 0x1800, mB = (L & 8) ? 0x1C00 : 0x1800;
+    const bool t16 = (L & 16) != 0, bgOn = (L & 1) != 0;
 
-    auto renderCgbSpan = [&](int xStart, int xEnd, int mapRow, int pyTile, int xOffset, bool wrap256) {
-        int x = xStart;
+    // Primeiro procura os sprites da linha: se não houver nenhum, o fundo não precisa guardar
+    // cor/prioridade de cada ponto (economiza ~320 escritas por linha em celular fraco).
+    int n = 0;
+    const int h = (L & 4) ? 16 : 8;
+    if (L & 2) {
+        for (int i = 0; i < 160 && n < 10; i += 4) {
+            const int sy = static_cast<int>(oam_[i]) - 16;
+            if (y >= sy && y < sy + h) oamL_[n++] = static_cast<uint8_t>(i);
+        }
+    }
+    const bool needAttr = n > 0;
+    // bgi_[x]: bits 0-1 = cor do fundo (0..3), bit 2 = prioridade do fundo (atributo bit 7).
+    uint8_t* __restrict bgm = bgi_;
+
+    auto renderCgbSpan = [&](int x, int xEnd, int mapRow, int pyTile, int xOffset, bool wrap256) {
         while (x < xEnd) {
-            int px = wrap256 ? ((x + xOffset) & 255) : (x - xOffset);
-            int mi = mapRow + (px >> 3);
-            uint8_t t = vram_[mi];
-            uint8_t at = vram_[0x2000 | mi];
-            int palO = (at & 7) * 4;
-            bool flX = (at & 32) != 0;
-            uint8_t pri = at & 128;
-            int row = (at & 64) ? (7 - pyTile) : pyTile;
-            int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + row * 2 + ((at & 8) ? 0x2000 : 0);
-            uint8_t b0 = vram_[ta], b1 = vram_[ta + 1];
-            int startBit = px & 7;
-            int chunk = std::min(8 - startBit, xEnd - x);
+            const int px = wrap256 ? ((x + xOffset) & 255) : (x - xOffset);
+            const int mi = mapRow + (px >> 3);
+            const uint8_t t = vram_[mi];
+            const uint8_t at = vram_[0x2000 | mi];
+            const uint32_t* __restrict pal = &bgc_[(at & 7) * 4];
+            const int row = (at & 64) ? (7 - pyTile) : pyTile;
+            const int ta = (t16 ? t * 16 : 0x1000 + static_cast<int8_t>(t) * 16) + row * 2 + ((at & 8) ? 0x2000 : 0);
+            // Bits do tile intercalados (2 bits por ponto); com espelho horizontal o ponto k é o bit k.
+            const uint32_t bits = static_cast<uint32_t>(kExpand.t[vram_[ta]] | (kExpand.t[vram_[ta + 1]] << 1));
+            const int flip = (at & 32) ? 0 : 7;   // ponto k usa o par de bits (k ^ flip)
+            const uint8_t pri = (at & 128) ? 4 : 0;
+            const int startBit = px & 7;
+            int chunk = 8 - startBit;
+            if (chunk > xEnd - x) chunk = xEnd - x;
             if (chunk == 8) {
-                uint16_t rowBits = static_cast<uint16_t>(kExpand.t[b0] | (kExpand.t[b1] << 1));
-                const uint32_t* palPtr = &bgc_[palO];
-                if (flX) {
-                    for (int k = 0; k < 8; ++k) {
-                        uint8_t ci = static_cast<uint8_t>((rowBits >> (k * 2)) & 3);
-                        bgi_[x + k] = ci;
-                        bga_[x + k] = pri;
-                        fb_[o + x + k] = palPtr[ci];
-                    }
-                } else {
-                    for (int k = 0; k < 8; ++k) {
-                        uint8_t ci = static_cast<uint8_t>((rowBits >> ((7 - k) * 2)) & 3);
-                        bgi_[x + k] = ci;
-                        bga_[x + k] = pri;
-                        fb_[o + x + k] = palPtr[ci];
-                    }
+                for (int k = 0; k < 8; ++k) out[x + k] = pal[(bits >> ((k ^ flip) * 2)) & 3];
+                if (needAttr) {
+                    for (int k = 0; k < 8; ++k) bgm[x + k] = static_cast<uint8_t>(((bits >> ((k ^ flip) * 2)) & 3) | pri);
                 }
-                x += 8;
             } else {
                 for (int i = 0; i < chunk; ++i) {
-                    int b = flX ? (startBit + i) : (7 - (startBit + i));
-                    uint8_t ci = ((b0 >> b) & 1) | (((b1 >> b) & 1) << 1);
-                    bgi_[x] = ci;
-                    bga_[x] = pri;
-                    fb_[o + x] = bgc_[palO + ci];
-                    ++x;
+                    const uint32_t ci = (bits >> (((startBit + i) ^ flip) * 2)) & 3;
+                    out[x + i] = pal[ci];
+                    if (needAttr) bgm[x + i] = static_cast<uint8_t>(ci | pri);
                 }
             }
+            x += chunk;
         }
     };
 
     if (bgEnd > 0) {
-        int py = (y + scy) & 255;
+        const int py = (y + scy) & 255;
         renderCgbSpan(0, bgEnd, mB + (py >> 3) * 32, py & 7, scx, true);
     }
     if (bgEnd < 160) {
-        int py = wly_;
+        const int py = wly_;
         renderCgbSpan(bgEnd, 160, mW + (py >> 3) * 32, py & 7, wx, false);
     }
-    if (L & 2) {
-        int h = (L & 4) ? 16 : 8, n = 0;
-        for (int i = 0; i < 160 && n < 10; i += 4) {
-            int sy = static_cast<int>(oam_[i]) - 16;
-            if (y >= sy && y < sy + h) oamL_[n++] = static_cast<uint8_t>(i);
-        }
-        uint8_t taken[160];
-        std::memset(taken, 0, sizeof(taken));
-        for (int j = 0; j < n; ++j) {
-            int i = oamL_[j], sy = static_cast<int>(oam_[i]) - 16, sx = static_cast<int>(oam_[i + 1]) - 8;
-            uint8_t fl = oam_[i + 3];
-            int row = y - sy;
-            if (fl & 64) row = h - 1 - row;
-            uint8_t t = (h == 16) ? (oam_[i + 2] & 0xFE) : oam_[i + 2];
-            int ta = t * 16 + row * 2 + ((fl & 8) ? 0x2000 : 0);
-            uint8_t s0 = vram_[ta], s1 = vram_[ta + 1];
-            int palSO = (fl & 7) * 4;
-            bool flP = (fl & 128) != 0, flSX = (fl & 32) != 0;
-            for (int k = 0; k < 8; ++k) {
-                int xx = sx + k;
-                if (xx < 0 || xx >= 160) continue;
-                int b = flSX ? k : (7 - k);
-                uint8_t ci = ((s0 >> b) & 1) | (((s1 >> b) & 1) << 1);
-                if (!ci || taken[xx]) continue;
-                taken[xx] = 1;
-                if (bgOn && bgi_[xx] && (bga_[xx] || flP)) continue;
-                fb_[o + xx] = obc_[palSO + ci];
-            }
+    if (!needAttr) return;
+
+    // No GBC a prioridade entre sprites é só pela ordem na OAM (sem ordenar por X).
+    uint8_t taken[160];
+    std::memset(taken, 0, sizeof(taken));
+    for (int j = 0; j < n; ++j) {
+        const int i = oamL_[j], sy = static_cast<int>(oam_[i]) - 16, sx = static_cast<int>(oam_[i + 1]) - 8;
+        if (sx <= -8 || sx >= 160) continue;
+        const uint8_t fl = oam_[i + 3];
+        int row = y - sy;
+        if (fl & 64) row = h - 1 - row;
+        const uint8_t t = (h == 16) ? (oam_[i + 2] & 0xFE) : oam_[i + 2];
+        const int ta = t * 16 + row * 2 + ((fl & 8) ? 0x2000 : 0);
+        const uint32_t bits = static_cast<uint32_t>(kExpand.t[vram_[ta]] | (kExpand.t[vram_[ta + 1]] << 1));
+        if (!bits) continue;
+        const uint32_t* __restrict pal = &obc_[(fl & 7) * 4];
+        const int flip = (fl & 32) ? 0 : 7;
+        const bool flP = (fl & 128) != 0;
+        const int k0 = sx < 0 ? -sx : 0;
+        const int k1 = sx > 152 ? 160 - sx : 8;
+        for (int k = k0; k < k1; ++k) {
+            const int xx = sx + k;
+            const uint32_t ci = (bits >> ((k ^ flip) * 2)) & 3;
+            if (!ci || taken[xx]) continue;
+            taken[xx] = 1;
+            const uint8_t m = bgm[xx];
+            if (bgOn && (m & 3) && ((m & 4) || flP)) continue;
+            out[xx] = pal[ci];
         }
     }
 }

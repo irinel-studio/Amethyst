@@ -104,7 +104,6 @@ private:
     uint8_t io_[128]{};
     uint32_t fb_[160 * 144]{};
     uint8_t bgi_[160]{};
-    uint8_t bga_[160]{};
     uint8_t oamL_[10]{};
 
     bool cgb_ = false;
