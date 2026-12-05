@@ -242,12 +242,12 @@ fun AmethystHomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Brush.horizontalGradient(listOf(Amy.Bg, Color(0xE60B0713), Color(0xB30B0713))))
+                    .background(Brush.horizontalGradient(listOf(Amy.Bg, Color(0xE60B0713).t(), Color(0xB30B0713).t())))
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Brush.radialGradient(listOf(Color(0x2E7B4BE0), Color.Transparent), center = Offset(1400f, -200f), radius = 1100f))
+                    .background(Brush.radialGradient(listOf(Color(0x2E7B4BE0).t(), Color.Transparent), center = Offset(1400f, -200f), radius = 1100f))
             )
 
             AnimatedContent(
@@ -830,24 +830,24 @@ private fun ConsoleIllustration(sys: String, modifier: Modifier) {
         val w = size.width
         val h = size.height
         if (sys == "gba") {
-            val body = Color(0xFF5B4FC9)
+            val body = Color(0xFF5B4FC9).t()
             drawRoundRect(body, Offset(0f, h * 0.12f), Size(w, h * 0.76f), CornerRadius(h * 0.38f))
-            drawRoundRect(Color(0xFF231D32), Offset(w * 0.27f, h * 0.2f), Size(w * 0.46f, h * 0.6f), CornerRadius(h * 0.06f))
+            drawRoundRect(Color(0xFF231D32).t(), Offset(w * 0.27f, h * 0.2f), Size(w * 0.46f, h * 0.6f), CornerRadius(h * 0.06f))
             drawRoundRect(Color(0xFF8FD3FF), Offset(w * 0.31f, h * 0.27f), Size(w * 0.38f, h * 0.46f), CornerRadius(h * 0.03f))
-            drawRect(Color(0xFF231D32), Offset(w * 0.115f, h * 0.36f), Size(w * 0.05f, h * 0.28f))
-            drawRect(Color(0xFF231D32), Offset(w * 0.07f, h * 0.45f), Size(w * 0.14f, h * 0.1f))
+            drawRect(Color(0xFF231D32).t(), Offset(w * 0.115f, h * 0.36f), Size(w * 0.05f, h * 0.28f))
+            drawRect(Color(0xFF231D32).t(), Offset(w * 0.07f, h * 0.45f), Size(w * 0.14f, h * 0.1f))
             drawCircle(Color(0xFFFF477E), h * 0.07f, Offset(w * 0.86f, h * 0.43f))
             drawCircle(Color(0xFFFF477E), h * 0.07f, Offset(w * 0.8f, h * 0.58f))
         } else {
             val isC = sys == "gbc"
-            val body = if (isC) Color(0xFF6D44B8) else Color(0xFFB7B4C2)
+            val body = if (isC) Color(0xFF6D44B8).t() else Color(0xFFB7B4C2)
             val scr = if (isC) Color(0xFF7EE8FA) else Color(0xFF9BBC0F)
             val btn = if (isC) Color(0xFFFF477E) else Color(0xFFA62666)
             drawRoundRect(body, Offset(w * 0.06f, h * 0.03f), Size(w * 0.88f, h * 0.94f), CornerRadius(w * 0.14f))
-            drawRoundRect(Color(0xFF241E33), Offset(w * 0.15f, h * 0.10f), Size(w * 0.70f, h * 0.39f), CornerRadius(w * 0.07f))
+            drawRoundRect(Color(0xFF241E33).t(), Offset(w * 0.15f, h * 0.10f), Size(w * 0.70f, h * 0.39f), CornerRadius(w * 0.07f))
             drawRoundRect(scr, Offset(w * 0.24f, h * 0.14f), Size(w * 0.52f, h * 0.27f), CornerRadius(w * 0.03f))
-            drawRect(Color(0xFF231D32), Offset(w * 0.23f, h * 0.60f), Size(w * 0.09f, h * 0.17f))
-            drawRect(Color(0xFF231D32), Offset(w * 0.16f, h * 0.65f), Size(w * 0.24f, h * 0.06f))
+            drawRect(Color(0xFF231D32).t(), Offset(w * 0.23f, h * 0.60f), Size(w * 0.09f, h * 0.17f))
+            drawRect(Color(0xFF231D32).t(), Offset(w * 0.16f, h * 0.65f), Size(w * 0.24f, h * 0.06f))
             drawCircle(btn, w * 0.065f, Offset(w * 0.74f, h * 0.64f))
             drawCircle(btn, w * 0.065f, Offset(w * 0.61f, h * 0.72f))
         }
@@ -1300,17 +1300,12 @@ fun SettingsModal(
     var notesDraft by remember(activeGame?.id) { mutableStateOf(activeGame?.notes ?: "") }
     var slotRefresh by remember { mutableIntStateOf(0) }
     var cacheRefresh by remember { mutableIntStateOf(0) }
-    val accentHex = when (settings.themeId) {
-        1 -> Color(0xFF6B7280)
-        2 -> Color(0xFF5468E7)
-        3 -> Color(0xFF2FA875)
-        else -> Amy.Accent
-    }
+    val accentHex = Amy.Accent
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xD9050309))
+            .background(Color(0xD9050309).t())
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1456,21 +1451,21 @@ fun SettingsModal(
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(if (activeSlot == slot) Color(0xFF2C2640) else Color(0xFF13121A))
-                                            .border(1.dp, if (activeSlot == slot) Color(0xFF9A78E6) else Color(0xFF2A2736), RoundedCornerShape(8.dp))
+                                            .background(if (activeSlot == slot) Color(0xFF2C2640).t() else Color(0xFF13121A).t())
+                                            .border(1.dp, if (activeSlot == slot) Color(0xFF9A78E6).t() else Color(0xFF2A2736).t(), RoundedCornerShape(8.dp))
                                             .clickable { onSelectSlot(slot) }
                                             .padding(6.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Box(
-                                            modifier = Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF0B0A10)),
+                                            modifier = Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF0B0A10).t()),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             if (thumbBmp != null) {
                                                 Image(thumbBmp, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                             } else {
-                                                Text(if (hasSt) "Salvo" else "Vazio", color = Color(0xFF7D7990), fontSize = 10.sp)
+                                                Text(if (hasSt) "Salvo" else "Vazio", color = Color(0xFF7D7990).t(), fontSize = 10.sp)
                                             }
                                         }
                                         Text("Slot ${slot + 1}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -1574,16 +1569,16 @@ fun SettingsModal(
                                             singleLine = false,
                                             maxLines = 4,
                                             textStyle = TextStyle(color = Color.White, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
-                                            cursorBrush = SolidColor(Color(0xFF9A78E6)),
+                                            cursorBrush = SolidColor(Color(0xFF9A78E6).t()),
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .background(Color(0xFF111018), RoundedCornerShape(8.dp))
-                                                .border(1.dp, Color(0xFF2D2A3A), RoundedCornerShape(8.dp))
+                                                .background(Color(0xFF111018).t(), RoundedCornerShape(8.dp))
+                                                .border(1.dp, Color(0xFF2D2A3A).t(), RoundedCornerShape(8.dp))
                                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                                             decorationBox = { inner ->
                                                 if (cheatInput.isEmpty()) {
                                                     val hint = if (activeGame.sys == "gba") "Ex: 82025840 0044 ou XXXXXXXX YYYYYYYY" else "Ex: 010FF6C5 ou XXX-YYY-ZZZ"
-                                                    Text(hint, color = Color(0xFF6E6A80), fontSize = 11.sp)
+                                                    Text(hint, color = Color(0xFF6E6A80).t(), fontSize = 11.sp)
                                                 }
                                                 inner()
                                             }
@@ -1595,7 +1590,7 @@ fun SettingsModal(
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(Color(0xFF6B47B5))
+                                                .background(Color(0xFF6B47B5).t())
                                                 .clickable {
                                                     val code = cheatInput.trim()
                                                     if (code.isNotEmpty()) {
@@ -1608,11 +1603,11 @@ fun SettingsModal(
                                     }
                                     activeGame.cheats.forEachIndexed { idx, code ->
                                         Row(
-                                            modifier = Modifier.fillMaxWidth().background(Color(0xFF13121A), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 7.dp),
+                                            modifier = Modifier.fillMaxWidth().background(Color(0xFF13121A).t(), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 7.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(code, color = Color(0xFFD5C4FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                            Text(code, color = Color(0xFFD5C4FF).t(), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                                             Text("Remover", color = Color(0xFFFF6B84), fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable {
                                                 onUpdateGameMeta(activeGame.copy(cheats = activeGame.cheats.filterIndexed { i, _ -> i != idx }))
                                             })
@@ -1630,10 +1625,10 @@ fun SettingsModal(
                                         onUpdateGameMeta(activeGame.copy(notes = it))
                                     },
                                     textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                                    cursorBrush = SolidColor(Color(0xFF9A78E6)),
+                                    cursorBrush = SolidColor(Color(0xFF9A78E6).t()),
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                                     decorationBox = { inner ->
-                                        if (notesDraft.isEmpty()) Text("Anote senhas, objetivos ou onde parou...", color = Color(0xFF6E6A80), fontSize = 12.sp)
+                                        if (notesDraft.isEmpty()) Text("Anote senhas, objetivos ou onde parou...", color = Color(0xFF6E6A80).t(), fontSize = 12.sp)
                                         inner()
                                     }
                                 )
@@ -1665,7 +1660,7 @@ fun SettingsModal(
                         SetSectionCard {
                             Text(
                                 cartDesc,
-                                color = Color(0xFF9C98AE),
+                                color = Color(0xFF9C98AE).t(),
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             )
@@ -1744,7 +1739,7 @@ fun SettingsModal(
                                         fontSize = 12.sp,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(if (active) Color(0xFF6B47B5) else Color(0xFF262333))
+                                            .background(if (active) Color(0xFF6B47B5).t() else Color(0xFF262333).t())
                                             .clickable { onStartMappingKey(if (active) null else k) }
                                             .padding(horizontal = 12.dp, vertical = 8.dp)
                                     )
@@ -1791,7 +1786,7 @@ fun SettingsModal(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(12.dp)
                                 ) {
-                                    Text("Toque para trocar cores:", color = Color(0xFF9C98AE), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    Text("Toque para trocar cores:", color = Color(0xFF9C98AE).t(), fontSize = 12.sp, modifier = Modifier.weight(1f))
                                     for (idx in 0..3) {
                                         val c = settings.customPal.getOrElse(idx) { 0xFFFFFFFFL }
                                         Box(
@@ -1936,7 +1931,7 @@ fun SettingsModal(
                         SetSectionCard {
                             Text(
                                 "Uso: ROMs ${fmtSz(romB)} · Saves ${fmtSz(savB)} · States/Capas ${fmtSz(cacheB)}",
-                                color = Color(0xFF9C98AE),
+                                color = Color(0xFF9C98AE).t(),
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             )
@@ -1980,13 +1975,13 @@ fun SettingsModal(
                                     }
                                     val items = remember(logRefresh) { AppLog.all().take(40) }
                                     if (items.isEmpty()) {
-                                        Text("Nenhum evento registrado ainda.", color = Color(0xFF7D7990), fontSize = 11.sp)
+                                        Text("Nenhum evento registrado ainda.", color = Color(0xFF7D7990).t(), fontSize = 11.sp)
                                     } else {
                                         items.forEach { e ->
                                             val col = when (e.level) {
                                                 "ERROR" -> Color(0xFFFF6B84)
                                                 "WARN" -> Color(0xFFFFD23F)
-                                                else -> Color(0xFFB5AACF)
+                                                else -> Color(0xFFB5AACF).t()
                                             }
                                             Text(
                                                 "[${e.time}] ${e.level}: ${e.msg}",
@@ -2036,7 +2031,7 @@ fun ProfileModal(
     var nameDraft by remember(profile.name) { mutableStateOf(profile.name) }
 
     val badges = listOf(
-        Triple("Cartucho", Color(0xFF9A78E6), games.isNotEmpty()),
+        Triple("Cartucho", Color(0xFF9A78E6).t(), games.isNotEmpty()),
         Triple("Coleção", Color(0xFF4FD1C5), games.size >= 5),
         Triple("Maratona", Color(0xFFFFD23F), mins >= 30),
         Triple("Veterano", Color(0xFFFF7A9E), mins >= 120),
@@ -2059,7 +2054,7 @@ fun ProfileModal(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xD9050309))
+            .background(Color(0xD9050309).t())
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2332,7 +2327,7 @@ private fun TrainerCardFace(
             .clip(shape)
             .background(
                 Brush.linearGradient(
-                    listOf(Color(0xFF2D1756), Color(0xFF170C2E), Color(0xFF0C0618)),
+                    listOf(Color(0xFF2D1756).t(), Color(0xFF170C2E).t(), Color(0xFF0C0618).t()),
                     start = Offset.Zero,
                     end = Offset.Infinite
                 )
@@ -2343,7 +2338,7 @@ private fun TrainerCardFace(
                 // Guilhoché: anéis finos saindo do canto superior direito
                 for (i in 1..16) {
                     drawCircle(
-                        color = Color(0x0FC6A9FF),
+                        color = Color(0x0FC6A9FF).t(),
                         radius = h * 0.12f * i,
                         center = Offset(w * 1.02f, -h * 0.08f),
                         style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.1f)
@@ -2354,7 +2349,7 @@ private fun TrainerCardFace(
                     moveTo(w * 0.62f, h * 1.05f); lineTo(w * 0.78f, h * 0.42f); lineTo(w * 1.05f, h * 0.55f)
                     moveTo(w * 0.78f, h * 0.42f); lineTo(w * 0.96f, h * 1.05f)
                 }
-                drawPath(p, Color(0x14C6A9FF), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4f))
+                drawPath(p, Color(0x14C6A9FF).t(), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4f))
             }
             .drawWithContent {
                 drawContent()
@@ -2364,7 +2359,7 @@ private fun TrainerCardFace(
                 val h = size.height
                 drawRect(
                     Brush.linearGradient(
-                        listOf(Color.Transparent, Color(0x1AC6A9FF), Color(0x26FFE6A3), Color(0x1A7EE8FA), Color.Transparent),
+                        listOf(Color.Transparent, Color(0x1AC6A9FF).t(), Color(0x26FFE6A3), Color(0x1A7EE8FA), Color.Transparent),
                         start = Offset(w * (s - 0.35f), 0f),
                         end = Offset(w * (s + 0.05f), h)
                     )
@@ -2409,7 +2404,7 @@ private fun TrainerCardFace(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Brush.radialGradient(listOf(Color(0xFF3A2470), Color(0xFF120A22))))
+                            .background(Brush.radialGradient(listOf(Color(0xFF3A2470).t(), Color(0xFF120A22).t())))
                             .border(2.dp, Brush.linearGradient(listOf(Amy.GoldHi, Amy.Accent, Amy.GoldDeep)), RoundedCornerShape(18.dp)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -2425,10 +2420,10 @@ private fun TrainerCardFace(
                             .size(20.dp)
                             .clip(RoundedCornerShape(7.dp))
                             .background(Amy.Gold)
-                            .border(1.5.dp, Color(0xFF170C2E), RoundedCornerShape(7.dp)),
+                            .border(1.5.dp, Color(0xFF170C2E).t(), RoundedCornerShape(7.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        AmyGlyph(Glyph.Image, Color(0xFF170C2E), Modifier.size(11.dp))
+                        AmyGlyph(Glyph.Image, Color(0xFF170C2E).t(), Modifier.size(11.dp))
                     }
                 }
 
@@ -2451,7 +2446,7 @@ private fun TrainerCardFace(
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "LV $level",
-                            color = Color(0xFF1A1030),
+                            color = Color(0xFF1A1030).t(),
                             fontWeight = FontWeight.Black,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
@@ -2550,7 +2545,7 @@ private fun BadgeMedal(name: String, color: Color, unlocked: Boolean, modifier: 
                 }
                 drawPath(gem, Color(0x66FFFFFF))
             } else {
-                drawPath(hex, Color(0xFF6C6187), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
+                drawPath(hex, Color(0xFF6C6187).t(), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
             }
         }
         Text(name, color = if (unlocked) Amy.Text else Amy.TextDim, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -2561,12 +2556,12 @@ private fun BadgeMedal(name: String, color: Color, unlocked: Boolean, modifier: 
 // glitch = 1 desenha o logo final; valores maiores aumentam o deslocamento das faixas;
 // offsets (5 valores, em unidades do ícone) somam um tremor extra por faixa, usado na abertura.
 private val GemFacets: List<Pair<Color, FloatArray>> = listOf(
-    Color(0xFFB48CFF) to floatArrayOf(30.0f, 44.0f, 43.4f, 30.0f, 49.2f, 44.0f),
-    Color(0xFFE6D6FF) to floatArrayOf(43.4f, 30.0f, 64.6f, 30.0f, 58.8f, 44.0f, 49.2f, 44.0f),
-    Color(0xFF9466F2) to floatArrayOf(64.6f, 30.0f, 78.0f, 44.0f, 58.8f, 44.0f),
-    Color(0xFF7442DB) to floatArrayOf(30.0f, 44.0f, 49.2f, 44.0f, 54.0f, 80.0f),
-    Color(0xFF5A2BBE) to floatArrayOf(49.2f, 44.0f, 58.8f, 44.0f, 54.0f, 80.0f),
-    Color(0xFF3E1890) to floatArrayOf(58.8f, 44.0f, 78.0f, 44.0f, 54.0f, 80.0f)
+    Color(0xFFB48CFF).t() to floatArrayOf(30.0f, 44.0f, 43.4f, 30.0f, 49.2f, 44.0f),
+    Color(0xFFE6D6FF).t() to floatArrayOf(43.4f, 30.0f, 64.6f, 30.0f, 58.8f, 44.0f, 49.2f, 44.0f),
+    Color(0xFF9466F2).t() to floatArrayOf(64.6f, 30.0f, 78.0f, 44.0f, 58.8f, 44.0f),
+    Color(0xFF7442DB).t() to floatArrayOf(30.0f, 44.0f, 49.2f, 44.0f, 54.0f, 80.0f),
+    Color(0xFF5A2BBE).t() to floatArrayOf(49.2f, 44.0f, 58.8f, 44.0f, 54.0f, 80.0f),
+    Color(0xFF3E1890).t() to floatArrayOf(58.8f, 44.0f, 78.0f, 44.0f, 54.0f, 80.0f)
 )
 // Faixas horizontais: topo, base, deslocamento da gema, deslocamento e cor do "fantasma" colorido.
 private val GemBands = listOf(
@@ -2617,32 +2612,32 @@ fun PixelAvatarCanvas(idx: Int, modifier: Modifier) {
             drawRect(c, Offset(x * u, y * u), Size(w * u, h * u))
         when (idx % 4) {
             0 -> {
-                px(0, 0, 16, 16, Color(0xFF2D1F4D))
+                px(0, 0, 16, 16, Color(0xFF2D1F4D).t())
                 px(4, 2, 8, 3, Color(0xFFFF5A76))
                 px(3, 5, 10, 2, Color.White)
                 px(4, 7, 8, 5, Color(0xFFFFD6A5))
-                px(5, 8, 2, 2, Color(0xFF1A1230)); px(9, 8, 2, 2, Color(0xFF1A1230))
+                px(5, 8, 2, 2, Color(0xFF1A1230).t()); px(9, 8, 2, 2, Color(0xFF1A1230).t())
                 px(4, 12, 8, 4, Color(0xFF38B6FF))
             }
             1 -> {
                 px(0, 0, 16, 16, Color(0xFF162238))
                 px(3, 3, 10, 8, Color(0xFF8F9BB3))
-                px(4, 5, 8, 3, Color(0xFF120D1F))
+                px(4, 5, 8, 3, Color(0xFF120D1F).t())
                 px(5, 6, 2, 1, Color(0xFF4FF08A)); px(9, 6, 2, 1, Color(0xFF4FF08A))
                 px(7, 1, 2, 2, Color(0xFFFFD23F))
                 px(4, 11, 8, 4, Color(0xFF5E6B85))
             }
             2 -> {
-                px(0, 0, 16, 16, Color(0xFF1F1433))
-                px(3, 4, 10, 10, Color(0xFFE2D9FF))
-                px(5, 6, 2, 2, Color(0xFF1A1230)); px(9, 6, 2, 2, Color(0xFF1A1230))
+                px(0, 0, 16, 16, Color(0xFF1F1433).t())
+                px(3, 4, 10, 10, Color(0xFFE2D9FF).t())
+                px(5, 6, 2, 2, Color(0xFF1A1230).t()); px(9, 6, 2, 2, Color(0xFF1A1230).t())
                 px(6, 10, 4, 1, Color(0xFFFF5A76))
             }
             else -> {
-                px(0, 0, 16, 16, Color(0xFF1B1236))
-                px(4, 2, 8, 12, Color(0xFF9A78E6))
+                px(0, 0, 16, 16, Color(0xFF1B1236).t())
+                px(4, 2, 8, 12, Color(0xFF9A78E6).t())
                 px(5, 3, 6, 4, Color(0xFF9BBC0F))
-                px(5, 9, 2, 2, Color(0xFF1A1230))
+                px(5, 9, 2, 2, Color(0xFF1A1230).t())
                 px(10, 9, 2, 2, Color(0xFFFF5A76))
             }
         }

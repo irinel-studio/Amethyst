@@ -255,7 +255,7 @@ fun ControlsAndEditorOverlay(
                             }
                         }
                     ) {
-                        Text("AF", color = if (afHeld) Color(0xFFFFD23F) else Color(0xFFD5BEFF), fontWeight = FontWeight.Black, fontSize = 12.sp)
+                        Text("AF", color = if (afHeld) Color(0xFFFFD23F) else Color(0xFFD5BEFF).t(), fontWeight = FontWeight.Black, fontSize = 12.sp)
                     }
                 }
 
@@ -272,7 +272,7 @@ fun ControlsAndEditorOverlay(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (simpleStyle) Color(0x18FFFFFF) else Color(0xFF2B2437), RoundedCornerShape(999.dp))
+                            .background(if (simpleStyle) Color(0x18FFFFFF) else Color(0xFF2B2437).t(), RoundedCornerShape(999.dp))
                             .border(
                                 if (simpleStyle) 1.5.dp else 2.dp,
                                 if (simpleStyle) Color(0x55FFFFFF) else Color(0xFF555555),
@@ -399,8 +399,8 @@ fun ControlsAndEditorOverlay(
                                 .size(96.dp, 86.dp)
                         )
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF0A0714))
-                            .border(1.5.dp, Color(0xFF9A78E6), RoundedCornerShape(8.dp))
+                            .background(Color(0xFF0A0714).t())
+                            .border(1.5.dp, Color(0xFF9A78E6).t(), RoundedCornerShape(8.dp))
                             .clickable(enabled = !editMode) { buzz(); onSwitchPlayer() }
                     ) {
                         if (pipBitmap != null) {
@@ -479,7 +479,7 @@ fun ControlsAndEditorOverlay(
                                 }
                             }
                         ) {
-                            Text("⏪", color = Color(0xFFD5BEFF), fontWeight = FontWeight.Black, fontSize = 15.sp)
+                            Text("⏪", color = Color(0xFFD5BEFF).t(), fontWeight = FontWeight.Black, fontSize = 15.sp)
                         }
                     }
 
@@ -509,7 +509,7 @@ fun ControlsAndEditorOverlay(
                                 lineTo(size.width * 0.55f, size.height * 0.40f)
                                 close()
                             }
-                            drawPath(p, if (fastForward) Color(0xFFFFD23F) else Color(0xFF9A78E6))
+                            drawPath(p, if (fastForward) Color(0xFFFFD23F) else Color(0xFF9A78E6).t())
                         }
                     }
 
@@ -527,7 +527,7 @@ fun ControlsAndEditorOverlay(
                             val bh = size.height * 0.16f
                             for (i in 0..2) {
                                 val y = size.height * (0.16f + i * 0.27f)
-                                drawRoundRect(Color(0xFF9A78E6), Offset(0f, y), Size(size.width, bh), CornerRadius(99f, 99f))
+                                drawRoundRect(Color(0xFF9A78E6).t(), Offset(0f, y), Size(size.width, bh), CornerRadius(99f, 99f))
                             }
                         }
                     }
@@ -563,8 +563,8 @@ fun ControlsAndEditorOverlay(
                     .padding(top = 12.dp)
                     .offset { IntOffset(barOffset.x.roundToInt(), barOffset.y.roundToInt()) }
                     .widthIn(max = 580.dp)
-                    .background(Color(0xF218112C), RoundedCornerShape(18.dp))
-                    .border(2.dp, Color(0xFF5D4894), RoundedCornerShape(18.dp))
+                    .background(Color(0xF218112C).t(), RoundedCornerShape(18.dp))
+                    .border(2.dp, Color(0xFF5D4894).t(), RoundedCornerShape(18.dp))
                     .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
                 Row(
@@ -731,9 +731,9 @@ private fun Dpad3D(
                 tri(arm * 2.5f, h * 0.5f, (mask and 1) != 0, 3)
             }
         } else {
-        val bezelBrush = remember { Brush.verticalGradient(listOf(Color(0xFF4B3A7C), Color(0xFF2A1F47))) }
-        val capBrushNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
-        val capBrushPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
+        val bezelBrush = remember(AmyTheme.id) { Brush.verticalGradient(listOf(Color(0xFF4B3A7C).t(), Color(0xFF2A1F47).t())) }
+        val capBrushNormal = remember(AmyTheme.id) { Brush.verticalGradient(listOf(Color(0xFF9A76DC).t(), Color(0xFF6A46AC).t(), Color(0xFF583A94).t())) }
+        val capBrushPressed = remember(AmyTheme.id) { Brush.verticalGradient(listOf(Color(0xFF7D5EC0).t(), Color(0xFF51358A).t())) }
         val sheenBrush = remember { Brush.verticalGradient(listOf(Color(0x44FFFFFF), Color(0x00FFFFFF))) }
         val edgeBrush = remember { Brush.verticalGradient(listOf(Color(0x88FFFFFF), Color(0x00FFFFFF), Color(0x55000000))) }
 
@@ -759,11 +759,11 @@ private fun Dpad3D(
             val c = size.width / 2f
             val bezel = crossPath(c, full, full * 0.04f, 0f)
             drawPath(bezel, bezelBrush)
-            drawPath(bezel, Color(0xFF5A478F), style = Stroke(width = 2.dp.toPx()))
-            drawPath(crossPath(c, full, full * 0.015f, 0f), Color(0xFF130E1F))
+            drawPath(bezel, Color(0xFF5A478F).t(), style = Stroke(width = 2.dp.toPx()))
+            drawPath(crossPath(c, full, full * 0.015f, 0f), Color(0xFF130E1F).t())
             val depth = full * (0.055f - pr * 0.02f)
-            drawPath(crossPath(c, full, 0f, depth), Color(0xFF1E1438))
-            drawPath(crossPath(c, full, 0f, depth * 0.55f), Color(0xFF2B1D4D))
+            drawPath(crossPath(c, full, 0f, depth), Color(0xFF1E1438).t())
+            drawPath(crossPath(c, full, 0f, depth * 0.55f), Color(0xFF2B1D4D).t())
         }
 
         // Tampa roxa elevada (animada via GPU), mesma linguagem dos botões de ação
@@ -791,7 +791,7 @@ private fun Dpad3D(
             // Centro afundado
             val dishR = t * 0.34f
             drawCircle(
-                Brush.radialGradient(listOf(Color(0xFF3F2A70), Color(0xFF7A56BE)), Offset(c, c), dishR),
+                Brush.radialGradient(listOf(Color(0xFF3F2A70).t(), Color(0xFF7A56BE).t()), Offset(c, c), dishR),
                 radius = dishR,
                 center = Offset(c, c)
             )
@@ -813,7 +813,7 @@ private fun Dpad3D(
                     close()
                 }
                 drawPath(shape(0f, sh), Color(0x55FFFFFF))
-                drawPath(shape(0f, 0f), if (active) Color(0xFFF3EAFF) else Color(0xFF23183A))
+                drawPath(shape(0f, 0f), if (active) Color(0xFFF3EAFF).t() else Color(0xFF23183A).t())
             }
             val d = full * 0.335f
             tri(c, c - d, (mask and 4) != 0, 0)
@@ -881,7 +881,7 @@ private fun ActionButton3D(
     ) {
         Text(
             label,
-            color = Color(0xFF23183A),
+            color = Color(0xFF23183A).t(),
             fontWeight = FontWeight.Black,
             fontFamily = FontFamily.Monospace,
             fontSize = 24.sp
@@ -905,16 +905,16 @@ private fun Raised3D(
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
     val ty by animateFloatAsState(if (pressed) 0.04f else -0.05f, tween(60), label = "raised")
-    val wellBrush = remember { Brush.radialGradient(listOf(Color(0xFF1B1428), Color(0xFF0D0914))) }
-    val borderBrush = remember(active) {
+    val wellBrush = remember(AmyTheme.id) { Brush.radialGradient(listOf(Color(0xFF1B1428).t(), Color(0xFF0D0914).t())) }
+    val borderBrush = remember(active, AmyTheme.id) {
         Brush.verticalGradient(
             if (active) listOf(Color(0xFFFFD23F), Color(0xFFB8901F))
-            else listOf(Color(0xFF4B3A7C), Color(0xFF2A1F47))
+            else listOf(Color(0xFF4B3A7C).t(), Color(0xFF2A1F47).t())
         )
     }
-    val capNormal = remember { Brush.verticalGradient(listOf(Color(0xFF9A76DC), Color(0xFF6A46AC), Color(0xFF583A94))) }
-    val capPressed = remember { Brush.verticalGradient(listOf(Color(0xFF7D5EC0), Color(0xFF51358A))) }
-    val capActive = remember { Brush.verticalGradient(listOf(Color(0xFFB08AF0), Color(0xFF7D5EC0), Color(0xFF6A46AC))) }
+    val capNormal = remember(AmyTheme.id) { Brush.verticalGradient(listOf(Color(0xFF9A76DC).t(), Color(0xFF6A46AC).t(), Color(0xFF583A94).t())) }
+    val capPressed = remember(AmyTheme.id) { Brush.verticalGradient(listOf(Color(0xFF7D5EC0).t(), Color(0xFF51358A).t())) }
+    val capActive = remember(AmyTheme.id) { Brush.verticalGradient(listOf(Color(0xFFB08AF0).t(), Color(0xFF7D5EC0).t(), Color(0xFF6A46AC).t())) }
     val sheen = remember { Brush.verticalGradient(listOf(Color(0x44FFFFFF), Color(0x00FFFFFF))) }
     val edge = remember { Brush.verticalGradient(listOf(Color(0x88FFFFFF), Color(0x00FFFFFF), Color(0x55000000))) }
     val cap = when {
@@ -934,14 +934,14 @@ private fun Raised3D(
                 .fillMaxSize(inset)
                 .graphicsLayer { translationY = size.height * depth }
                 .clip(shape)
-                .background(Color(0xFF1E1438))
+                .background(Color(0xFF1E1438).t())
         )
         Box(
             modifier = Modifier
                 .fillMaxSize(inset)
                 .graphicsLayer { translationY = size.height * depth * 0.55f }
                 .clip(shape)
-                .background(Color(0xFF2B1D4D))
+                .background(Color(0xFF2B1D4D).t())
         )
         Box(
             modifier = Modifier
@@ -1011,7 +1011,7 @@ private fun ShoulderButton3D(
     ) {
         Text(
             label,
-            color = Color(0xFF23183A),
+            color = Color(0xFF23183A).t(),
             fontWeight = FontWeight.Black,
             fontFamily = FontFamily.Monospace,
             fontSize = 15.sp
@@ -1045,7 +1045,7 @@ private fun PillButton3D(
         inset = 0.88f,
         borderWidth = 2.dp
     ) {
-        Text(label, color = Color(0xFF23183A), fontWeight = FontWeight.Black, fontSize = 10.sp)
+        Text(label, color = Color(0xFF23183A).t(), fontWeight = FontWeight.Black, fontSize = 10.sp)
     }
 }
 

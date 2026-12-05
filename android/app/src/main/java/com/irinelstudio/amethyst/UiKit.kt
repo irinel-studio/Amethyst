@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,25 +42,59 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
+ * Tema de destaque escolhido em Ajustes → Sistema (0=Ametista, 1=Grafite, 2=Índigo, 3=Esmeralda).
+ * É estado do Compose: trocar o valor recolore o app inteiro na hora.
+ */
+object AmyTheme {
+    var id by androidx.compose.runtime.mutableIntStateOf(0)
+}
+
+/**
+ * Recolore um tom roxo do app para o tema atual. Só mexe em cores na faixa do roxo
+ * (matiz 230°–305°); dourado, verde, vermelho e as cores dos consoles ficam iguais.
+ */
+fun Color.t(): Color {
+    val id = AmyTheme.id
+    if (id == 0) return this
+    val hsv = FloatArray(3)
+    android.graphics.Color.RGBToHSV((red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt(), hsv)
+    if (hsv[0] < 230f || hsv[0] > 305f || hsv[1] < 0.08f) return this
+    when (id) {
+        1 -> { // Grafite: cinza neutro, levemente frio
+            hsv[0] = 220f
+            hsv[1] *= 0.12f
+            if (hsv[1] > 0.04f) hsv[2] *= 0.9f
+        }
+        2 -> hsv[0] -= 31f // Índigo
+        3 -> { // Esmeralda
+            hsv[0] -= 109f
+            if (hsv[1] > 0.3f) hsv[2] *= 0.82f
+        }
+    }
+    if (hsv[0] < 0f) hsv[0] += 360f
+    return Color(android.graphics.Color.HSVToColor((alpha * 255).toInt(), hsv))
+}
+
+/**
  * Paleta "Roxo Escuro" do Amethyst. Usada pelos menus e telas de navegação.
- * Os controles de gameplay (ControlsOverlay.kt) não usam este arquivo.
+ * As cores roxas passam por [t] e seguem o tema de destaque.
  */
 object Amy {
-    val BgDeep = Color(0xFF07040D)
-    val Bg = Color(0xFF0B0713)
-    val Panel = Color(0xFF110B1C)
-    val Surface = Color(0xFF181026)
-    val SurfaceHi = Color(0xFF221733)
-    val Stroke = Color(0xFF2B2040)
+    val BgDeep get() = Color(0xFF07040D).t()
+    val Bg get() = Color(0xFF0B0713).t()
+    val Panel get() = Color(0xFF110B1C).t()
+    val Surface get() = Color(0xFF181026).t()
+    val SurfaceHi get() = Color(0xFF221733).t()
+    val Stroke get() = Color(0xFF2B2040).t()
     val StrokeSoft = Color(0x14FFFFFF)
 
-    val Accent = Color(0xFF9B6CFF)
-    val AccentHi = Color(0xFFC6A9FF)
-    val AccentDeep = Color(0xFF4E2C9E)
+    val Accent get() = Color(0xFF9B6CFF).t()
+    val AccentHi get() = Color(0xFFC6A9FF).t()
+    val AccentDeep get() = Color(0xFF4E2C9E).t()
 
     val Text = Color(0xFFF4EFFF)
-    val TextDim = Color(0xFFA99DC6)
-    val TextMute = Color(0xFF6C6187)
+    val TextDim get() = Color(0xFFA99DC6).t()
+    val TextMute get() = Color(0xFF6C6187).t()
 
     val Gold = Color(0xFFE8C36A)
     val GoldHi = Color(0xFFFFE6A3)

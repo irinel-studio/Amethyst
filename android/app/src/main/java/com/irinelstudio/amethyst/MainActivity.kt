@@ -248,6 +248,7 @@ class MainActivity : ComponentActivity() {
         separateSharedSaves()
         // Abre já no perfil do console selecionado (antes abria com as opções gerais e salvava no GBC).
         settings = storage.loadSettings(settingsSys)
+        AmyTheme.id = settings.themeId
         profile = storage.loadProfile()
         applyPalette(settings)
         AppLog.info("Amethyst iniciado (${games.size} ROMs)")
@@ -286,6 +287,7 @@ class MainActivity : ComponentActivity() {
         })
 
         setContent {
+            androidx.compose.runtime.SideEffect { AmyTheme.id = settings.themeId }
             LaunchedEffect(toastSeq) {
                 if (toastVisible) {
                     delay(TOAST_MS.toLong())
@@ -314,10 +316,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            Box(modifier = Modifier.fillMaxSize().background(Color(0xFF07050D))) {
+            Box(modifier = Modifier.fillMaxSize().background(Color(0xFF07050D).t())) {
                 // Game View (always kept when inGame or editMode)
                 if (inGame || editMode) {
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color(0xFF090710))) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color(0xFF090710).t())) {
                         val density = LocalDensity.current
                         val wPx = with(density) { maxWidth.toPx() }
                         val hPx = with(density) { maxHeight.toPx() }
@@ -332,22 +334,22 @@ class MainActivity : ComponentActivity() {
                                     .fillMaxWidth()
                                     .fillMaxHeight(0.46f)
                                     .align(Alignment.BottomCenter)
-                                    .background(Color(0xFF120E1D))
+                                    .background(Color(0xFF120E1D).t())
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(1.dp)
                                         .align(Alignment.TopCenter)
-                                        .background(Color(0xFF2B2340))
+                                        .background(Color(0xFF2B2340).t())
                                 )
                             }
                         }
 
                         val bezelMod = if (settings.bezel) {
                             Modifier
-                                .background(Color(0xFF1C152B), RoundedCornerShape(12.dp))
-                                .border(2.dp, Color(0xFF5D4894), RoundedCornerShape(12.dp))
+                                .background(Color(0xFF1C152B).t(), RoundedCornerShape(12.dp))
+                                .border(2.dp, Color(0xFF5D4894).t(), RoundedCornerShape(12.dp))
                                 .padding(7.dp)
                         } else Modifier
 
@@ -428,7 +430,7 @@ class MainActivity : ComponentActivity() {
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp,
                                     modifier = Modifier
-                                        .background(Color(0xB80C0818), RoundedCornerShape(999.dp))
+                                        .background(Color(0xB80C0818).t(), RoundedCornerShape(999.dp))
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
@@ -441,19 +443,19 @@ class MainActivity : ComponentActivity() {
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 11.sp,
                                     modifier = Modifier
-                                        .background(Color(0xB8251A44), RoundedCornerShape(999.dp))
+                                        .background(Color(0xB8251A44).t(), RoundedCornerShape(999.dp))
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
                             if (settings.showClockBat && inGame && clockBatText.isNotEmpty()) {
                                 Text(
                                     clockBatText,
-                                    color = Color(0xFFD5BEFF),
+                                    color = Color(0xFFD5BEFF).t(),
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp,
                                     modifier = Modifier
-                                        .background(Color(0xB80C0818), RoundedCornerShape(999.dp))
+                                        .background(Color(0xB80C0818).t(), RoundedCornerShape(999.dp))
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
@@ -750,7 +752,7 @@ class MainActivity : ComponentActivity() {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0xFF07050D))
+                            .background(Color(0xFF07050D).t())
                             .clickable { showSplash = false },
                         contentAlignment = Alignment.Center
                     ) {
@@ -766,7 +768,7 @@ class MainActivity : ComponentActivity() {
                                         .graphicsLayer { alpha = glow }
                                         .background(
                                             androidx.compose.ui.graphics.Brush.radialGradient(
-                                                listOf(Color(0x807A4BE8), Color(0x2A5A2BBE), Color.Transparent)
+                                                listOf(Color(0x807A4BE8).t(), Color(0x2A5A2BBE).t(), Color.Transparent)
                                             )
                                         )
                                 )
@@ -794,12 +796,12 @@ class MainActivity : ComponentActivity() {
                                         fontFamily = FontFamily.Monospace, letterSpacing = 5.sp,
                                         modifier = Modifier.graphicsLayer { translationX = titleSplit * density })
                                 }
-                                Text(shown, color = Color(0xFFE6D6FF), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                Text(shown, color = Color(0xFFE6D6FF).t(), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
                                     fontFamily = FontFamily.Monospace, letterSpacing = 5.sp)
                             }
                             Text(
                                 "GAME BOY · COLOR · ADVANCE",
-                                color = Color(0xFF8E7FB5),
+                                color = Color(0xFF8E7FB5).t(),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 2.sp,
