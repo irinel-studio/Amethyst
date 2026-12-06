@@ -15,3 +15,8 @@ android/local.properties
 .DS_Store
 
 Roms/
+
+# Chaves de assinatura nunca vão para o repositório
+*.keystore
+*.jks
+*.p12

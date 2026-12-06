@@ -717,7 +717,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onPickPhoto = { pickProfilePhoto.launch("image/*") },
                         onExportPng = { totMs, lv, rank, favG ->
-                            exportTrainerCardPng(totMs, lv, rank, favG)
+                            exportPlayerCardPng(totMs, lv, rank, favG)
                         },
                         onExportBackup = {
                             val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
@@ -1404,7 +1404,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun exportTrainerCardPng(totMs: Long, lv: Int, rank: String, favG: GameMeta?) {
+    private fun exportPlayerCardPng(totMs: Long, lv: Int, rank: String, favG: GameMeta?) {
         scope.launch(Dispatchers.IO) {
             try {
                 val bmp = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
@@ -1416,7 +1416,7 @@ class MainActivity : ComponentActivity() {
                 p.style = Paint.Style.FILL; p.color = AndroidColor.parseColor("#2B1D4D")
                 c.drawRect(22f, 22f, 618f, 68f, p)
                 p.color = AndroidColor.parseColor("#FFD23F"); p.textSize = 20f; p.isFakeBoldText = true
-                c.drawText("AMETHYST • TRAINER CARD", 36f, 52f, p)
+                c.drawText("AMETHYST • CARTÃO DO JOGADOR", 36f, 52f, p)
                 p.color = AndroidColor.parseColor("#4FF08A")
                 c.drawText("LV.$lv  ${profile.id}", 455f, 52f, p)
                 p.color = AndroidColor.WHITE; p.textSize = 28f

@@ -207,7 +207,7 @@ fun AmethystHomeScreen(
     val lastGame = remember(games) { games.maxByOrNull { it.date } }
     val backdropPath = if (hubMode) (lastGame?.coverPath ?: "") else (activeGame?.coverPath ?: "")
     val backdrop = rememberDiskBitmap(backdropPath)
-    val level = remember(games) { trainerLevel(games) }
+    val level = remember(games) { playerLevel(games) }
 
     Row(
         modifier = Modifier
@@ -461,7 +461,7 @@ private fun NavRail(
             RailItem(Glyph.Library, "Jogos", selected == 1, onLibrary)
             RailItem(Glyph.Settings, "Ajustes", false, onSettings)
         }
-        // Avatar com nível: abre o Trainer Card
+        // Avatar com nível: abre o Cartão do Jogador
         Box(
             modifier = Modifier
                 .amyClick(onClick = onProfile)
@@ -980,6 +980,8 @@ private fun GameDetailPanel(
         )
         if (game.desc.isNotEmpty()) {
             Text(game.desc, color = Amy.TextDim, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
+            // A sinopse vem da Wikipédia (CC BY-SA): a licença pede a fonte junto do texto.
+            Text("Fonte: Wikipédia (CC BY-SA)", color = Amy.TextDim.copy(alpha = 0.7f), fontSize = 9.sp)
         }
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             if (game.year.isNotEmpty()) MetaStat("Ano", game.year)
@@ -2012,6 +2014,21 @@ fun SettingsModal(
                                 }
                             }
                         }
+
+                        SetSectionHeader("SOBRE, CRÉDITOS E LICENÇAS")
+                        SetSectionCard {
+                            SetCreditRow("Aviso legal", NINTENDO_DISCLAIMER)
+                            SetDivider()
+                            SetCreditRow("Licença do Amethyst", "© 2026 Irinel Studio. Software livre sob a GNU GPL versão 3 (GPLv3).")
+                            SetDivider()
+                            SetCreditRow("Filtro xBR", "Algoritmo por Hyllian; limiares de cor (hqx) por Maxim Stepin.")
+                            SetDivider()
+                            SetCreditRow("Filtro Scale2x", "Algoritmo de Andrea Mazzoleni.")
+                            SetDivider()
+                            SetCreditRow("Sinopses dos jogos", "Fonte: Wikipédia (CC BY-SA). Textos dos colaboradores da Wikipédia.")
+                            SetDivider()
+                            SetCreditRow("Bibliotecas AndroidX / Jetpack Compose", "© The Android Open Source Project. Licença Apache 2.0.")
+                        }
                     }
                 }
             }
@@ -2036,7 +2053,7 @@ fun ProfileModal(
 ) {
     val totMs = remember(games) { games.sumOf { it.playedMs } }
     val mins = totMs / 60000L
-    val lv = trainerLevel(games)
+    val lv = playerLevel(games)
     val xpPct = ((mins % 10) / 10f).coerceIn(0.08f, 1f)
     val rank = when {
         lv >= 40 -> "Lenda Retrô"
@@ -2106,7 +2123,7 @@ fun ProfileModal(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                TrainerCardFace(
+                PlayerCardFace(
                     profile = profile,
                     photo = photoBmp,
                     name = nameDraft,
@@ -2325,9 +2342,9 @@ fun ProfileModal(
     }
 }
 
-/** A face do Trainer Card: fundo com guilhoché, borda dourada, chip e brilho holográfico. */
+/** A face do Cartão do Jogador: fundo com guilhoché, borda dourada, chip e brilho holográfico. */
 @Composable
-private fun TrainerCardFace(
+private fun PlayerCardFace(
     profile: ProfileData,
     photo: ImageBitmap?,
     name: String,
@@ -2403,7 +2420,7 @@ private fun TrainerCardFace(
                 AmethystGemIcon(Modifier.size(20.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("AMETHYST", color = Amy.GoldHi, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
-                    AmyLabel("Trainer Card", Amy.TextDim)
+                    AmyLabel("Cartão do Jogador", Amy.TextDim)
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     AmyLabel("ID")
@@ -2509,15 +2526,15 @@ private fun TrainerCardFace(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
-                TrainerStat("$gamesCount", "Jogos")
-                TrainerStat(formatPlaytime(totalMs), "Tempo")
-                TrainerStat("$unlocked/6", "Insígnias")
+                PlayerStat("$gamesCount", "Jogos")
+                PlayerStat(formatPlaytime(totalMs), "Tempo")
+                PlayerStat("$unlocked/6", "Insígnias")
             }
         }
     }
 }
 
-/** Chip dourado de cartão, detalhe "premium" do Trainer Card. */
+/** Chip dourado de cartão, detalhe "premium" do Cartão do Jogador. */
 @Composable
 private fun CardChip(modifier: Modifier) {
     Canvas(modifier = modifier) {
@@ -2675,7 +2692,7 @@ private fun MetaStat(k: String, v: String) {
 }
 
 @Composable
-private fun TrainerStat(value: String, label: String) {
+private fun PlayerStat(value: String, label: String) {
     Column {
         Text(value, color = Amy.Text, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, maxLines = 1)
         AmyLabel(label, Amy.TextDim)
@@ -2779,6 +2796,24 @@ private fun SetPrefButton(title: String, subtitle: String? = null, danger: Boole
             }
         }
         Text("›", color = Amy.TextMute, fontSize = 18.sp, fontWeight = FontWeight.Light)
+    }
+}
+
+/** Aviso de não afiliação, mostrado em Configurações > Sistema e no README. */
+const val NINTENDO_DISCLAIMER =
+    "Este aplicativo não é afiliado, associado, autorizado ou endossado pela Nintendo Co., Ltd."
+
+/** Linha só de texto (sem toque) para a seção de créditos e licenças. */
+@Composable
+private fun SetCreditRow(title: String, body: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(title, color = Amy.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(body, color = Amy.TextDim, fontSize = 11.sp)
     }
 }
 

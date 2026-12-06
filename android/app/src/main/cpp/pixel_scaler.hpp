@@ -79,6 +79,7 @@ private:
     }
 
     // ---------- Scale2x (EPX) ----------
+    // Algoritmo Scale2x de Andrea Mazzoleni (derivado do EPX). Implementação própria.
     void scale2x(int w, int h) {
         const int ow = w * 2;
         for (int y = 0; y < h; ++y) {
@@ -100,6 +101,7 @@ private:
     }
 
     // ---------- xBR (detecção de bordas por diferença YUV) ----------
+    // Algoritmo xBR de Hyllian; limiares de cor YUV (48/7/6) do hqx de Maxim Stepin. Implementação própria.
     // Y, U e V empacotados num int32 (Y em 8 bits altos, U e V em 9 bits com sinal deslocado).
     void yuv(int w, int h) {
         const size_t n = static_cast<size_t>(pw_) * (h + 2 * P);

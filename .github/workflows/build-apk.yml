@@ -34,28 +34,25 @@ jobs:
           AMETHYST_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           AMETHYST_KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > /tmp/amethyst.p12
-            export AMETHYST_KEYSTORE=/tmp/amethyst.p12
+          # Sem a chave secreta, o build para aqui: o APK publicado é sempre assinado com a chave do dono.
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Secret KEYSTORE_B64 não configurado. O APK não será assinado nem publicado."
+            exit 1
           fi
-          gradle assembleRelease assembleDebug --no-daemon
+          echo "$KEYSTORE_B64" | base64 -d > /tmp/amethyst.p12
+          export AMETHYST_KEYSTORE=/tmp/amethyst.p12
+          gradle assembleRelease --no-daemon
+          rm -f /tmp/amethyst.p12
 
       - name: Rename APK
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk Amethyst-release.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk Amethyst-debug.apk
 
       - name: Upload Amethyst APK
         uses: actions/upload-artifact@v4
         with:
           name: Amethyst-APK
           path: Amethyst-release.apk
-
-      - name: Upload Amethyst Debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Amethyst-Debug-APK
-          path: Amethyst-debug.apk
 
       - name: Publish GitHub Release
         if: github.ref == 'refs/heads/main'

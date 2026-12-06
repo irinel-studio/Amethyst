@@ -1,5 +1,7 @@
 # Amethyst
 
+> **Aviso:** Este aplicativo não é afiliado, associado, autorizado ou endossado pela Nintendo Co., Ltd.
+
 Emulador portátil **100% nativo** para Android (**Game Boy**, **Game Boy Color** e **Game Boy Advance**), construído do zero em **C++17 (NDK)** + **AAudio** + **OpenGL ES 3.0** + **Kotlin (Jetpack Compose)**, com foco em compatibilidade, áudio cristalino e desempenho máximo em GPUs **ARM Mali** e dispositivos de entrada.
 
 ---
@@ -26,7 +28,7 @@ Emulador portátil **100% nativo** para Android (**Game Boy**, **Game Boy Color*
 - **Metadados e Capas Automáticas:** identificação de jogos pelo código interno da ROM (inclusive traduções/hacks), busca automática de capas (**Libretro Thumbnails**) e informações.
 - **Fast Forward até `10x` sem distorcer o áudio:** acelera o jogo em `2x`, `3x`, `4x`, `6x`, `8x` ou `10x` mantendo a música no ritmo e tom normais (`1x`), além de **Slow Motion (`0.5x`)** e **Rewind**.
 - **Cheats Salvos por Jogo:** suporte a **GameShark**, **CodeBreaker** e **Action Replay** no GBA e **GameShark / GameGenie** no GB/GBC, com entrada multi-linha persistida por jogo.
-- **Controles e Trainer Card:** botões 3D ou estilo **Simples**, suporte a **Gamepad físico**, **Editor de Layout** independente para retrato/paisagem, **55+ configurações** salvas por console e **Trainer Card** personalizável.
+- **Controles e Cartão do Jogador:** botões 3D ou estilo **Simples**, suporte a **Gamepad físico**, **Editor de Layout** independente para retrato/paisagem, **55+ configurações** salvas por console e **Cartão do Jogador** personalizável.
 
 ---
 
@@ -54,7 +56,7 @@ Emulador portátil **100% nativo** para Android (**Game Boy**, **Game Boy Color*
             │   ├── Models.kt                  # Persistência, Header Parser e Scraper
             │   ├── GameSurface.kt             # GLSurfaceView, EGL Mali e escala dinâmica
             │   ├── ControlsOverlay.kt         # Controles táteis 3D/Simples e Editor de Layout
-            │   ├── HomeScreens.kt             # Hub, Biblioteca, Configurações e Trainer Card
+            │   ├── HomeScreens.kt             # Hub, Biblioteca, Configurações e Cartão do Jogador
             │   └── MainActivity.kt            # Ciclo de vida, SAF, Saves e Gamepad físico
             └── res/                           # Ícone adaptativo e temas
 ```
@@ -72,6 +74,25 @@ Emulador portátil **100% nativo** para Android (**Game Boy**, **Game Boy Color*
 cd android
 gradle assembleRelease
 ```
+
+---
+
+## Licença
+
+Copyright (C) 2026 Irinel Studio.
+
+O Amethyst é software livre: você pode redistribuí-lo e/ou modificá-lo sob os termos da **GNU General Public License versão 3** (GPLv3), publicada pela Free Software Foundation. Veja o arquivo [`LICENSE`](LICENSE).
+
+---
+
+## Créditos e Licenças de Terceiros
+
+- **Filtro xBR:** algoritmo por Hyllian; limiares de cor (hqx) por Maxim Stepin. Implementação própria do Amethyst.
+- **Filtro Scale2x:** algoritmo de Andrea Mazzoleni. Implementação própria do Amethyst.
+- **Sinopses dos jogos:** obtidas da Wikipédia, sob licença CC BY-SA. O app mostra "Fonte: Wikipédia (CC BY-SA)" junto de cada sinopse.
+- **Bibliotecas AndroidX / Jetpack Compose:** © The Android Open Source Project, licença Apache 2.0.
+
+"Game Boy", "Game Boy Color", "Game Boy Advance" e "Nintendo" são marcas registradas da Nintendo, citadas apenas para identificar a plataforma compatível.
 
 ---
 

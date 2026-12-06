@@ -384,8 +384,8 @@ fun Modifier.amyEnter(index: Int, distance: Dp = 18.dp): Modifier = composed {
     }
 }
 
-/** Nível do perfil, mesma fórmula do Trainer Card. */
-fun trainerLevel(games: List<GameMeta>): Int {
+/** Nível do perfil, mesma fórmula do Cartão do Jogador. */
+fun playerLevel(games: List<GameMeta>): Int {
     val mins = games.sumOf { it.playedMs } / 60000L
     return (1 + (mins / 10).toInt() + games.size).coerceAtMost(99)
 }
