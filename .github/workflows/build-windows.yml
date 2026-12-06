@@ -2,7 +2,7 @@ name: Build Amethyst para Windows
 
 on:
   push:
-    branches: [ '4.0.0-versao-pc', 'claude/**' ]
+    branches: [ 'main', '4.0.0-versao-pc', 'claude/**' ]
     paths:
       - 'desktop/**'
       - 'android/app/src/main/cpp/**'
@@ -19,6 +19,8 @@ jobs:
   windows:
     name: Instalador .exe (Windows)
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -109,19 +111,19 @@ jobs:
         run: |
           $app = "desktop/build/compose/binaries/main-release/app/Amethyst"
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Compress-Archive -Path $app -DestinationPath "out/Amethyst-4.0.0-portatil.zip"
+          Compress-Archive -Path $app -DestinationPath "out/Amethyst-4.0.1-portatil.zip"
           # O WiX que o Compose baixou fica dentro de desktop/build.
           $candle = Get-ChildItem -Recurse desktop/build -Filter candle.exe | Select-Object -First 1
           if ($candle) { $env:PATH = "$($candle.DirectoryName);$env:PATH" }
           & "$env:JAVA_HOME/bin/jpackage.exe" --type exe --app-image $app --dest "$env:RUNNER_TEMP/exe" `
-            --name Amethyst --app-version 4.0.0 --vendor "Irinel Studio" `
+            --name Amethyst --app-version 4.0.1 --vendor "Irinel Studio" `
             --description "Emulador de Game Boy, Game Boy Color e Game Boy Advance" `
             --copyright "(c) 2026 Irinel Studio. Licenca GNU GPL v3." --license-file LICENSE `
             --win-dir-chooser --win-menu --win-menu-group Amethyst --win-shortcut --win-per-user-install `
             --win-upgrade-uuid 6f3d2c1e-8a4b-4e0f-9b7a-2d5c8e1f4a37
           if ($LASTEXITCODE -ne 0) { throw "jpackage falhou" }
           $exe = Get-ChildItem "$env:RUNNER_TEMP/exe/*.exe" | Select-Object -First 1
-          Copy-Item $exe.FullName "out/Amethyst-4.0.0-instalador.exe"
+          Copy-Item $exe.FullName "out/Amethyst-4.0.1-instalador.exe"
           Get-ChildItem out | Format-Table Name, Length
 
       - name: Enviar o .exe
@@ -129,6 +131,22 @@ jobs:
         with:
           name: Amethyst-Windows
           path: out/*
+
+      - name: Juntar o .exe na Release do APK (só na main)
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # A Release é criada pelo workflow do APK, para este mesmo commit: espera ela aparecer (até 20 min).
+          $tag = $null
+          for ($i = 0; $i -lt 40 -and -not $tag; $i++) {
+            $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.target_commitish == `"$env:GITHUB_SHA`") | .tag_name" | Select-Object -First 1
+            if (-not $tag) { Start-Sleep -Seconds 30 }
+          }
+          if (-not $tag) { Write-Host "::warning::a Release do APK não apareceu; o .exe ficou só no artefato"; exit 0 }
+          gh release upload $tag out/Amethyst-4.0.1-instalador.exe out/Amethyst-4.0.1-portatil.zip --clobber -R $env:GITHUB_REPOSITORY
+          Write-Host "Enviado para a Release $tag"
 
   linux-smoke:
     name: Teste rápido (abre a janela e roda ROMs de teste)
