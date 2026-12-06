@@ -733,6 +733,15 @@ void Bus::psg_write(u32 off, u16 v, bool can_trigger) {
 }
 
 void Bus::step_apu_32768(float& outL, float& outR) {
+    // Valor médio de cada canal DirectSound durante a janela de 512 ciclos (ver ds_sum_* em gba_core.hpp).
+    float avgA = (float)ds_a, avgB = (float)ds_b;
+    if (ds_sum_cyc > 0) {
+        const float inv = 1.0f / (float)ds_sum_cyc;
+        avgA = (float)ds_sum_a * inv;
+        avgB = (float)ds_sum_b * inv;
+    }
+    ds_sum_a = ds_sum_b = ds_sum_cyc = 0;
+
     if (!(io[0x84 >> 1] & 0x80)) {
         outL = outR = 0.0f;
         return;
@@ -846,14 +855,15 @@ void Bus::step_apu_32768(float& outL, float& outR) {
     pL *= ((float)((sndL >> 4) & 7) / 7.0f) * 0.085f * psgScale;
     pR *= ((float)(sndL & 7) / 7.0f) * 0.085f * psgScale;
 
+    // Valor médio de cada canal DirectSound durante a janela de 512 ciclos (ver ds_sum_* em gba_core.hpp).
     float dsL = 0.0f, dsR = 0.0f;
     if (sndH & 0x0300) {
-        float a = (sndH & 0x0004) ? (ds_a * (0.85f / 128.0f)) : (ds_a * (0.425f / 128.0f));
+        float a = (sndH & 0x0004) ? (avgA * (0.85f / 128.0f)) : (avgA * (0.425f / 128.0f));
         if (sndH & 0x0200) dsL += a;
         if (sndH & 0x0100) dsR += a;
     }
     if (sndH & 0x3000) {
-        float b = (sndH & 0x0008) ? (ds_b * (0.85f / 128.0f)) : (ds_b * (0.425f / 128.0f));
+        float b = (sndH & 0x0008) ? (avgB * (0.85f / 128.0f)) : (avgB * (0.425f / 128.0f));
         if (sndH & 0x2000) dsL += b;
         if (sndH & 0x1000) dsR += b;
     }
@@ -2042,13 +2052,23 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
                 c += cpu.step();
             } while (c < 24 && !bus.halted && !cpu.idle_);
         }
+        // Valor do DAC DirectSound antes deste trecho: os estouros de timer acontecem dentro dele (no fim,
+        // quando a CPU estava parada esperando o timer), então o valor antigo vale para os ciclos do trecho.
+        const s32 dsPrevA = bus.ds_a, dsPrevB = bus.ds_b;
         if (bus.active_timers_mask) bus.tick_timers(c);
         advance_video(c, skipRender);
         frame_cycles_ += c;
 
         // APU 32768 Hz exata: 16777216 Hz / 512 ciclos = 32768 Hz
-        apu_cyc_acc_ += c;
-        while (apu_cyc_acc_ >= 512) {
+        int apuRem = c;
+        while (apuRem > 0) {
+            const int take = std::max(0, std::min(apuRem, 512 - apu_cyc_acc_));
+            bus.ds_sum_a += dsPrevA * take;
+            bus.ds_sum_b += dsPrevB * take;
+            bus.ds_sum_cyc += take;
+            apu_cyc_acc_ += take;
+            apuRem -= take;
+            if (apu_cyc_acc_ < 512) break;
             apu_cyc_acc_ -= 512;
             float sL = 0.0f, sR = 0.0f;
             bus.step_apu_32768(sL, sR);
