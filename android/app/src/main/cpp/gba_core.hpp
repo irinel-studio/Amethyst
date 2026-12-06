@@ -91,12 +91,19 @@ public:
     u8                      fifo_a_rd = 0, fifo_a_wr = 0, fifo_a_cnt = 0;
     u8                      fifo_b_rd = 0, fifo_b_wr = 0, fifo_b_cnt = 0;
     s8                      ds_a = 0, ds_b = 0;
+    // Amostra anterior de cada canal (a que estava no DAC antes do último estouro do timer).
+    // Serve para ligar uma amostra à outra em linha reta em vez de "degraus" (ver ds_interp_avg).
+    s8                      ds_prev_a = 0, ds_prev_b = 0;
     // Soma de ds_a/ds_b ponderada pelos ciclos dentro da janela atual de 512 ciclos (1 amostra de 32768 Hz).
     // O som do jogo sai do FIFO num ritmo próprio (ex.: 13379 Hz) que não divide 32768 Hz; pegar só o valor
     // do instante do tique faz cada amostra durar 2 ou 3 tiques de forma irregular e gera chiado/aspereza.
     // Com a média no tempo, cada amostra conta exatamente pelo tempo em que ficou no DAC.
-    s32                     ds_sum_a = 0, ds_sum_b = 0;
+    float                   ds_sum_a = 0.0f, ds_sum_b = 0.0f;
     s32                     ds_sum_cyc = 0;
+    // Valor médio do canal DirectSound (0=A, 1=B) nos próximos `cycles` ciclos, ligando a amostra anterior
+    // à atual em linha reta conforme o timer avança. Os degraus do DAC (cada amostra parada até a próxima)
+    // criam cópias espelhadas da música acima de ~6 kHz (o chiado); a interpolação linear as corta ~25 dB.
+    float ds_interp_avg(int ch, int cycles) const;
     u8                      wave_ram[32]{};
     struct PsgCh {
         bool on = false;
