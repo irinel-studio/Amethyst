@@ -52,7 +52,8 @@ compose.desktop {
             version.set("7.6.0")
             configurationFiles.from(project.file("proguard-rules.pro"))
             obfuscate.set(false)
-            optimize.set(true)
+            // Só remove o que não é usado: a "otimização" do ProGuard quebra as coroutines do Kotlin.
+            optimize.set(false)
         }
 
         nativeDistributions {
