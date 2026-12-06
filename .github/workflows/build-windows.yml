@@ -55,15 +55,15 @@ jobs:
 
       - name: Gerar o instalador e a versão portátil
         working-directory: desktop
-        run: gradle packageExe createDistributable --no-daemon
+        run: gradle packageReleaseExe createReleaseDistributable --no-daemon
 
       - name: Montar os arquivos
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          $exe = Get-ChildItem desktop/build/compose/binaries/main/exe/*.exe | Select-Object -First 1
+          $exe = Get-ChildItem desktop/build/compose/binaries/main-release/exe/*.exe | Select-Object -First 1
           Copy-Item $exe.FullName "out/Amethyst-4.0.0-instalador.exe"
-          Compress-Archive -Path desktop/build/compose/binaries/main/app/Amethyst -DestinationPath "out/Amethyst-4.0.0-portatil.zip"
+          Compress-Archive -Path desktop/build/compose/binaries/main-release/app/Amethyst -DestinationPath "out/Amethyst-4.0.0-portatil.zip"
           Get-ChildItem out | Format-Table Name, Length
 
       - name: Enviar o .exe
@@ -96,7 +96,7 @@ jobs:
 
       - name: Montar o app
         working-directory: desktop
-        run: gradle createDistributable --no-daemon
+        run: gradle createReleaseDistributable --no-daemon
 
       - name: Abrir a biblioteca e duas ROMs de teste (homebrew livres), com capturas de tela
         run: |
@@ -104,7 +104,7 @@ jobs:
           mkdir -p /tmp/roms shots
           curl -sL -o /tmp/roms/cpu_instrs.gb https://raw.githubusercontent.com/retrio/gb-test-roms/master/cpu_instrs/cpu_instrs.gb
           curl -sL -o /tmp/roms/arm.gba https://raw.githubusercontent.com/jsmolka/gba-tests/master/arm/arm.gba
-          APP=desktop/build/compose/binaries/main/app/Amethyst/bin/Amethyst
+          APP=desktop/build/compose/binaries/main-release/app/Amethyst/bin/Amethyst
           export DISPLAY=:99
           # O servidor não tem placa de vídeo: o Compose desenha pela CPU.
           export SKIKO_RENDER_API=SOFTWARE

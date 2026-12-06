@@ -31,6 +31,20 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.irinelstudio.amethyst.desktop.MainKt"
+        // Memória: o coletor Serial usa menos RAM e menos threads que o G1 padrão, e o app é pequeno.
+        jvmArgs += listOf(
+            "-XX:+UseSerialGC",
+            "-Xms32m",
+            "-Xmx384m",
+            "-Dfile.encoding=UTF-8",
+        )
+
+        buildTypes.release.proguard {
+            // Tira do pacote as classes que o app não usa (os ícones do Material são a maior parte).
+            configurationFiles.from(project.file("proguard-rules.pro"))
+            obfuscate.set(false)
+            optimize.set(true)
+        }
 
         nativeDistributions {
             // amethyst.dll (núcleos em C++) entra aqui: resources/windows/amethyst.dll.

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.irinelstudio.amethyst.AmethystSplash
 import com.irinelstudio.amethyst.AmethystStorage
 import com.irinelstudio.amethyst.GameMeta
 import com.irinelstudio.amethyst.MetadataScraper
@@ -74,6 +75,7 @@ class AppState(val settings: DesktopSettings) {
     }
 
     var toastSeq by mutableStateOf(0)
+    var showSplash by mutableStateOf(true)
 
     fun showToast(msg: String) {
         toast = msg to System.currentTimeMillis()
@@ -379,5 +381,6 @@ fun AppRoot(app: AppState, toggleFullscreen: () -> Unit) {
             Screen.Game -> GameScreen(app, toggleFullscreen)
         }
         ToastHost(app, Modifier.align(Alignment.TopCenter))
+        AmethystSplash(app.showSplash) { app.showSplash = false }
     }
 }
