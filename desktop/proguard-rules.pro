@@ -11,3 +11,6 @@
 -dontwarn org.jetbrains.skiko.**
 -dontwarn org.slf4j.**
 -dontnote **
+-dontwarn kotlinx.datetime.**
+-dontwarn kotlinx.serialization.**
+-ignorewarnings
