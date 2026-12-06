@@ -21,6 +21,11 @@ public:
     int sampleRate() const { return sampleRate_; }
     int available() const;
     int prebufferFrames() const { return static_cast<int>(prebufferFrames_); }
+    // Correção fina de ritmo (±0,5%) para o buffer ficar sempre perto do alvo. O relógio da placa de som
+    // nunca bate exatamente com o relógio que cadencia os quadros; sem isso o buffer vai enchendo (e o
+    // render() pula ~100 ms de som de uma vez: o som "acelera") ou esvaziando (silêncio curto: estalo).
+    // > 1 = buffer cheio demais, gerar menos amostras; < 1 = buffer baixo, gerar mais.
+    double rateCorrection() const;
     bool isActive() const { return active_.load(std::memory_order_relaxed) && !paused_.load(std::memory_order_relaxed); }
 
     // Mistura numFrames quadros estéreo intercalados em out (usado pelo callback do sistema de som).

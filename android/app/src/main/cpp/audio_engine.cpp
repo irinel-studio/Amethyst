@@ -91,6 +91,14 @@ int AudioEngine::available() const {
     return static_cast<int>((w - r) & kBufMask);
 }
 
+double AudioEngine::rateCorrection() const {
+    if (!isActive()) return 1.0;
+    const double target = static_cast<double>(prebufferFrames_) + sampleRate_ / 120.0;
+    double dev = (static_cast<double>(available()) - target) / target;
+    if (dev > 1.0) dev = 1.0; else if (dev < -1.0) dev = -1.0;
+    return 1.0 + 0.005 * dev;
+}
+
 void AudioEngine::pushSample(float l, float r) {
     if (recOn_.load(std::memory_order_relaxed)) {
         const uint32_t rw = recW_.load(std::memory_order_relaxed);
