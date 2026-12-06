@@ -102,16 +102,22 @@ bool Bus::load_rom(std::vector<u8> data) {
     if (data.size() < 192 || data.size() > 0x2000000) return false;
     rom = std::move(data);
     save_kind = 0;
+    // Procura byte a byte: nas ROMs originais a marca fica alinhada em 4 bytes, mas em
+    // traduções e hacks recompilados (ex.: FireRed PT-BR) ela pode cair em qualquer posição.
+    // Antes só olhava de 4 em 4; sem achar a marca, o FireRed ficava com SRAM no lugar do
+    // Flash: "arquivo de salvamento corrompido" e "SALVANDO..." sem fim.
     auto has_tag = [&](const char* tag) -> bool {
-        size_t n = std::strlen(tag);
-        for (size_t i = 0; i + n <= rom.size(); i += 4)
-            if (std::memcmp(&rom[i], tag, n) == 0) return true;
-        return false;
+        const size_t n = std::strlen(tag);
+        return std::search(rom.begin(), rom.end(), tag, tag + n) != rom.end();
     };
-    if (has_tag("FLASH1M_V")) { save_kind = 2; flash.assign(128 * 1024, 0xFF); }
+    // Jogos conhecidos por código (cabeçalho 0xAC), para quando a marca foi apagada no hack.
+    auto code_is = [&](const char* c3) { return rom.size() >= 0xB0 && std::memcmp(&rom[0xAC], c3, 3) == 0; };
+    const bool pokemon_flash = code_is("BPR") || code_is("BPG") || code_is("BPE") || code_is("AXV") || code_is("AXP");
+    if (has_tag("FLASH1M_V") || pokemon_flash) { save_kind = 2; flash.assign(128 * 1024, 0xFF); }
     else if (has_tag("FLASH512_V") || has_tag("FLASH_V")) { save_kind = 1; flash.assign(64 * 1024, 0xFF); }
     else flash.clear();
-    has_eeprom_ = has_tag("EEPROM_V");
+    // Um chip só: se o jogo usa Flash, uma palavra "EEPROM_V" solta no hack não vale.
+    has_eeprom_ = save_kind == 0 && has_tag("EEPROM_V");
     // O jogo diz qual chip de save usa (biblioteca da Nintendo gravada na ROM).
     save_detected_ = save_kind != 0 || has_eeprom_ || has_tag("SRAM_V") || has_tag("SRAM_F_V");
     rom_eeprom_ = has_eeprom_; rom_save_kind_ = save_kind;
