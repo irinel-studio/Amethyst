@@ -28,6 +28,8 @@ class DesktopSettings {
     var pauseOnFocusLoss = true
     var romFolder = ""
     var recent = mutableListOf<String>()
+    /** Tecla de cada ação (código de tecla do Compose). Veja [Bindings]. */
+    val keys: MutableMap<String, Long> = Bindings.defaults().toMutableMap()
     var windowW = 1100
     var windowH = 760
 
@@ -51,6 +53,7 @@ class DesktopSettings {
         p["recent"] = recent.joinToString("\n")
         p["windowW"] = windowW.toString()
         p["windowH"] = windowH.toString()
+        keys.forEach { (action, code) -> p["key.$action"] = code.toString() }
         runCatching { AppDirs.settingsFile.outputStream().use { p.store(it, "Amethyst") } }
     }
 
@@ -74,6 +77,7 @@ class DesktopSettings {
             s.recent = str("recent")?.split("\n")?.filter { it.isNotBlank() }?.toMutableList() ?: mutableListOf()
             s.windowW = str("windowW")?.toIntOrNull()?.coerceIn(480, 8000) ?: s.windowW
             s.windowH = str("windowH")?.toIntOrNull()?.coerceIn(360, 8000) ?: s.windowH
+            Bindings.actions.forEach { a -> str("key.${a.id}")?.toLongOrNull()?.let { s.keys[a.id] = it } }
             return s
         }
     }

@@ -150,7 +150,7 @@ fun HomeScreen(app: AppState) {
                     items(lib, key = { it.file.absolutePath }) { GameCard(it) { app.play(it) } }
                 }
             }
-            ControlsHint()
+            ControlsHint(app)
         }
         if (showSettings) SettingsPanel(app) { showSettings = false }
     }
@@ -207,15 +207,19 @@ private fun GameCard(entry: RomEntry, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ControlsHint() {
+private fun ControlsHint(app: AppState) {
+    @Suppress("UNUSED_VARIABLE") val v = app.settingsVersion
+    val k = app.settings.keys
+    fun n(id: String) = Bindings.keyName(k[id]).removePrefix("Seta para ").replaceFirstChar { it.uppercase() }
     Row(
         Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).background(Amy.Panel)
             .border(1.dp, Amy.StrokeSoft, RoundedCornerShape(10.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         listOf(
-            "Setas" to "Direções", "X / Z" to "A / B", "Enter" to "Start", "Backspace" to "Select",
-            "A / S" to "L / R", "Espaço" to "Acelerar", "R" to "Voltar no tempo",
+            "${n("up")} ${n("down")} ${n("left")} ${n("right")}" to "Direções", "${n("a")} / ${n("b")}" to "A / B",
+            n("start") to "Start", n("select") to "Select", "${n("l")} / ${n("r")}" to "L / R",
+            n("fast") to "Acelerar", n("rewind") to "Voltar no tempo",
             "F5 / F8" to "Salvar / carregar estado", "Esc" to "Pausar", "F11" to "Tela cheia"
         ).forEach { (k, v) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -427,9 +431,46 @@ fun SettingsPanel(app: AppState, onClose: () -> Unit) {
                 s.pauseOnFocusLoss = it; app.changed()
             }
             Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SectionTitle("Teclado")
+                Spacer(Modifier.weight(1f))
+                Text("Restaurar padrão", color = Amy.AccentHi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { app.capturing = null; app.resetKeys() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+            Text("Clique numa ação e aperte a tecla nova. Esc cancela.", color = Amy.TextMute, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            Bindings.actions.forEach { a -> KeyRow(a.label, Bindings.keyName(s.keys[a.id]), app.capturing == a.id) {
+                app.capturing = if (app.capturing == a.id) null else a.id
+            } }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Teclas fixas: Esc ou P pausa, F5 salva o estado, F8 carrega, F6/F7 trocam o espaço, F2 reinicia, F11 ou Alt+Enter deixa em tela cheia.",
+                color = Amy.TextMute, fontSize = 12.sp, lineHeight = 17.sp
+            )
+            Text(
+                "Controle de Xbox: direcional ou analógico, B = A, A = B, Start, Back = Select, LB/RB = L/R, RT acelera, LT volta no tempo, Y/X = turbo.",
+                color = Amy.TextMute, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp)
+            )
+            Spacer(Modifier.height(14.dp))
             SectionTitle("Pastas")
             Text("Saves e estados ficam em: ${AppDirs.root.absolutePath}", color = Amy.TextMute, fontSize = 12.sp)
         }
+    }
+}
+
+@Composable
+private fun KeyRow(label: String, keyName: String, waiting: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (waiting) Amy.AccentDeep else Amy.Surface)
+            .border(1.dp, if (waiting) Amy.Accent else Amy.Stroke, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = Amy.Text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(if (waiting) "Aperte uma tecla…" else keyName, color = if (waiting) Color.White else Amy.AccentHi,
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

@@ -106,14 +106,28 @@ jobs:
           curl -sL -o /tmp/roms/arm.gba https://raw.githubusercontent.com/jsmolka/gba-tests/master/arm/arm.gba
           APP=desktop/build/compose/binaries/main/app/Amethyst/bin/Amethyst
           export DISPLAY=:99
+          # O servidor não tem placa de vídeo: o Compose desenha pela CPU.
+          export SKIKO_RENDER_API=SOFTWARE
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
           sleep 2
-          shot() { $APP "$1" > "shots/$2.log" 2>&1 & PID=$!; sleep "$3"; import -window root "shots/$2.png"; kill $PID || true; wait $PID || true; }
-          shot "" biblioteca 8
+          FAIL=0
+          shot() {
+            $APP "$1" > "shots/$2.log" 2>&1 & PID=$!
+            sleep "$3"
+            if ! kill -0 $PID 2>/dev/null; then echo "::error::O app fechou sozinho ($2)"; FAIL=1; fi
+            import -window root "shots/$2.png"
+            kill $PID 2>/dev/null; wait $PID; CODE=$?
+            # 143 = fechado pelo kill (normal). 134 = abort, que indica erro ao fechar.
+            if [ $CODE -ne 143 ] && [ $CODE -ne 0 ]; then echo "::error::Saída inesperada $CODE ($2)"; FAIL=1; fi
+          }
+          shot "" biblioteca 10
           shot /tmp/roms/cpu_instrs.gb gb 25
           shot /tmp/roms/arm.gba gba 12
           ls -la shots
-          cat shots/*.log
+          for f in shots/*.log; do echo "== $f"; cat "$f"; done
+          # Miniaturas no log, para conferir a imagem sem baixar o artefato.
+          for f in shots/*.png; do echo "== $f"; convert "$f" -resize 800x -quality 70 jpg:- | base64 -w0; echo; done
+          exit $FAIL
 
       - uses: actions/upload-artifact@v4
         if: always()

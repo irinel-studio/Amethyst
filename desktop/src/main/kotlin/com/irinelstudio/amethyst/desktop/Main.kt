@@ -36,6 +36,30 @@ class AppState(val settings: DesktopSettings) {
     var fullscreen by mutableStateOf(false)
     var settingsVersion by mutableStateOf(0)
     var stateSlot by mutableStateOf(0)
+    /** Ação esperando uma tecla nova (tela de trocar teclas). */
+    var capturing by mutableStateOf<String?>(null)
+
+    /** Tecla -> (é direção, bit). Refeito quando o jogador troca uma tecla. */
+    var keyBits: Map<Long, Pair<Boolean, Int>> = Bindings.toBits(settings.keys)
+        private set
+
+    fun assignKey(action: String, code: Long) {
+        // Uma tecla só faz uma coisa: se ela já era de outra ação, as duas trocam de lugar.
+        val old = settings.keys[action]
+        settings.keys.entries.firstOrNull { it.key != action && it.value == code }?.let { other ->
+            if (old != null) settings.keys[other.key] = old else settings.keys.remove(other.key)
+        }
+        settings.keys[action] = code
+        keyBits = Bindings.toBits(settings.keys)
+        changed()
+    }
+
+    fun resetKeys() {
+        settings.keys.clear()
+        settings.keys.putAll(Bindings.defaults())
+        keyBits = Bindings.toBits(settings.keys)
+        changed()
+    }
 
     fun showToast(msg: String) {
         toast = msg to System.currentTimeMillis()
@@ -108,29 +132,15 @@ fun chooseFolder(current: String): File? {
     return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }
 
-/** Teclas padrão. Os bits seguem Emulator.DIR_* e Emulator.BTN_*. */
-object KeyMap {
-    val dirs = mapOf(
-        Key.DirectionRight to Emulator.DIR_RIGHT,
-        Key.DirectionLeft to Emulator.DIR_LEFT,
-        Key.DirectionUp to Emulator.DIR_UP,
-        Key.DirectionDown to Emulator.DIR_DOWN,
-    )
-    val btns = mapOf(
-        Key.X to Emulator.BTN_A,
-        Key.Z to Emulator.BTN_B,
-        Key.Backspace to Emulator.BTN_SELECT,
-        Key.Enter to Emulator.BTN_START,
-        Key.S to Emulator.BTN_R,
-        Key.A to Emulator.BTN_L,
-        Key.Spacebar to Emulator.FAST,
-        Key.R to Emulator.REWIND,
-        Key.C to Emulator.TURBO_A,
-        Key.V to Emulator.TURBO_B,
-    )
-}
-
 fun handleKey(app: AppState, e: KeyEvent, toggleFullscreen: () -> Unit): Boolean {
+    // Trocando uma tecla nas configurações: a próxima tecla apertada vira a nova tecla da ação.
+    app.capturing?.let { action ->
+        if (e.type == KeyEventType.KeyDown) {
+            if (e.key != Key.Escape) app.assignKey(action, e.key.keyCode)
+            app.capturing = null
+        }
+        return true
+    }
     if (app.screen != Screen.Game) {
         if (e.type == KeyEventType.KeyDown && e.key == Key.F11) {
             toggleFullscreen(); return true
@@ -140,16 +150,14 @@ fun handleKey(app: AppState, e: KeyEvent, toggleFullscreen: () -> Unit): Boolean
     val emu = app.emu
     val down = e.type == KeyEventType.KeyDown
     if (e.type != KeyEventType.KeyDown && e.type != KeyEventType.KeyUp) return false
+    val bits = app.keyBits
     // Alt+Enter também alterna a tela cheia, como em muitos jogos de PC.
     if (down && e.key == Key.Enter && e.isAltPressed) {
         toggleFullscreen(); return true
     }
-    KeyMap.dirs[e.key]?.let { bit ->
-        emu.keyDirs = if (down) emu.keyDirs or bit else emu.keyDirs and bit.inv()
-        return true
-    }
-    KeyMap.btns[e.key]?.let { bit ->
-        emu.keyBtns = if (down) emu.keyBtns or bit else emu.keyBtns and bit.inv()
+    bits[e.key.keyCode]?.let { (isDir, bit) ->
+        if (isDir) emu.keyDirs = if (down) emu.keyDirs or bit else emu.keyDirs and bit.inv()
+        else emu.keyBtns = if (down) emu.keyBtns or bit else emu.keyBtns and bit.inv()
         return true
     }
     if (!down) return false
@@ -172,6 +180,8 @@ fun main(args: Array<String>) {
     val app = AppState(settings)
     app.refreshLibrary()
     // "Abrir com" do Windows ou arrastar a ROM em cima do Amethyst.exe: o caminho chega como argumento.
+    // Salva o jogo mesmo se o Windows fechar o programa sem passar pela janela (desligar, sair da conta).
+    Runtime.getRuntime().addShutdownHook(Thread { runCatching { app.emu.shutdown() } })
     args.map(::File).firstOrNull { RomFiles.isRom(it) }?.let { app.play(RomFiles.describe(it)) }
 
     application {

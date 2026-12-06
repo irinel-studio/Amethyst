@@ -160,6 +160,12 @@ void stopEmuThread() {
     gEmuThreadQuit.store(false, std::memory_order_release);
 }
 
+// Se o processo terminar sem chamar shutdown(), a thread ainda estaria rodando quando os globais
+// fossem destruídos (o que derruba o programa). Este guarda para a thread antes disso.
+struct ThreadGuard {
+    ~ThreadGuard() { stopEmuThread(); }
+} gThreadGuard;
+
 jbyteArray toJava(JNIEnv* env, const uint8_t* data, size_t size) {
     if (!data || !size) return nullptr;
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(size));
