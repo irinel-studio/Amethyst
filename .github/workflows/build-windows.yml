@@ -55,8 +55,8 @@ jobs:
 
       - name: Montar o app e baixar o WiX (ferramenta do instalador)
         working-directory: desktop
-        # packageReleaseExe também monta a pasta do app (createReleaseDistributable).
-        run: gradle packageReleaseExe --no-daemon
+        # packageReleaseExe baixa o WiX; createReleaseDistributable monta a pasta do app.
+        run: gradle packageReleaseExe createReleaseDistributable --no-daemon
 
       - name: Cache de classes do Java (CDS), para abrir rápido já na 1ª vez
         shell: pwsh
