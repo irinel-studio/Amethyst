@@ -62,15 +62,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.0.7-build${GITHUB_RUN_NUMBER}"
+          TAG="v3.0.8-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 3.0.7 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 3.0.8 (build ${GITHUB_RUN_NUMBER})
 
-          - Gravador de vídeo interno: grava a imagem e o som do jogo sem sair do app, em MP4 na galeria (Movies/Amethyst).
-          - Os controles da tela não aparecem no vídeo; o vídeo é em tela larga com o jogo no centro e, se quiser, um controle nas laterais pretas cujos botões acendem ao apertar, como em lives e speedruns.
-          - Botão Gravar opcional ao lado do Turbo, contador "REC" na tela e atalho "Gravar vídeo" no menu do jogo.
-          - Pokémon FireRed (e outros jogos com save Flash): corrigido o "SALVANDO..." que não terminava do 2º save em diante.
-          - Tela Gravações para assistir e excluir os vídeos dentro do app.
+          - Novos filtros de imagem para GB, GBC e GBA: Pixelado, Suave (linear), Nítido e HQ (Scale2x, xBR 2x e xBR 4x).
+          - A gravação de vídeo agora sai com o mesmo visual da tela: filtro, scanlines/grade, ghosting e brilho/contraste/saturação.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 3.0.7" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 3.0.8" --latest --notes-file notes.md

@@ -52,7 +52,7 @@ class AmethystRenderer(
         )
         NativeCore.setGbaIdleLoop(s.gbaIdleLoop)
         val fxFlags = s.fx or (if (s.lcdColor) 4 else 0)
-        NativeCore.glRender(s.lin == 1, fxFlags, s.ghost, s.bright, s.contrast, s.sat)
+        NativeCore.glRender(s.lin, fxFlags, s.ghost, s.bright, s.contrast, s.sat)
 
         if (running) {
             val delta = NativeCore.consumeFrameDelta()

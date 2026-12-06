@@ -6,6 +6,8 @@
 // quiser, o controle desenhado nas laterais pretas: direcional à esquerda, A/B à direita, Select/Start
 // embaixo (e L/R em cima no GBA). Cada botão acende quando é apertado, como em lives e speedruns.
 // Só a imagem do jogo entra no vídeo: os controles de verdade na tela do celular nunca aparecem.
+// O jogo sai com o mesmo visual da tela: filtro (Pixelado, Suave, Nítido, Scale2x, xBR), efeito LCD
+// (scanlines/grade), ghosting e brilho/contraste/saturação, com as mesmas contas de pixel_scaler.hpp.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -14,6 +16,8 @@
 #include <cstring>
 #include <mutex>
 #include <vector>
+
+#include "pixel_scaler.hpp"
 
 class RecordFrame {
 public:
@@ -27,9 +31,17 @@ public:
 
     void store(const uint32_t* src, int w, int h) {
         std::lock_guard<std::mutex> lk(mtx_);
+        if (w == w_ && h == h_) prev_ = frame_;
+        else std::memcpy(prev_.data(), src, static_cast<size_t>(w) * h * sizeof(uint32_t));
         std::memcpy(frame_.data(), src, static_cast<size_t>(w) * h * sizeof(uint32_t));
         w_ = w;
         h_ = h;
+    }
+
+    // Visual escolhido nas configurações de vídeo (atualizado a cada quadro da tela).
+    void setLook(int filterMode, int fxMask, float ghost, float bright, float contrast, float sat) {
+        std::lock_guard<std::mutex> lk(lookMtx_);
+        look_ = Look{pxs::clampMode(filterMode), fxMask & 3, ghost, bright, contrast, sat};
     }
 
     // overlay: 0 = só o jogo, diferente de 0 = controle nas laterais pretas.
@@ -43,6 +55,12 @@ public:
             sw = w_;
             sh = h_;
             src_.assign(frame_.begin(), frame_.begin() + sw * sh);
+            prevSrc_.assign(prev_.begin(), prev_.begin() + sw * sh);
+        }
+        Look lk;
+        {
+            std::lock_guard<std::mutex> g(lookMtx_);
+            lk = look_;
         }
         if (sw <= 0 || sh <= 0 || outW < 64 || outH < 64 || (outW & 1) || (outH & 1)) return false;
         // Confere se os planos comportam o quadro inteiro antes de escrever.
@@ -87,13 +105,13 @@ public:
             }
         }
 
-        // Jogo ampliado no centro.
+        // Jogo ampliado no centro, com o filtro e os efeitos da tela.
         game_.resize(static_cast<size_t>(dw) * dh);
-        for (int y = 0; y < dh; ++y) {
-            const uint32_t* srow = src_.data() + (y / scale) * sw;
-            uint32_t* drow = game_.data() + static_cast<size_t>(y) * dw;
-            for (int x = 0; x < dw; ++x) drow[x] = srow[x / scale];
-        }
+        pxs::adjustColors(src_.data(), prevSrc_.data(), sw * sh, lk.ghost, lk.bright, lk.contrast, lk.sat);
+        int iw = sw, ih = sh;
+        const uint32_t* img = scaler_.run(src_.data(), sw, sh, lk.mode, iw, ih);
+        resampler_.run(img, iw, ih, dw, dh, pxs::sampleKind(lk.mode), sw, sh,
+                       (lk.fx & 2) ? 0.45f : 0.0f, (lk.fx & 1) ? 0.55f : 0.0f, game_.data());
         yuvFromRgb(game_.data(), dw, dw, dh,
                    yP + static_cast<size_t>(oy) * yStride + ox, yStride,
                    uP + static_cast<size_t>(oy / 2) * uvStride + static_cast<size_t>(ox / 2) * uvPixStride,
@@ -107,8 +125,20 @@ private:
     std::array<uint32_t, kMaxW * kMaxH> frame_{};
     int w_ = 160;
     int h_ = 144;
+    std::array<uint32_t, kMaxW * kMaxH> prev_{};
     std::vector<uint32_t> src_;
+    std::vector<uint32_t> prevSrc_;
     std::vector<uint32_t> game_;
+    pxs::Scaler scaler_;
+    pxs::Resampler resampler_;
+
+    struct Look {
+        int mode = 0;
+        int fx = 0;
+        float ghost = 0.f, bright = 1.f, contrast = 1.f, sat = 1.f;
+    };
+    std::mutex lookMtx_;
+    Look look_;
 
     // Fundo em cache.
     std::vector<uint32_t> bg_;

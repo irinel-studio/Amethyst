@@ -1766,7 +1766,14 @@ fun SettingsModal(
                             SetDivider()
                             SetSwitchRow("Moldura do portátil", "Exibir borda ao redor da tela 10:9", settings.bezel) { onUpdateSettings(settings.copy(bezel = it)) }
                             SetDivider()
-                            SetChoiceRow("Filtro", listOf("Pixelado", "Suave"), settings.lin) { onUpdateSettings(settings.copy(lin = it)) }
+                            // Filtro de imagem (vale também para o vídeo gravado). "HQ" abre a escolha do tipo.
+                            SetChoiceRow("Filtro", listOf("Pixelado", "Suave", "Nítido", "HQ"), settings.lin.coerceAtMost(3)) {
+                                onUpdateSettings(settings.copy(lin = if (it == 3) (if (settings.lin >= 3) settings.lin else 4) else it))
+                            }
+                            if (settings.lin >= 3) {
+                                SetDivider()
+                                SetChoiceRow("Tipo de filtro HQ", listOf("Scale2x", "xBR 2x", "xBR 4x"), settings.lin - 3) { onUpdateSettings(settings.copy(lin = 3 + it)) }
+                            }
                             SetDivider()
                             SetChoiceRow("Efeito LCD", listOf("Nenhum", "Scan", "Grade", "Ambos"), settings.fx) { onUpdateSettings(settings.copy(fx = it)) }
                             SetDivider()
