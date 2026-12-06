@@ -91,9 +91,17 @@ jobs:
           # Confere aqui mesmo que o lançador de cache funciona e grava o arquivo (depois apaga).
           $p = Start-Process -FilePath "$app/AmethystCache.exe" -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Host "::warning::o lançador de cache travou" }
-          Start-Sleep -Seconds 2
-          if (Test-Path "$app/app/amethyst.jsa.new") { Write-Host "Cache de teste OK: $((Get-Item "$app/app/amethyst.jsa.new").Length) bytes"; Remove-Item "$app/app/amethyst.jsa.new" }
-          else { Write-Host "::warning::o lançador de cache não gravou o amethyst.jsa.new" }
+          Start-Sleep -Seconds 5
+          $test = "$app/app/amethyst.jsa.new"
+          if (Test-Path $test) {
+            Write-Host "Cache de teste OK: $((Get-Item $test).Length) bytes"
+            # O Java ainda pode estar soltando o arquivo: tenta apagar algumas vezes, sem falhar o build.
+            for ($i = 0; $i -lt 10 -and (Test-Path $test); $i++) {
+              Remove-Item $test -Force -ErrorAction SilentlyContinue
+              if (Test-Path $test) { Start-Sleep -Seconds 3 }
+            }
+            if (Test-Path $test) { Write-Host "::warning::não consegui apagar o cache de teste"; exit 1 }
+          } else { Write-Host "::warning::o lançador de cache não gravou o amethyst.jsa.new" }
           Remove-Item -Recurse -Force "$env:APPDATA/Amethyst" -ErrorAction SilentlyContinue
 
       - name: Versão portátil (.zip) e instalador a partir da mesma pasta
