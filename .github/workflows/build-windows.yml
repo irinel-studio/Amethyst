@@ -116,7 +116,8 @@ jobs:
             sleep "$3"
             if ! kill -0 $PID 2>/dev/null; then echo "::error::O app fechou sozinho ($2)"; FAIL=1; fi
             import -window root "shots/$2.png"
-            kill $PID 2>/dev/null; wait $PID; CODE=$?
+            kill $PID 2>/dev/null || true
+            CODE=0; wait $PID || CODE=$?
             # 143 = fechado pelo kill (normal). 134 = abort, que indica erro ao fechar.
             if [ $CODE -ne 143 ] && [ $CODE -ne 0 ]; then echo "::error::Saída inesperada $CODE ($2)"; FAIL=1; fi
           }
