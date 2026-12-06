@@ -584,8 +584,13 @@ void Bus::io_write16(u32 off, u16 v) {
     if (off == kDISPSTAT) {
         u16 nv = (u16)((io[idx] & 7) | (v & 0xFFF8));
         if ((nv >> 8) == io[kVCOUNT >> 1]) {
+            // Só gera a IRQ de VCount se a linha passou a coincidir agora (o jogo trocou o LYC para a linha
+            // atual). Reescrever o DISPSTAT na linha que já coincidia não pode gerar outra IRQ: o Zelda Minish
+            // Cap faz isso dentro do próprio tratador de VCount, que rodava duas vezes por quadro, chamando o
+            // som (m4aSoundMain) 2x: música no dobro da velocidade e estalos a cada ~100 ms.
+            const bool wasMatch = (io[idx] & 4) != 0;
             nv |= 4;
-            if (nv & 0x20) request_irq(Irq::VCount);
+            if ((nv & 0x20) && !wasMatch) request_irq(Irq::VCount);
         } else {
             nv &= (u16)~4;
         }
