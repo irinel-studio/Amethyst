@@ -62,16 +62,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.0.5-build${GITHUB_RUN_NUMBER}"
+          TAG="v3.0.6-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 3.0.5 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 3.0.6 (build ${GITHUB_RUN_NUMBER})
 
-          - Game Boy Color e Game Boy bem mais rápidos em celulares fracos (cores, paletas, VRAM, DMA e áudio otimizados).
-          - GBA muito mais leve: jogos que esperam a tela (ex.: Pokémon FireRed) gastam bem menos processador.
-          - Timers do GBA mais rápidos e correção de cor da tela feita sem custo na GPU (melhor em Mali).
-          - Voltar no tempo (rewind) agora é feito dentro do núcleo, sem engasgos.
-          - Save states mais seguros: arquivo cortado ou de outro console não estraga o jogo aberto.
-          - Troca de velocidade e HDMA do Game Boy Color mais fiéis ao aparelho real.
+          - Avisos na tela com animação no estilo do app (entram e saem do topo, com ícone e cor por tipo).
+          - Tema do app com 12 cores, escolhidas por bolinhas; agora o tema muda o app inteiro na hora.
+          - Zelda: The Minish Cap não fica mais com tela preta depois dos vitrais da abertura.
+          - Saves de GBA: tipo de save detectado certo em traduções e hacks (ex.: FireRed PT-BR não diz mais "corrompido" nem trava em "SALVANDO...").
+          - A opção "Tipo de Save GBA" não estraga mais o save de jogos que já dizem o próprio tipo (ex.: Minish Cap).
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 3.0.5" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 3.0.6" --latest --notes-file notes.md
