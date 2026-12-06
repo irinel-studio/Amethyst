@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.irinelstudio.amethyst"
-version = "4.0.2"
+version = "4.0.3"
 
 kotlin {
     compilerOptions {
@@ -61,7 +61,7 @@ compose.desktop {
             appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
             targetFormats(TargetFormat.Exe)
             packageName = "Amethyst"
-            packageVersion = "4.0.2"
+            packageVersion = "4.0.3"
             description = "Emulador de Game Boy, Game Boy Color e Game Boy Advance"
             vendor = "Irinel Studio"
             copyright = "© 2026 Irinel Studio. Licença GNU GPL v3."
