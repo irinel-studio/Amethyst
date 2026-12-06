@@ -18,7 +18,7 @@ import java.nio.ByteOrder
 /**
  * Gravador de vídeo interno: grava a imagem e o som do jogo direto do emulador
  * (sem gravar a tela do celular), então os controles na tela não aparecem no vídeo.
- * Opcionalmente desenha os botões apertados num canto (overlay = 1 esquerda, 2 direita).
+ * Opcionalmente desenha o controle (botões que acendem ao apertar) nas laterais pretas do vídeo (overlay != 0).
  *
  * O tempo do vídeo só anda enquanto o jogo está rodando: abrir o menu pausa a gravação.
  * O arquivo final vai para Movies/Amethyst (Android 10+) ou para a pasta do app.
@@ -82,9 +82,9 @@ class GameRecorder(
     }
 
     private fun createVideoEncoder(): MediaCodec? {
-        // Tamanhos múltiplos de 16 e da tela original (ampliação inteira, sem borrar).
-        val sizes = if (isGba) listOf(960 to 640, 720 to 480, 480 to 320)
-        else listOf(800 to 720, 640 to 576, 480 to 432, 320 to 288)
+        // Tela larga (16:9) com o jogo no centro e o controle nas laterais pretas.
+        // Altura múltipla de 16 para o codificador aceitar em qualquer aparelho.
+        val sizes = listOf(1280 to 720, 960 to 544, 640 to 368)
         for ((w, h) in sizes) {
             var codec: MediaCodec? = null
             try {

@@ -1724,7 +1724,7 @@ fun SettingsModal(
                             SetDivider()
                             SetSwitchRow("Botão Gravar vídeo na tela", "Fica ao lado do Turbo; salva em Movies/Amethyst", settings.recBtn) { onUpdateSettings(settings.copy(recBtn = it)) }
                             SetDivider()
-                            SetChoiceRow("Botões no vídeo", listOf("Ocultar", "Canto esq.", "Canto dir."), settings.recInputOverlay) { onUpdateSettings(settings.copy(recInputOverlay = it)) }
+                            SetChoiceRow("Controle no vídeo", listOf("Ocultar", "Nas laterais"), settings.recInputOverlay) { onUpdateSettings(settings.copy(recInputOverlay = it)) }
                             SetDivider()
                             SetSwitchRow("Permitir diagonais no D-Pad", "Habilita 8 direções no direcional virtual", settings.dpadDiagonal) { onUpdateSettings(settings.copy(dpadDiagonal = it)) }
                             SetDivider()

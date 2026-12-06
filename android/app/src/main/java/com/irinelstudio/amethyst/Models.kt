@@ -61,7 +61,7 @@ data class AppSettings(
     val rwBtn: Boolean = false,
     val qslBtn: Boolean = false,
     val recBtn: Boolean = false,       // botão Gravar vídeo ao lado do Turbo
-    val recInputOverlay: Int = 1,      // botões no vídeo: 0=Ocultar, 1=Canto esquerdo, 2=Canto direito
+    val recInputOverlay: Int = 1,      // controle no vídeo: 0=Ocultar, 1=Nas laterais pretas
     val dz: Int = 13,
     val fit: Int = 0,     // 0=Original, 1=Preencher
     val bezel: Boolean = false,
@@ -781,7 +781,7 @@ class AmethystStorage(private val ctx: Context) {
                 rwBtn = o.optBoolean("rwBtn", false),
                 qslBtn = o.optBoolean("qslBtn", false),
                 recBtn = o.optBoolean("recBtn", false),
-                recInputOverlay = o.optInt("recInputOverlay", 1),
+                recInputOverlay = if (o.optInt("recInputOverlay", 1) == 0) 0 else 1,
                 dz = o.optInt("dz", 13),
                 fit = o.optInt("fit", 0),
                 bezel = o.optBoolean("bezel", false),
