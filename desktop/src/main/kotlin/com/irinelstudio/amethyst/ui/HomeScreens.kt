@@ -752,7 +752,6 @@ private fun ResumeHero(
                     // ocupava a largura toda e espremia o nome do jogo.
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .fillMaxHeight()
                         .aspectRatio(1f, matchHeightConstraintsFirst = true)
                         .shadow(14.dp, RoundedCornerShape(16.dp), ambientColor = accent, spotColor = accent)
                         .clip(RoundedCornerShape(16.dp))
@@ -814,7 +813,7 @@ private fun ConsoleTile(sys: String, count: Int, playedMs: Long, modifier: Modif
                 .aspectRatio(if (sys == "gba") 1.55f else 0.68f)
         )
         Column(modifier = Modifier.weight(1f)) {
-            Text(Amy.sysName(sys), color = Amy.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Amy.sysName(sys), color = Amy.Text, fontSize = 13.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 if (count > 0) "$count ${if (count == 1) "jogo" else "jogos"} · ${formatPlaytime(playedMs)}" else "Nenhuma ROM",
                 color = Amy.TextDim,
