@@ -74,7 +74,27 @@ jobs:
           if (-not (Get-ChildItem -Recurse "$app/runtime" -Filter classes.jsa)) { Write-Host "::warning::classes.jsa não foi gerado" }
           Get-ChildItem -Recurse $app -Filter *.jsa | Format-Table FullName, Length
           # O cache do próprio app (amethyst.jsa) não vai pronto: ele só vale para a pasta onde foi
-          # gravado, então o app o cria no PC do jogador (CacheTrainer.kt).
+          # gravado, então o app o cria no PC do jogador (CacheTrainer.kt). Para isso precisa de um
+          # segundo lançador (o Java embutido não tem java.exe): AmethystCache.exe + AmethystCache.cfg,
+          # com o mesmo classpath, sem a janela de logo e gravando o cache ao fechar.
+          Copy-Item "$app/Amethyst.exe" "$app/AmethystCache.exe"
+          $src = Get-Content $cfg | Where-Object { $_ -notmatch '^java-options=(-splash:|-XX:SharedArchiveFile|-Xshare)' }
+          $out = @()
+          foreach ($l in $src) {
+            $out += $l
+            if ($l -eq '[JavaOptions]') { $out += 'java-options=-XX:ArchiveClassesAtExit=$APPDIR\amethyst.jsa.new' }
+          }
+          if ($out -contains '[ArgOptions]') { $out = $out | ForEach-Object { $_; if ($_ -eq '[ArgOptions]') { 'arguments=--treino-cache' } } }
+          else { $out += ''; $out += '[ArgOptions]'; $out += 'arguments=--treino-cache' }
+          Set-Content -Path "$app/app/AmethystCache.cfg" -Value $out -Encoding UTF8
+          Get-Content "$app/app/AmethystCache.cfg"
+          # Confere aqui mesmo que o lançador de cache funciona e grava o arquivo (depois apaga).
+          $p = Start-Process -FilePath "$app/AmethystCache.exe" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Host "::warning::o lançador de cache travou" }
+          Start-Sleep -Seconds 2
+          if (Test-Path "$app/app/amethyst.jsa.new") { Write-Host "Cache de teste OK: $((Get-Item "$app/app/amethyst.jsa.new").Length) bytes"; Remove-Item "$app/app/amethyst.jsa.new" }
+          else { Write-Host "::warning::o lançador de cache não gravou o amethyst.jsa.new" }
+          Remove-Item -Recurse -Force "$env:APPDATA/Amethyst" -ErrorAction SilentlyContinue
 
       - name: Versão portátil (.zip) e instalador a partir da mesma pasta
         shell: pwsh

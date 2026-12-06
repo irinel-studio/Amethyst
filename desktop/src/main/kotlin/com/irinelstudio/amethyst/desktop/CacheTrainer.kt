@@ -45,18 +45,25 @@ object CacheTrainer {
                 while (!isIdle() && waited < 600) { Thread.sleep(5_000); waited += 5 }
                 val out = File(dir, "amethyst.jsa.new")
                 out.delete()
-                val javaw = File(System.getProperty("java.home"), "bin/" + if (isWindows()) "javaw.exe" else "java")
-                val flags = ManagementFactory.getRuntimeMXBean().inputArguments.filterNot {
-                    it.startsWith("-splash:") || it.startsWith("-XX:SharedArchiveFile") ||
-                        it.startsWith("-Xshare") || it.contains("AutoCreateSharedArchive")
-                }
-                val cmd = buildList {
-                    add(javaw.absolutePath)
-                    addAll(flags)
-                    add("-XX:ArchiveClassesAtExit=${out.absolutePath}")
-                    add("-cp"); add(System.getProperty("java.class.path"))
-                    add("com.irinelstudio.amethyst.desktop.MainKt")
-                    add(ARG)
+                // O Java embutido não tem java.exe: o build põe ao lado do app um segundo lançador,
+                // AmethystCache.exe, com o mesmo classpath e a opção que grava o cache ao fechar.
+                val exe = System.getProperty("jpackage.app-path")?.let { File(it).parentFile }
+                val launcher = listOf("AmethystCache.exe", "AmethystCache").map { File(exe, it) }.firstOrNull { it.isFile }
+                val cmd = if (launcher != null) listOf(launcher.absolutePath) else {
+                    val java = File(System.getProperty("java.home"), "bin/" + if (isWindows()) "javaw.exe" else "java")
+                    if (!java.isFile) return@runCatching
+                    val flags = ManagementFactory.getRuntimeMXBean().inputArguments.filterNot {
+                        it.startsWith("-splash:") || it.startsWith("-XX:SharedArchiveFile") ||
+                            it.startsWith("-Xshare") || it.contains("AutoCreateSharedArchive")
+                    }
+                    buildList {
+                        add(java.absolutePath)
+                        addAll(flags)
+                        add("-XX:ArchiveClassesAtExit=${out.absolutePath}")
+                        add("-cp"); add(System.getProperty("java.class.path"))
+                        add("com.irinelstudio.amethyst.desktop.MainKt")
+                        add(ARG)
+                    }
                 }
                 val p = ProcessBuilder(cmd).redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
