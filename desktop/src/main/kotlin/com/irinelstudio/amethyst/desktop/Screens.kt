@@ -97,6 +97,19 @@ val filterNames = listOf("Pixelado", "Suave", "Nítido", "Scale2x", "xBR 2x", "x
 /** Biblioteca, hub e perfil: as mesmas telas do app de Android (ui/HomeScreens.kt). */
 @Composable
 fun HomeScreen(app: AppState) {
+    // As telas vieram do celular (paisagem, ~400 dp de altura). No PC a janela é bem mais alta,
+    // então tudo é ampliado na mesma proporção para manter o desenho do celular.
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        val k = (maxHeight.value / 500f).coerceIn(1f, 1.6f)
+        val base = androidx.compose.ui.platform.LocalDensity.current
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(base.density * k, base.fontScale)
+        ) { HomeContent(app) }
+    }
+}
+
+@Composable
+private fun HomeContent(app: AppState) {
     Box(Modifier.fillMaxSize()) {
         AmethystHomeScreen(
             games = app.games,

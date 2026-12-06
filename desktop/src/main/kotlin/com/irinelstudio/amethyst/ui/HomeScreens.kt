@@ -504,7 +504,7 @@ private fun RailItem(glyph: Glyph, label: String, selected: Boolean, onClick: ()
     Box(
         modifier = Modifier
             .width(76.dp)
-            .height(54.dp)
+            .height(62.dp)
     ) {
         Box(
             modifier = Modifier
@@ -525,7 +525,7 @@ private fun RailItem(glyph: Glyph, label: String, selected: Boolean, onClick: ()
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             AmyGlyph(glyph, fg, Modifier.size(19.dp))
-            Text(label, color = fg, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(label, color = fg, fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 }
@@ -748,9 +748,12 @@ private fun ResumeHero(
             }
             if (game != null) {
                 Box(
+                    // PC: a janela é bem mais alta que a tela do celular; sem o weight a capa quadrada
+                    // ocupava a largura toda e espremia o nome do jogo.
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .fillMaxHeight()
-                        .aspectRatio(1f)
+                        .aspectRatio(1f, matchHeightConstraintsFirst = true)
                         .shadow(14.dp, RoundedCornerShape(16.dp), ambientColor = accent, spotColor = accent)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Amy.SurfaceHi)
