@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
     private var slowMotion by mutableStateOf(false)
     private var recorder: GameRecorder? = null
     private var recording by mutableStateOf(false)
+    private var recordingsOpen by mutableStateOf(false)
     private var recElapsedText by mutableStateOf("00:00")
     private var activeSlot by mutableIntStateOf(0)
     private var gamepadActive by mutableStateOf(false)
@@ -276,6 +277,7 @@ class MainActivity : ComponentActivity() {
             override fun handleOnBackPressed() {
                 when {
                     editMode -> editMode = false
+                    recordingsOpen -> recordingsOpen = false
                     profileOpen -> profileOpen = false
                     pausedMenu -> resumeFromMenu()
                     inGame -> pauseGame()
@@ -637,6 +639,7 @@ class MainActivity : ComponentActivity() {
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "*/*")) },
                         onToggleFastForward = { fastForward = !fastForward },
                         onToggleRecording = { toggleRecording() },
+                        onOpenRecordings = { recordingsOpen = true },
                         onToggleSlowMotion = { slowMotion = !slowMotion },
                         onStartLink = { g2 -> startLinkSession(g2) },
                         onStopLink = { stopLinkSession() },
@@ -722,7 +725,19 @@ class MainActivity : ComponentActivity() {
                         },
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "*/*")) },
                         onToast = { msg -> showToast(msg) },
+                        onOpenRecordings = { recordingsOpen = true },
                         onClose = { profileOpen = false }
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = recordingsOpen,
+                    enter = fadeIn(tween(200)) + scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.96f),
+                    exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.98f)
+                ) {
+                    RecordingsModal(
+                        onToast = { msg -> showToast(msg) },
+                        onClose = { recordingsOpen = false }
                     )
                 }
 
