@@ -48,6 +48,8 @@ compose.desktop {
 
         buildTypes.release.proguard {
             // Tira do pacote as classes que o app não usa (os ícones do Material são a maior parte).
+            // A versão padrão (7.2) não lê as classes do Java 21.
+            version.set("7.6.0")
             configurationFiles.from(project.file("proguard-rules.pro"))
             obfuscate.set(false)
             optimize.set(true)
