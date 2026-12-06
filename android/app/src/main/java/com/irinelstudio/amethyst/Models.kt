@@ -65,7 +65,7 @@ data class AppSettings(
     val dz: Int = 13,
     val fit: Int = 0,     // 0=Original, 1=Preencher
     val bezel: Boolean = false,
-    val lin: Int = 0,     // 0=Pixelado, 1=Suave
+    val lin: Int = 0,     // filtro: 0=Pixelado, 1=Suave, 2=Nítido, 3=Scale2x, 4=xBR 2x, 5=xBR 4x
     val fx: Int = 0,      // 0=Nenhum, 1=Scanlines, 2=Grade, 3=Ambos
     val ghost: Float = 0f,
     val bright: Float = 1.0f,
@@ -785,7 +785,7 @@ class AmethystStorage(private val ctx: Context) {
                 dz = o.optInt("dz", 13),
                 fit = o.optInt("fit", 0),
                 bezel = o.optBoolean("bezel", false),
-                lin = o.optInt("lin", 0),
+                lin = o.optInt("lin", 0).coerceIn(0, 5),
                 fx = o.optInt("fx", 0),
                 ghost = o.optDouble("ghost", 0.0).toFloat(),
                 bright = o.optDouble("bright", 1.0).toFloat(),

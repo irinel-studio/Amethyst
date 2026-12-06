@@ -53,7 +53,7 @@ object NativeCore {
     external fun captureRgba(): ByteArray?
     external fun glInit()
     external fun glResize(width: Int, height: Int)
-    external fun glRender(linearFilter: Boolean, fxMask: Int, ghost: Float, bright: Float, contrast: Float, sat: Float)
+    external fun glRender(filterMode: Int, fxMask: Int, ghost: Float, bright: Float, contrast: Float, sat: Float)
     external fun glDestroy()
 
     // Gravador de vídeo interno (veja GameRecorder.kt e cpp/record_frame.hpp).

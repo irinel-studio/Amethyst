@@ -623,7 +623,7 @@ Java_com_irinelstudio_amethyst_NativeCore_glResize(JNIEnv*, jclass, jint w, jint
 
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_glRender(
-    JNIEnv*, jclass, jboolean linearFilter, jint fxMask, jfloat ghost, jfloat bright, jfloat contrast, jfloat sat) {
+    JNIEnv*, jclass, jint filterMode, jint fxMask, jfloat ghost, jfloat bright, jfloat contrast, jfloat sat) {
     // Lock-free: pega o último frame publicado pela EmuThread ou pula o upload se nenhum novo frame ficou pronto.
     int fbW = 160;
     int fbH = 144;
@@ -637,7 +637,9 @@ Java_com_irinelstudio_amethyst_NativeCore_glRender(
         gGba.set_lcd_color(lcd);
         fxMask &= ~4;
     }
-    gGl.render(fb, fbW, fbH, linearFilter, fxMask, ghost, bright, contrast, sat);
+    // O gravador de vídeo usa o mesmo visual da tela.
+    gRecFrame.setLook(filterMode, fxMask, ghost, bright, contrast, sat);
+    gGl.render(fb, fbW, fbH, filterMode, fxMask, ghost, bright, contrast, sat);
 }
 
 // ---------- Gravador de vídeo interno ----------
