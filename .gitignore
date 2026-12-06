@@ -1,0 +1,22 @@
+Roms/
+*.gb
+*.gbc
+*.gba
+*.nes
+*.sfc
+*.smc
+*.zip
+*.apk
+Emulador de Game Boy.html
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+.DS_Store
+
+Roms/
+
+# Chaves de assinatura nunca vão para o repositório
+*.keystore
+*.jks
+*.p12
