@@ -26,6 +26,7 @@ class DesktopSettings {
     var ffSpeed = 3
     var rewind = true
     var pauseOnFocusLoss = true
+    var showFps = false
     var romFolder = ""
     var recent = mutableListOf<String>()
     /** Tecla de cada ação (código de tecla do Compose). Veja [Bindings]. */
@@ -49,6 +50,7 @@ class DesktopSettings {
         p["ffSpeed"] = ffSpeed.toString()
         p["rewind"] = rewind.toString()
         p["pauseOnFocusLoss"] = pauseOnFocusLoss.toString()
+        p["showFps"] = showFps.toString()
         p["romFolder"] = romFolder
         p["recent"] = recent.joinToString("\n")
         p["windowW"] = windowW.toString()
@@ -73,6 +75,7 @@ class DesktopSettings {
             s.ffSpeed = str("ffSpeed")?.toIntOrNull()?.coerceIn(2, 10) ?: s.ffSpeed
             s.rewind = str("rewind")?.toBoolean() ?: s.rewind
             s.pauseOnFocusLoss = str("pauseOnFocusLoss")?.toBoolean() ?: s.pauseOnFocusLoss
+            s.showFps = str("showFps")?.toBoolean() ?: s.showFps
             s.romFolder = str("romFolder") ?: ""
             s.recent = str("recent")?.split("\n")?.filter { it.isNotBlank() }?.toMutableList() ?: mutableListOf()
             s.windowW = str("windowW")?.toIntOrNull()?.coerceIn(480, 8000) ?: s.windowW

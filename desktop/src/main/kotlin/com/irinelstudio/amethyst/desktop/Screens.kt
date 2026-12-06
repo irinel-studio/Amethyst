@@ -179,16 +179,38 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
     var lastMove by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
+    var fpsText by remember { mutableStateOf("") }
 
     // Laço da tela: copia o quadro novo do emulador e redesenha.
     LaunchedEffect(Unit) {
         val buf = ByteArray(960 * 640 * 4)
         var bitmap: Bitmap? = null
         var frames = 0L
+        // Medição: quadros desenhados, quadros emulados e o pior intervalo entre quadros, a cada segundo.
+        // Com a variável de ambiente AMETHYST_PERF=1, também grava em %APPDATA%\Amethyst\perf.log.
+        val perfLog = if (System.getenv("AMETHYST_PERF") != null) java.io.File(AppDirs.root, "perf.log") else null
+        var secStart = System.nanoTime()
+        var lastNs = secStart
+        var uiFrames = 0
+        var emuFrames = 0
+        var worstMs = 0.0
         while (true) {
             withFrameNanos { }
             frames++
             val now = System.currentTimeMillis()
+            val tNow = System.nanoTime()
+            worstMs = maxOf(worstMs, (tNow - lastNs) / 1e6)
+            lastNs = tNow
+            uiFrames++
+            emuFrames += NativeCore.consumeFrameDelta()
+            if (tNow - secStart >= 1_000_000_000L) {
+                if (settings.showFps) fpsText = "$emuFrames FPS"
+                perfLog?.appendText("${java.time.LocalTime.now()} tela=$uiFrames emulador=$emuFrames pior_intervalo_ms=${"%.1f".format(worstMs)}\n")
+                secStart = tNow
+                uiFrames = 0
+                emuFrames = 0
+                worstMs = 0.0
+            }
             app.emu.tick(now, frames)
             val r = NativeCore.copyFrame(buf, settings.filter)
             if (r != 0) {
@@ -240,6 +262,11 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
             )
         }
 
+        if (settings.showFps && fpsText.isNotEmpty()) {
+            Text(fpsText, color = Amy.Success, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).clip(RoundedCornerShape(6.dp))
+                    .background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 3.dp))
+        }
         AnimatedVisibility(barVisible && !app.paused, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
             GameTopBar(app, toggleFullscreen, onSettings = { app.pause(true); showSettings = true })
         }
@@ -382,6 +409,9 @@ fun SettingsPanel(app: AppState, onClose: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             ToggleRow("Voltar no tempo", "Segure R para voltar alguns segundos no jogo.", s.rewind) { s.rewind = it; app.changed() }
+            ToggleRow("Mostrar FPS", "Mostra no canto quantos quadros por segundo o jogo está rodando.", s.showFps) {
+                s.showFps = it; app.changed()
+            }
             ToggleRow("Pausar ao trocar de janela", "Pausa o jogo quando você clica em outro programa.", s.pauseOnFocusLoss) {
                 s.pauseOnFocusLoss = it; app.changed()
             }
