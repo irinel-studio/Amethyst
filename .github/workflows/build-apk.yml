@@ -59,15 +59,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.0.1-build${GITHUB_RUN_NUMBER}"
+          TAG="v4.0.2-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 4.0.1 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 4.0.2 (build ${GITHUB_RUN_NUMBER})
 
-          - Novo: versão para PC (Windows), com instalador e versão portátil (.exe) nesta mesma Release.
-          - Mesma tela e mesmo visual do telefone, em tela cheia, com as teclas do teclado e controle de Xbox.
-          - No PC, aberturas mais rápidas e uso menor de memória.
-          - No PC, traduções aparecem com "(PT-BR)" no nome e o aviso de jogo repetido evita cópias na biblioteca.
-          - Código-fonte aberto sob a licença GNU GPL v3.
+          - Áudio fix: som do Game Boy Advance mais limpo, sem o chiado e a aspereza (ex.: Zelda Minish Cap).
+          - Vale para o celular e para o PC.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 4.0.1" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 4.0.2 - Áudio fix" --latest --notes-file notes.md

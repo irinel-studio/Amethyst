@@ -111,19 +111,19 @@ jobs:
         run: |
           $app = "desktop/build/compose/binaries/main-release/app/Amethyst"
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Compress-Archive -Path $app -DestinationPath "out/Amethyst-4.0.1-portatil.zip"
+          Compress-Archive -Path $app -DestinationPath "out/Amethyst-4.0.2-portatil.zip"
           # O WiX que o Compose baixou fica dentro de desktop/build.
           $candle = Get-ChildItem -Recurse desktop/build -Filter candle.exe | Select-Object -First 1
           if ($candle) { $env:PATH = "$($candle.DirectoryName);$env:PATH" }
           & "$env:JAVA_HOME/bin/jpackage.exe" --type exe --app-image $app --dest "$env:RUNNER_TEMP/exe" `
-            --name Amethyst --app-version 4.0.1 --vendor "Irinel Studio" `
+            --name Amethyst --app-version 4.0.2 --vendor "Irinel Studio" `
             --description "Emulador de Game Boy, Game Boy Color e Game Boy Advance" `
             --copyright "(c) 2026 Irinel Studio. Licenca GNU GPL v3." --license-file LICENSE `
             --win-dir-chooser --win-menu --win-menu-group Amethyst --win-shortcut --win-per-user-install `
             --win-upgrade-uuid 6f3d2c1e-8a4b-4e0f-9b7a-2d5c8e1f4a37
           if ($LASTEXITCODE -ne 0) { throw "jpackage falhou" }
           $exe = Get-ChildItem "$env:RUNNER_TEMP/exe/*.exe" | Select-Object -First 1
-          Copy-Item $exe.FullName "out/Amethyst-4.0.1-instalador.exe"
+          Copy-Item $exe.FullName "out/Amethyst-4.0.2-instalador.exe"
           Get-ChildItem out | Format-Table Name, Length
 
       - name: Enviar o .exe
@@ -145,7 +145,7 @@ jobs:
             if (-not $tag) { Start-Sleep -Seconds 30 }
           }
           if (-not $tag) { Write-Host "::warning::a Release do APK não apareceu; o .exe ficou só no artefato"; exit 0 }
-          gh release upload $tag out/Amethyst-4.0.1-instalador.exe out/Amethyst-4.0.1-portatil.zip --clobber -R $env:GITHUB_REPOSITORY
+          gh release upload $tag out/Amethyst-4.0.2-instalador.exe out/Amethyst-4.0.2-portatil.zip --clobber -R $env:GITHUB_REPOSITORY
           Write-Host "Enviado para a Release $tag"
 
   linux-smoke:
