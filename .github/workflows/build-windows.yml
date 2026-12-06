@@ -58,12 +58,12 @@ jobs:
         # packageReleaseExe baixa o WiX; createReleaseDistributable monta a pasta do app.
         run: gradle packageReleaseExe createReleaseDistributable --no-daemon
 
-      - name: Cache de classes do Java (CDS), para abrir rápido já na 1ª vez
+      - name: Cache base de classes do Java (CDS)
         shell: pwsh
         run: |
           $app = "desktop/build/compose/binaries/main-release/app/Amethyst"
           $cfg = "$app/app/Amethyst.cfg"
-          # 1) O Java embutido vem sem o classes.jsa (cache base); sem ele o cache do app não funciona.
+          # O Java embutido vem sem o classes.jsa (cache base); sem ele o cache do app não funciona.
           Copy-Item $cfg "$cfg.bak"
           $lines = Get-Content $cfg | Where-Object { $_ -notmatch '^java-options=' }
           $out = @()
@@ -72,20 +72,9 @@ jobs:
           Start-Process -FilePath "$app/Amethyst.exe" -PassThru -Wait | Out-Null
           Move-Item -Force "$cfg.bak" $cfg
           if (-not (Get-ChildItem -Recurse "$app/runtime" -Filter classes.jsa)) { Write-Host "::warning::classes.jsa não foi gerado" }
-          # 2) Rodada de treino: abre a tela inicial, um jogo de teste (homebrew livre) e a pausa, e fecha sozinha.
-          #    Ao fechar, o Java grava app/amethyst.jsa, que vai pronto para o jogador.
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/roms" | Out-Null
-          $rom = "$env:RUNNER_TEMP/roms/cpu_instrs.gb"
-          Invoke-WebRequest -Uri https://raw.githubusercontent.com/retrio/gb-test-roms/master/cpu_instrs/cpu_instrs.gb -OutFile $rom
-          $env:AMETHYST_TRAIN = $rom
-          $p = Start-Process -FilePath "$app/Amethyst.exe" -PassThru
-          if (-not $p.WaitForExit(120000)) { Write-Host "::warning::a rodada de treino travou"; $p.Kill() }
-          Remove-Item Env:AMETHYST_TRAIN
-          Start-Sleep -Seconds 2
-          # Não leva para o jogador os dados que a rodada de treino criou nesta máquina.
-          Remove-Item -Recurse -Force "$env:APPDATA/Amethyst" -ErrorAction SilentlyContinue
           Get-ChildItem -Recurse $app -Filter *.jsa | Format-Table FullName, Length
-          if (-not (Test-Path "$app/app/amethyst.jsa")) { Write-Host "::warning::amethyst.jsa não foi gerado" }
+          # O cache do próprio app (amethyst.jsa) não vai pronto: ele só vale para a pasta onde foi
+          # gravado, então o app o cria no PC do jogador (CacheTrainer.kt).
 
       - name: Versão portátil (.zip) e instalador a partir da mesma pasta
         shell: pwsh
@@ -165,6 +154,9 @@ jobs:
           shot "" biblioteca 10
           shot /tmp/roms/cpu_instrs.gb gb 25
           shot /tmp/roms/arm.gba gba 12
+          # O modo que grava o cache de classes no PC do jogador: desenha as telas fora da tela e fecha sozinho.
+          CODE=0; timeout 120 $APP --treino-cache > shots/treino.log 2>&1 || CODE=$?
+          if [ $CODE -ne 0 ]; then echo "::error::O treino do cache falhou ($CODE)"; FAIL=1; fi
           ls -la shots
           for f in shots/*.log; do echo "== $f"; cat "$f"; done
           # Miniaturas no log, para conferir a imagem sem baixar o artefato.

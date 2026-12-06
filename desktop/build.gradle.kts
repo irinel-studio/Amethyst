@@ -39,10 +39,10 @@ compose.desktop {
             "-Dfile.encoding=UTF-8",
             // Mostra o logo na hora em que o .exe é aberto, antes do Java terminar de carregar.
             "-splash:\$APPDIR/resources/splash.png",
-            // Abrir mais rápido: na primeira vez o Java guarda as classes já carregadas num arquivo
-            // (amethyst.jsa, ao lado do app) e nas próximas carrega tudo de uma vez dele.
+            // Abrir mais rápido: o app grava as classes já carregadas em amethyst.jsa (ao lado dos .jar,
+            // ver CacheTrainer.kt) e da 2ª abertura em diante o Java carrega tudo de uma vez dele.
+            // Se o arquivo ainda não existe, o Java só ignora.
             "-XX:SharedArchiveFile=\$APPDIR/amethyst.jsa",
-            "-XX:+AutoCreateSharedArchive",
             "-Xshare:auto",
         )
 
