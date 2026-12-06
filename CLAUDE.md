@@ -14,6 +14,12 @@ Arquivos grandes: não leia inteiros. Ache a função com `grep -n` e leia só o
   - `NativeCore.kt`: `external fun` da ponte JNI
 - `cpp/`: `jni_bridge.cpp` (funções `Java_com_irinelstudio_amethyst_NativeCore_<nome>`), `gb_core` (GB/GBC), `gba_core` (GBA), `audio_engine`, `gl_renderer`
 
+## Versão de PC (Windows) — `desktop/`
+- Kotlin + Compose para Desktop; os núcleos C++ são os mesmos de `android/app/src/main/cpp` (compilados como `amethyst.dll`).
+- `native/desktop_bridge.cpp`: ponte JNI do PC (`Java_com_irinelstudio_amethyst_desktop_NativeCore_<nome>`). O som é tocado pelo Kotlin (Java Sound) e o vídeo é desenhado pelo Compose; não há OpenGL nem AAudio no PC.
+- `audio_engine` tem partes `#if defined(__ANDROID__)`: o resto é comum aos dois.
+- Build do .exe: `.github/workflows/build-windows.yml` (MinGW + `gradle packageExe createDistributable` em `desktop/`).
+
 ## Build
 - Não há `gradlew`. Use `cd android && gradle assembleDebug` (Gradle 8.9, JDK 17, Android SDK).
 - Push na `main` faz o GitHub Actions gerar o APK e publicar a Release.

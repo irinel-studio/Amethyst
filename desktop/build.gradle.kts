@@ -1,0 +1,57 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    kotlin("jvm") version "2.1.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.1.0"
+    id("org.jetbrains.compose") version "1.7.3"
+}
+
+group = "com.irinelstudio.amethyst"
+version = "4.0.0"
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+dependencies {
+    implementation(compose.desktop.currentOs)
+    implementation(compose.material3)
+    implementation(compose.materialIconsExtended)
+}
+
+compose.desktop {
+    application {
+        mainClass = "com.irinelstudio.amethyst.desktop.MainKt"
+
+        nativeDistributions {
+            // amethyst.dll (núcleos em C++) entra aqui: resources/windows/amethyst.dll.
+            appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
+            targetFormats(TargetFormat.Exe)
+            packageName = "Amethyst"
+            packageVersion = "4.0.0"
+            description = "Emulador de Game Boy, Game Boy Color e Game Boy Advance"
+            vendor = "Irinel Studio"
+            copyright = "© 2026 Irinel Studio. Licença GNU GPL v3."
+            licenseFile.set(project.rootDir.resolve("../LICENSE"))
+            modules("java.desktop", "java.management", "java.naming", "jdk.unsupported")
+
+            windows {
+                iconFile.set(project.layout.projectDirectory.file("icon/amethyst.ico"))
+                menuGroup = "Amethyst"
+                shortcut = true
+                menu = true
+                dirChooser = true
+                perUserInstall = true
+                // Mantém o mesmo código de instalação entre versões, para o instalador atualizar em vez de duplicar.
+                upgradeUuid = "6f3d2c1e-8a4b-4e0f-9b7a-2d5c8e1f4a37"
+            }
+        }
+    }
+}
