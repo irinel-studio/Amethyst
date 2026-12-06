@@ -2033,7 +2033,8 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
     poll_color_mode();
     constexpr int kFrame = kCyclesPerLine * kLinesPerFrame;
     const int sr = audio ? audio->sampleRate() : 48000;
-    const double resampStep = (32768.0 * (double)(ffMul > 0 ? ffMul : 1)) / (double)sr;
+    double resampStep = (32768.0 * (double)(ffMul > 0 ? ffMul : 1)) / (double)sr;
+    if (audio && !mute) resampStep *= audio->rateCorrection();   // mantém o buffer de som no alvo (sem pulos nem estalos)
     const bool emitAudio = (audio && !mute);
 
     while (frame_cycles_ < kFrame) {
