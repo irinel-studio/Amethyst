@@ -74,6 +74,19 @@ int AudioEngine::available() const {
 }
 
 void AudioEngine::pushSample(float l, float r) {
+    if (recOn_.load(std::memory_order_relaxed)) {
+        const uint32_t rw = recW_.load(std::memory_order_relaxed);
+        const uint32_t rr = recR_.load(std::memory_order_acquire);
+        if (rw - rr < static_cast<uint32_t>(kRecSize - 1)) {
+            auto toS16 = [](float v) -> int16_t {
+                v = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
+                return static_cast<int16_t>(v * 32767.0f);
+            };
+            recBuf_[(rw & kRecMask) * 2] = toS16(l);
+            recBuf_[(rw & kRecMask) * 2 + 1] = toS16(r);
+            recW_.store(rw + 1, std::memory_order_release);
+        }
+    }
     uint32_t w = writeIdx_.load(std::memory_order_relaxed);
     uint32_t rd = readIdx_.load(std::memory_order_acquire);
     if (((w - rd) & kBufMask) >= static_cast<uint32_t>(kBufSize - 4)) return;
@@ -153,4 +166,22 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
     }
     readIdx_.store(r, std::memory_order_release);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+void AudioEngine::setRecording(bool on) {
+    if (on) recR_.store(recW_.load(std::memory_order_acquire), std::memory_order_release);
+    recOn_.store(on, std::memory_order_release);
+}
+
+int AudioEngine::readRecording(int16_t* out, int maxFrames) {
+    const uint32_t w = recW_.load(std::memory_order_acquire);
+    uint32_t r = recR_.load(std::memory_order_relaxed);
+    int n = static_cast<int>(w - r);
+    if (n > maxFrames) n = maxFrames;
+    for (int i = 0; i < n; ++i, ++r) {
+        out[i * 2] = recBuf_[(r & kRecMask) * 2];
+        out[i * 2 + 1] = recBuf_[(r & kRecMask) * 2 + 1];
+    }
+    recR_.store(r, std::memory_order_release);
+    return n;
 }

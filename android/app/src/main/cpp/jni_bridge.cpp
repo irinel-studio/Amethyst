@@ -6,10 +6,12 @@
 #include <mutex>
 #include <sys/resource.h>
 #include <thread>
+#include <vector>
 #include "gb_core.hpp"
 #include "gba_core.hpp"
 #include "audio_engine.hpp"
 #include "gl_renderer.hpp"
+#include "record_frame.hpp"
 #include "rewind_buffer.hpp"
 #include "triple_video_buffer.hpp"
 
@@ -20,6 +22,7 @@ gba::GBA gGba;
 AudioEngine gAudio;
 GlRenderer gGl;
 TripleVideoBuffer gTripleVideo;
+RecordFrame gRecFrame;          // último quadro para o gravador de vídeo
 std::mutex gMutex;
 std::thread gEmuThread;
 bool gLinkActive = false;
@@ -168,6 +171,7 @@ void emuThreadLoop() {
             }
         }
         if (publish) {
+            if (gRecFrame.on.load(std::memory_order_relaxed)) gRecFrame.store(gTripleVideo.writeBuffer(), pubW, pubH);
             gTripleVideo.publishWrite(pubW, pubH);
         }
     }
@@ -234,6 +238,8 @@ Java_com_irinelstudio_amethyst_NativeCore_reset(JNIEnv*, jclass) {
 
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_setInput(JNIEnv*, jclass, jint dirsMask, jint btnsMask) {
+    gRecFrame.inputMask.store(((~static_cast<uint32_t>(dirsMask)) & 0x0Fu) | (((~static_cast<uint32_t>(btnsMask)) & 0x3Fu) << 4),
+                              std::memory_order_relaxed);
     if (gIsGba) {
         uint16_t d = static_cast<uint16_t>((~dirsMask) & 0x0Fu);
         uint16_t b = static_cast<uint16_t>((~btnsMask) & 0x3Fu);
@@ -625,6 +631,59 @@ Java_com_irinelstudio_amethyst_NativeCore_glRender(
         fxMask &= ~4;
     }
     gGl.render(fb, fbW, fbH, linearFilter, fxMask, ghost, bright, contrast, sat);
+}
+
+// ---------- Gravador de vídeo interno ----------
+
+JNIEXPORT jint JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_recordStart(JNIEnv*, jclass) {
+    {
+        // Começa do quadro que está na tela agora, para o vídeo não abrir preto.
+        std::lock_guard<std::mutex> lk(gMutex);
+        if (gIsGba) gRecFrame.store(gGba.framebuffer(), gba::kScreenW, gba::kScreenH);
+        else gRecFrame.store(((gLinkActive && gActivePlayer == 1) ? gCore2 : gCore).framebuffer(), 160, 144);
+    }
+    gRecFrame.on.store(true, std::memory_order_release);
+    gAudio.setRecording(true);
+    return gAudio.sampleRate();
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_recordStop(JNIEnv*, jclass) {
+    gRecFrame.on.store(false, std::memory_order_release);
+    gAudio.setRecording(false);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_isEmuRunning(JNIEnv*, jclass) {
+    return gEmuRunning.load(std::memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_recordReadAudio(JNIEnv* env, jclass, jshortArray out, jint maxFrames) {
+    const jsize cap = env->GetArrayLength(out) / 2;
+    const int n = std::max(0, std::min<int>(maxFrames, cap));
+    std::vector<int16_t> tmp(static_cast<size_t>(n) * 2);
+    const int got = gAudio.readRecording(tmp.data(), n);
+    if (got > 0) env->SetShortArrayRegion(out, 0, got * 2, reinterpret_cast<const jshort*>(tmp.data()));
+    return got;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_recordFillYuv(
+    JNIEnv* env, jclass, jobject yBuf, jint yStride, jobject uBuf, jobject vBuf, jint uvStride, jint uvPixStride,
+    jint outW, jint outH, jint overlay) {
+    auto* y = static_cast<uint8_t*>(env->GetDirectBufferAddress(yBuf));
+    auto* u = static_cast<uint8_t*>(env->GetDirectBufferAddress(uBuf));
+    auto* v = static_cast<uint8_t*>(env->GetDirectBufferAddress(vBuf));
+    if (!y || !u || !v) return JNI_FALSE;
+    const jlong yCap = env->GetDirectBufferCapacity(yBuf);
+    const jlong uCap = env->GetDirectBufferCapacity(uBuf);
+    const jlong vCap = env->GetDirectBufferCapacity(vBuf);
+    if (yCap <= 0 || uCap <= 0 || vCap <= 0) return JNI_FALSE;
+    return gRecFrame.fillYuv(y, yStride, static_cast<size_t>(yCap), u, v, uvStride, uvPixStride,
+                             static_cast<size_t>(uCap), static_cast<size_t>(vCap), outW, outH, overlay, gIsGba.load())
+        ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
