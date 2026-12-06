@@ -462,7 +462,24 @@ template <class T> void Bus::write_slow(u32 a, T v) {
                     flash_state = 0;
                 } else if (flash_state == 0xB0 && off == 0) {
                     flash_bank = b & 1; flash_state = 0;
-                } else if (b == 0xF0 && flash_state == 0) {
+                } else if (flash_state == 5) {
+                    // Apagar: 0x10 em 0x5555 = chip inteiro; 0x30 no endereço do setor = só esse setor de 4 KB.
+                    if (off == 0x5555 && b == 0x10) { std::fill(flash.begin(), flash.end(), 0xFF); save_dirty = true; }
+                    else if (b == 0x30) {
+                        u32 sec = ((u32)flash_bank << 16) | (off & 0xF000u);
+                        if (sec + 0x1000u <= flash.size()) {
+                            std::fill(flash.begin() + sec, flash.begin() + sec + 0x1000u, 0xFF);
+                            save_dirty = true;
+                        }
+                    }
+                    flash_state = 0;
+                // Estes dois passos de "apagar" (AA e 55 depois do 0x80) precisam ser checados ANTES da
+                // regra geral "AA em 0x5555 começa um comando". Antes a regra geral engolia o AA, o apagar
+                // nunca chegava ao fim e o segundo save em diante não gravava nada: o FireRed ficava para
+                // sempre em "SALVANDO...".
+                } else if (flash_state == 3 && off == 0x5555 && b == 0xAA) flash_state = 4;
+                else if (flash_state == 4 && off == 0x2AAA && b == 0x55) flash_state = 5;
+                else if (b == 0xF0 && flash_state == 0) {
                     flash_id = false;
                 } else if (off == 0x5555 && b == 0xAA) flash_state = 1;
                 else if (off == 0x2AAA && b == 0x55 && flash_state == 1) flash_state = 2;
@@ -473,18 +490,6 @@ template <class T> void Bus::write_slow(u32 a, T v) {
                     else if (b == 0xA0) flash_state = 0xA0;
                     else if (b == 0xB0) flash_state = 0xB0;
                     else flash_state = 0;
-                } else if (flash_state == 3 && off == 0x5555 && b == 0xAA) flash_state = 4;
-                else if (flash_state == 4 && off == 0x2AAA && b == 0x55) flash_state = 5;
-                else if (flash_state == 5) {
-                    if (off == 0x5555 && b == 0x10) { std::fill(flash.begin(), flash.end(), 0xFF); save_dirty = true; }
-                    else if (b == 0x30) {
-                        u32 sec = ((u32)flash_bank << 16) | (off & 0xF000u);
-                        if (sec + 0x1000u <= flash.size()) {
-                            std::fill(flash.begin() + sec, flash.begin() + sec + 0x1000u, 0xFF);
-                            save_dirty = true;
-                        }
-                    }
-                    flash_state = 0;
                 } else flash_state = 0;
             } else {
                 sram[off & 0x7FFFu] = b;

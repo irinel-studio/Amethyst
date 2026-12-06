@@ -296,8 +296,9 @@ private:
     // para esse evento em vez de interpretar milhares de voltas iguais.
     struct IdleSnap { u32 target = 0; u32 wc = 0; u32 cpsr = 0; u32 regs[15] = {}; bool valid = false; } idle_snap_;
     bool idle_ = false;
+    bool idle_enabled = true;   // opção "Otimizar Idle-Loop GBA"
     void note_backward_branch(u32 from, u32 target) {
-        if (target >= from || from - target > 64) return;
+        if (!idle_enabled || target >= from || from - target > 64) return;
         IdleSnap& s = idle_snap_;
         if (s.valid && s.target == target && s.wc == bus.write_count && s.cpsr == cpsr &&
             std::memcmp(s.regs, r, sizeof(s.regs)) == 0) {
@@ -363,6 +364,7 @@ public:
     void set_cheats(const std::vector<std::string>& codes);
     // Correção de cor LCD aplicada na tabela de cores (vale a partir do próximo quadro). Pode ser chamada de outra thread.
     void set_lcd_color(bool on) { lcd_req_.store(on, std::memory_order_relaxed); }
+    void set_idle_loop(bool on) { cpu.idle_enabled = on; }
     const u32* framebuffer() const { return fb_.data(); }   // 240x160, ARGB8888
     std::vector<u8> save_state() const;
     void save_state_into(std::vector<u8>& out) const;

@@ -40,6 +40,7 @@ std::atomic<int> gEmuFsMode{0};
 std::atomic<bool> gEmuBatSaver{false};
 std::atomic<uint16_t> gGbaKeys{0};
 std::atomic<bool> gRewindOn{false};
+std::atomic<bool> gGbaIdleLoop{true};
 RewindBuffer gRewind;          // protegido por gMutex
 int gRewindFrames = 0;         // protegido por gMutex
 constexpr int kRewindEvery = 45; // um estado a cada 45 quadros (~0,75 s)
@@ -137,6 +138,7 @@ void emuThreadLoop() {
                 const bool subMute = !wantAudio;
 
                 if (gIsGba) {
+                    gGba.set_idle_loop(gGbaIdleLoop.load(std::memory_order_relaxed));
                     gGba.set_keys(gGbaKeys.load(std::memory_order_relaxed));
                     gGba.run_frame(&gAudio, subMute, vol, 1, skipRender);
                     if (!skipRender) {
@@ -449,6 +451,11 @@ Java_com_irinelstudio_amethyst_NativeCore_syncEmuState(
     gEmuFsMode.store(fsMode, std::memory_order_relaxed);
     gEmuBatSaver.store(batSaver, std::memory_order_relaxed);
     gEmuRunning.store(running, std::memory_order_release);
+}
+
+JNIEXPORT void JNICALL
+Java_com_irinelstudio_amethyst_NativeCore_setGbaIdleLoop(JNIEnv*, jclass, jboolean on) {
+    gGbaIdleLoop.store(on, std::memory_order_relaxed);
 }
 
 JNIEXPORT jint JNICALL
