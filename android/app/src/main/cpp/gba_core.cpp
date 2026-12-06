@@ -2,6 +2,8 @@
 #include "audio_engine.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -9,6 +11,30 @@
 #include <iterator>
 
 namespace gba {
+
+// ---- Registro de som para investigar bugs (só no PC, ligado por AMETHYST_SND_LOG=<arquivo>) ----
+#if !defined(__ANDROID__)
+namespace sndlog {
+FILE* f = nullptr;
+bool tried = false;
+long frame = 0, lines = 0;
+long fifoA = 0, fifoB = 0, ovf0 = 0, ovf1 = 0, dmaHit = 0, dmaMiss = 0, nzA = 0, nzB = 0, apu = 0;
+long swi[256] = {};
+inline bool on() {
+    if (!tried) { tried = true; if (const char* p = std::getenv("AMETHYST_SND_LOG")) f = std::fopen(p, "w"); }
+    return f != nullptr && frame < 7200;
+}
+inline void reg(const char* what, unsigned off, unsigned v) {
+    if (!on() || lines > 20000) return;
+    ++lines;
+    std::fprintf(f, "f%ld %s %03X=%04X\n", frame, what, off, v);
+}
+}
+#define SNDLOG(expr) do { if (sndlog::on()) { expr; } } while (0)
+#else
+#define SNDLOG(expr) do {} while (0)
+#endif
+
 namespace {
 
 template <class T> inline T rd(const u8* p) { T v; std::memcpy(&v, p, sizeof v); return v; }
@@ -552,6 +578,9 @@ u16 Bus::io_read16(u32 off) {
 void Bus::io_write16(u32 off, u16 v) {
     off &= 0x3FE;
     const u32 idx = off >> 1;
+    SNDLOG(if ((off >= 0x80 && off <= 0x8A) || (off >= 0xBA && off < 0xE0 && ((off - 0xB0) % 12 == 10 || (off - 0xB0) % 12 == 4 || (off - 0xB0) % 12 == 6)) ||
+               (off >= 0x100 && off < 0x110) || off == kIE || off == kIME)
+               sndlog::reg("w", off, v));
     if (off == kDISPSTAT) {
         u16 nv = (u16)((io[idx] & 7) | (v & 0xFFF8));
         if ((nv >> 8) == io[kVCOUNT >> 1]) {
@@ -846,6 +875,7 @@ void Bus::step_apu_32768(float& outL, float& outR) {
 
 // ---- Audio FIFO & Timers ---------------------------------------------------
 void Bus::push_fifo8(int ch, u8 val) {
+    SNDLOG((ch ? sndlog::fifoB : sndlog::fifoA) += 1);
     if (ch == 0) {
         if (fifo_a_cnt < 32) {
             fifo_a[fifo_a_wr] = (s8)val;
@@ -861,6 +891,7 @@ void Bus::push_fifo8(int ch, u8 val) {
     }
 }
 void Bus::push_fifo16(int ch, u16 val) {
+    SNDLOG((ch ? sndlog::fifoB : sndlog::fifoA) += 2);
     if (ch == 0) {
         for (int i = 0; i < 2; ++i) {
             if (fifo_a_cnt < 32) {
@@ -881,6 +912,7 @@ void Bus::push_fifo16(int ch, u16 val) {
 }
 
 void Bus::push_fifo(int ch, u32 val) {
+    SNDLOG((ch ? sndlog::fifoB : sndlog::fifoA) += 4);
     if (ch == 0) {
         for (int i = 0; i < 4; ++i) {
             if (fifo_a_cnt < 32) {
@@ -910,6 +942,7 @@ void Bus::trigger_fifo_dma_for(u32 fifo_addr, int fallback_ch) {
                 chosen = ch;
         }
     }
+    SNDLOG(if (chosen < 0) ++sndlog::dmaMiss; else ++sndlog::dmaHit);
     if (chosen < 0) return;
     u32 cidx = (0xB0 + 12 * chosen + 10) >> 1;
     u16 ctl = io[cidx];
@@ -930,6 +963,7 @@ void Bus::timer_inc(int i) {
         t.counter = io[(0x100 >> 1) + 2 * i];
         if (io[(0x102 >> 1) + 2 * i] & 0x40) request_irq((u16)(Irq::Timer0 << i));
         if (i <= 1) {
+            SNDLOG(if (i == 0) ++sndlog::ovf0; else ++sndlog::ovf1);
             u16 sndH = io[0x82 >> 1];
             if ((sndH & 0x0300) && ((sndH >> 10) & 1) == i) {
                 if (fifo_a_cnt > 0) {
@@ -1186,6 +1220,7 @@ void CPU::undefined() { enter_exception(0x1B, 0x04, r[15]); }
 
 // ---- SWI (HLE de algumas funções da BIOS) -----------------------------------
 void CPU::do_swi(u32 n) {
+    SNDLOG(++sndlog::swi[n & 0xFF]);
     if (!bus.bios_loaded && swi_hle(n)) {
         bus.last_bios_op = 0xE3A02004u;
         return;
@@ -2017,6 +2052,7 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
             apu_cyc_acc_ -= 512;
             float sL = 0.0f, sR = 0.0f;
             bus.step_apu_32768(sL, sR);
+            SNDLOG(++sndlog::apu; if (bus.ds_a) ++sndlog::nzA; if (bus.ds_b) ++sndlog::nzB);
 
             float fL = sL, fR = sR;
             if (audio_filter_ != 2) {
@@ -2070,6 +2106,26 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
     }
     frame_cycles_ -= kFrame;
     if (!cheats_.empty()) apply_cheats();
+#if !defined(__ANDROID__)
+    if (sndlog::on()) {
+        using namespace sndlog;
+        const auto& io = bus.io;
+        std::fprintf(f, "F%ld bios=%d cntL=%04X cntH=%04X cntX=%04X bias=%04X tm0=%04X/%04X tm1=%04X/%04X dma1=%04X>%08X dma2=%04X>%08X "
+                        "fifoA+%ld fifoB+%ld cntA=%d cntB=%d ovf0=%ld ovf1=%ld dmaHit=%ld dmaMiss=%ld nzA=%ld nzB=%ld apu=%ld psg=%d%d%d%d IE=%04X IME=%d swi:",
+                     frame, (int)bus.bios_loaded, io[0x80 >> 1], io[0x82 >> 1], io[0x84 >> 1], io[0x88 >> 1],
+                     io[0x100 >> 1], io[0x102 >> 1], io[0x104 >> 1], io[0x106 >> 1],
+                     io[0xC6 >> 1], bus.dma_dst(1), io[0xD2 >> 1], bus.dma_dst(2),
+                     fifoA, fifoB, (int)bus.fifo_a_cnt, (int)bus.fifo_b_cnt, ovf0, ovf1, dmaHit, dmaMiss, nzA, nzB, apu,
+                     (int)bus.psg[0].on, (int)bus.psg[1].on, (int)bus.psg[2].on, (int)bus.psg[3].on,
+                     io[kIE >> 1], (int)(io[kIME >> 1] & 1));
+        for (int k = 0; k < 256; ++k) if (swi[k]) { std::fprintf(f, " %02X*%ld", k, swi[k]); swi[k] = 0; }
+        std::fputc('\n', f);
+        if ((frame & 63) == 0) std::fflush(f);
+        fifoA = fifoB = ovf0 = ovf1 = dmaHit = dmaMiss = nzA = nzB = apu = 0;
+        ++frame;
+        if (frame == 7200) { std::fclose(f); f = nullptr; }
+    }
+#endif
 }
 
 void GBA::advance_video(int cycles, bool skipRender) {
