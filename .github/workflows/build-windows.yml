@@ -53,38 +53,57 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Montar o app (versão portátil)
+      - name: Montar o app e baixar o WiX (ferramenta do instalador)
         working-directory: desktop
-        run: gradle createReleaseDistributable --no-daemon
+        # packageReleaseExe também monta a pasta do app (createReleaseDistributable).
+        run: gradle packageReleaseExe --no-daemon
 
-      - name: Cache base de classes do Java (CDS), para abrir mais rápido
+      - name: Cache de classes do Java (CDS), para abrir rápido já na 1ª vez
         shell: pwsh
         run: |
-          # O Java embutido vem sem o arquivo classes.jsa; sem ele o cache do app (amethyst.jsa) não é criado.
-          # Roda o próprio Amethyst.exe uma vez só com -Xshare:dump para gerar esse arquivo.
           $app = "desktop/build/compose/binaries/main-release/app/Amethyst"
           $cfg = "$app/app/Amethyst.cfg"
+          # 1) O Java embutido vem sem o classes.jsa (cache base); sem ele o cache do app não funciona.
           Copy-Item $cfg "$cfg.bak"
           $lines = Get-Content $cfg | Where-Object { $_ -notmatch '^java-options=' }
           $out = @()
           foreach ($l in $lines) { $out += $l; if ($l -eq '[JavaOptions]') { $out += 'java-options=-Xshare:dump' } }
           Set-Content -Path $cfg -Value $out -Encoding UTF8
-          $p = Start-Process -FilePath "$app/Amethyst.exe" -PassThru -Wait
+          Start-Process -FilePath "$app/Amethyst.exe" -PassThru -Wait | Out-Null
           Move-Item -Force "$cfg.bak" $cfg
-          Get-ChildItem -Recurse "$app/runtime" -Filter *.jsa | Format-Table FullName, Length
           if (-not (Get-ChildItem -Recurse "$app/runtime" -Filter classes.jsa)) { Write-Host "::warning::classes.jsa não foi gerado" }
-          # Compacta a versão portátil já aqui: o passo do instalador pode remontar a pasta.
-          New-Item -ItemType Directory -Force -Path out | Out-Null
-          Compress-Archive -Path $app -DestinationPath "out/Amethyst-4.0.0-portatil.zip"
+          # 2) Rodada de treino: abre a tela inicial, um jogo de teste (homebrew livre) e a pausa, e fecha sozinha.
+          #    Ao fechar, o Java grava app/amethyst.jsa, que vai pronto para o jogador.
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/roms" | Out-Null
+          $rom = "$env:RUNNER_TEMP/roms/cpu_instrs.gb"
+          Invoke-WebRequest -Uri https://raw.githubusercontent.com/retrio/gb-test-roms/master/cpu_instrs/cpu_instrs.gb -OutFile $rom
+          $env:AMETHYST_TRAIN = $rom
+          $p = Start-Process -FilePath "$app/Amethyst.exe" -PassThru
+          if (-not $p.WaitForExit(120000)) { Write-Host "::warning::a rodada de treino travou"; $p.Kill() }
+          Remove-Item Env:AMETHYST_TRAIN
+          Start-Sleep -Seconds 2
+          # Não leva para o jogador os dados que a rodada de treino criou nesta máquina.
+          Remove-Item -Recurse -Force "$env:APPDATA/Amethyst" -ErrorAction SilentlyContinue
+          Get-ChildItem -Recurse $app -Filter *.jsa | Format-Table FullName, Length
+          if (-not (Test-Path "$app/app/amethyst.jsa")) { Write-Host "::warning::amethyst.jsa não foi gerado" }
 
-      - name: Gerar o instalador
-        working-directory: desktop
-        run: gradle packageReleaseExe --no-daemon
-
-      - name: Montar os arquivos
+      - name: Versão portátil (.zip) e instalador a partir da mesma pasta
         shell: pwsh
         run: |
-          $exe = Get-ChildItem desktop/build/compose/binaries/main-release/exe/*.exe | Select-Object -First 1
+          $app = "desktop/build/compose/binaries/main-release/app/Amethyst"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Compress-Archive -Path $app -DestinationPath "out/Amethyst-4.0.0-portatil.zip"
+          # O WiX que o Compose baixou fica dentro de desktop/build.
+          $candle = Get-ChildItem -Recurse desktop/build -Filter candle.exe | Select-Object -First 1
+          if ($candle) { $env:PATH = "$($candle.DirectoryName);$env:PATH" }
+          & "$env:JAVA_HOME/bin/jpackage.exe" --type exe --app-image $app --dest "$env:RUNNER_TEMP/exe" `
+            --name Amethyst --app-version 4.0.0 --vendor "Irinel Studio" `
+            --description "Emulador de Game Boy, Game Boy Color e Game Boy Advance" `
+            --copyright "(c) 2026 Irinel Studio. Licenca GNU GPL v3." --license-file LICENSE `
+            --win-dir-chooser --win-menu --win-menu-group Amethyst --win-shortcut --win-per-user-install `
+            --win-upgrade-uuid 6f3d2c1e-8a4b-4e0f-9b7a-2d5c8e1f4a37
+          if ($LASTEXITCODE -ne 0) { throw "jpackage falhou" }
+          $exe = Get-ChildItem "$env:RUNNER_TEMP/exe/*.exe" | Select-Object -First 1
           Copy-Item $exe.FullName "out/Amethyst-4.0.0-instalador.exe"
           Get-ChildItem out | Format-Table Name, Length
 

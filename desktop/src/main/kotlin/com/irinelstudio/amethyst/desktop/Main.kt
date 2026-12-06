@@ -3,6 +3,7 @@ package com.irinelstudio.amethyst.desktop
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.irinelstudio.amethyst.AmethystSplash
@@ -12,6 +13,7 @@ import com.irinelstudio.amethyst.MetadataScraper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
@@ -370,6 +372,19 @@ fun main(args: Array<String>) {
             }
             AmethystTheme {
                 AppRoot(app, toggleFullscreen)
+            }
+            // Só no build (GitHub): "rodada de treino" que abre a tela inicial, um jogo e a pausa e fecha sozinha.
+            // Assim o Java grava o cache de classes (amethyst.jsa) e ele já vai pronto no zip e no instalador.
+            val trainRom = System.getenv("AMETHYST_TRAIN")
+            if (trainRom != null) LaunchedEffect(Unit) {
+                delay(8000)
+                File(trainRom).takeIf { RomFiles.isRom(it) }?.let { f -> app.addFile(f)?.let { app.launch(it) } }
+                delay(5000)
+                app.pause(true)
+                delay(2000)
+                app.persistSession()
+                app.emu.shutdown()
+                exitApplication()
             }
         }
     }

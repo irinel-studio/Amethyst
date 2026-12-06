@@ -190,7 +190,6 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
     var fpsText by remember { mutableStateOf("") }
-    var lastFps by remember { mutableStateOf("") }
 
     // Laço da tela: copia o quadro novo do emulador e redesenha.
     LaunchedEffect(Unit) {
@@ -216,7 +215,6 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
             emuFrames += NativeCore.consumeFrameDelta()
             if (tNow - secStart >= 1_000_000_000L) {
                 if (settings.showFps) fpsText = "$emuFrames FPS"
-                lastFps = "$emuFrames FPS"
                 perfLog?.appendText("${java.time.LocalTime.now()} tela=$uiFrames emulador=$emuFrames pior_intervalo_ms=${"%.1f".format(worstMs)}\n")
                 secStart = tNow
                 uiFrames = 0
@@ -286,7 +284,7 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
         // Pausa = o mesmo menu de Ajustes do celular, aberto na aba "Jogo".
         AnimatedVisibility(app.paused, enter = fadeIn(), exit = fadeOut()) {
             PhoneScale {
-                DesktopSettingsModal(app, inGame = true, fpsText = lastFps, toggleFullscreen = toggleFullscreen) {
+                DesktopSettingsModal(app, inGame = true, fpsText = "", toggleFullscreen = toggleFullscreen) {
                     app.capturing = null
                     app.pause(false)
                 }
