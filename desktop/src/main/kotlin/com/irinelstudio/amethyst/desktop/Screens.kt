@@ -274,7 +274,7 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
             )
         }
 
-        if (settings.showFps && fpsText.isNotEmpty()) {
+        if (settings.showFps && fpsText.isNotEmpty() && !app.paused) {
             Text(fpsText, color = Amy.Success, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).clip(RoundedCornerShape(6.dp))
                     .background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 3.dp))

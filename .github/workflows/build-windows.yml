@@ -53,9 +53,30 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Gerar o instalador e a versão portátil
+      - name: Montar o app (versão portátil)
         working-directory: desktop
-        run: gradle packageReleaseExe createReleaseDistributable --no-daemon
+        run: gradle createReleaseDistributable --no-daemon
+
+      - name: Cache base de classes do Java (CDS), para abrir mais rápido
+        shell: pwsh
+        run: |
+          # O Java embutido vem sem o arquivo classes.jsa; sem ele o cache do app (amethyst.jsa) não é criado.
+          # Roda o próprio Amethyst.exe uma vez só com -Xshare:dump para gerar esse arquivo.
+          $app = "desktop/build/compose/binaries/main-release/app/Amethyst"
+          $cfg = "$app/app/Amethyst.cfg"
+          Copy-Item $cfg "$cfg.bak"
+          $lines = Get-Content $cfg | Where-Object { $_ -notmatch '^java-options=' }
+          $out = @()
+          foreach ($l in $lines) { $out += $l; if ($l -eq '[JavaOptions]') { $out += 'java-options=-Xshare:dump' } }
+          Set-Content -Path $cfg -Value $out -Encoding UTF8
+          $p = Start-Process -FilePath "$app/Amethyst.exe" -PassThru -Wait
+          Move-Item -Force "$cfg.bak" $cfg
+          Get-ChildItem -Recurse "$app/runtime" -Filter *.jsa | Format-Table FullName, Length
+          if (-not (Get-ChildItem -Recurse "$app/runtime" -Filter classes.jsa)) { Write-Host "::warning::classes.jsa não foi gerado" }
+
+      - name: Gerar o instalador
+        working-directory: desktop
+        run: gradle packageReleaseExe --no-daemon
 
       - name: Montar os arquivos
         shell: pwsh
