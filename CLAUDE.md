@@ -17,6 +17,8 @@ Arquivos grandes: não leia inteiros. Ache a função com `grep -n` e leia só o
 ## Versão de PC (Windows) — `desktop/`
 - Kotlin + Compose para Desktop; os núcleos C++ são os mesmos de `android/app/src/main/cpp` (compilados como `amethyst.dll`).
 - `native/desktop_bridge.cpp`: ponte JNI do PC (`Java_com_irinelstudio_amethyst_desktop_NativeCore_<nome>`). O som é tocado pelo Kotlin (Java Sound) e o vídeo é desenhado pelo Compose; não há OpenGL nem AAudio no PC.
+- `src/main/kotlin/com/irinelstudio/amethyst/ui/`: cópias adaptadas de `UiKit.kt`, `HomeScreens.kt` (hub, biblioteca, perfil) e parte de `Models.kt` do Android. `AmethystStorage.kt` é a versão de PC (ROMs ficam onde o jogador deixou, dados em `%APPDATA%\Amethyst`).
+- `src/main/kotlin/com/irinelstudio/amethyst/desktop/`: janela, tela de jogo, configurações, teclas (`Bindings.kt`) e emulador (`Emulator.kt`).
 - `audio_engine` tem partes `#if defined(__ANDROID__)`: o resto é comum aos dois.
 - Build do .exe: `.github/workflows/build-windows.yml` (MinGW + `gradle packageExe createDistributable` em `desktop/`).
 

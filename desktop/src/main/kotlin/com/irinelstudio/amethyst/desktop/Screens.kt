@@ -65,6 +65,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.irinelstudio.amethyst.Amy
+import com.irinelstudio.amethyst.AmethystHomeScreen
+import com.irinelstudio.amethyst.AmyToast
+import com.irinelstudio.amethyst.ProfileModal
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
@@ -90,144 +94,63 @@ val filterNames = listOf("Pixelado", "Suave", "Nítido", "Scale2x", "xBR 2x", "x
 
 // ---------------------------------------------------------------- Biblioteca
 
+/** Biblioteca, hub e perfil: as mesmas telas do app de Android (ui/HomeScreens.kt). */
 @Composable
 fun HomeScreen(app: AppState) {
-    var showSettings by remember { mutableStateOf(false) }
-    Box(
-        Modifier.fillMaxSize().background(
-            Brush.verticalGradient(listOf(Amy.Panel, Amy.Bg, Amy.BgDeep))
+    Box(Modifier.fillMaxSize()) {
+        AmethystHomeScreen(
+            games = app.games,
+            profile = app.profile,
+            quickResumeHub = true,
+            storage = app.storage,
+            hubMode = app.hubMode,
+            sysFilter = app.sysFilter,
+            gridView = app.gridView,
+            selectedGameId = app.selectedGameId,
+            onOpenHub = { app.hubMode = true },
+            onSelectConsole = { sys -> app.sysFilter = sys; app.hubMode = false },
+            onToggleGrid = { app.gridView = !app.gridView },
+            onOpenSettings = { app.showSettings = true },
+            onOpenProfile = { app.showProfile = true },
+            onSelectGame = { app.selectedGameId = it.id },
+            onLaunchGame = { app.launch(it) },
+            onToggleFav = { app.toggleFav(it) },
+            onRefreshMeta = { app.refreshMeta(it) },
+            onDeleteGame = { app.removeGame(it) }
         )
-    ) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 36.dp, vertical = 28.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                GemMark(Modifier.size(44.dp))
-                Spacer(Modifier.width(14.dp))
-                Column {
-                    Text("Amethyst", color = Amy.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        "GAME BOY · COLOR · ADVANCE",
-                        color = Amy.TextMute, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                AmyButton("Abrir jogo", Icons.Filled.FolderOpen, primary = true) {
-                    chooseRomFile()?.let { app.play(RomFiles.describe(it)) }
-                }
-                Spacer(Modifier.width(10.dp))
-                AmyButton("Pasta de jogos", Icons.Filled.Folder) {
-                    chooseFolder(app.settings.romFolder)?.let {
-                        app.settings.romFolder = it.absolutePath
-                        app.settings.save()
-                        app.refreshLibrary()
+        AnimatedVisibility(app.showProfile, enter = fadeIn(), exit = fadeOut()) {
+            ProfileModal(
+                profile = app.profile,
+                games = app.games,
+                storage = app.storage,
+                onUpdateProfile = { np -> app.profile = np; app.storage.saveProfile(np) },
+                onPickPhoto = {
+                    chooseImageFile()?.let { f ->
+                        app.storage.importPhoto(f)?.let { path ->
+                            val np = app.profile.copy(photoPath = path)
+                            app.profile = np
+                            app.storage.saveProfile(np)
+                        }
                     }
-                }
-                Spacer(Modifier.width(10.dp))
-                IconPill(Icons.Filled.Settings, "Configurações") { showSettings = true }
-            }
-            Spacer(Modifier.height(26.dp))
-            val lib = app.library
-            if (lib.isEmpty()) {
-                EmptyLibrary(Modifier.weight(1f))
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Seus jogos", color = Amy.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.width(10.dp))
-                    Text("${lib.size}", color = Amy.TextMute, fontSize = 14.sp)
-                    Spacer(Modifier.weight(1f))
-                    if (app.settings.romFolder.isNotBlank()) {
-                        Text(app.settings.romFolder, color = Amy.TextMute, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 420.dp))
+                },
+                onExportPng = { _, _, _, _ -> app.showToast("A imagem do Cartão do Jogador chega numa próxima versão do PC") },
+                onExportBackup = {
+                    val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+                    chooseSaveFile("Amethyst-Saves-$stamp.zip")?.let { f ->
+                        app.showToast(if (app.storage.exportBackup(f)) "Backup exportado: ${f.name}" else "Erro ao exportar o backup")
                     }
-                }
-                Spacer(Modifier.height(14.dp))
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(220.dp),
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp)
-                ) {
-                    items(lib, key = { it.file.absolutePath }) { GameCard(it) { app.play(it) } }
-                }
-            }
-            ControlsHint(app)
-        }
-        if (showSettings) SettingsPanel(app) { showSettings = false }
-    }
-}
-
-@Composable
-private fun EmptyLibrary(modifier: Modifier) {
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Filled.SportsEsports, null, tint = Amy.AccentDeep, modifier = Modifier.size(72.dp))
-            Spacer(Modifier.height(12.dp))
-            Text("Nenhum jogo ainda", color = Amy.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Clique em \"Abrir jogo\" para escolher um arquivo .gb, .gbc, .gba ou .zip,\nou em \"Pasta de jogos\" para mostrar todos os jogos de uma pasta.",
-                color = Amy.TextDim, fontSize = 14.sp, lineHeight = 21.sp,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                },
+                onImportBackup = {
+                    chooseZipFile()?.let { f ->
+                        app.showToast(if (app.storage.restoreZip(f)) "Saves restaurados do backup" else "Erro ao restaurar o backup")
+                    }
+                },
+                onToast = { app.showToast(it) },
+                onOpenRecordings = { app.showToast("A gravação de vídeo chega numa próxima versão do PC") },
+                onClose = { app.showProfile = false }
             )
         }
-    }
-}
-
-@Composable
-private fun GameCard(entry: RomEntry, onClick: () -> Unit) {
-    val hover = remember { MutableInteractionSource() }
-    val hovered by hover.collectIsHoveredAsState()
-    val sys = Amy.sysColor(entry.system)
-    Column(
-        Modifier.clip(RoundedCornerShape(14.dp))
-            .background(if (hovered) Amy.SurfaceHi else Amy.Surface)
-            .border(1.dp, if (hovered) Amy.Accent else Amy.Stroke, RoundedCornerShape(14.dp))
-            .hoverable(hover)
-            .clickable(onClick = onClick)
-            .padding(14.dp)
-    ) {
-        Box(
-            Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(10.dp))
-                .background(Brush.linearGradient(listOf(sys.copy(alpha = 0.35f), Amy.BgDeep))),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(Amy.sysShort(entry.system), color = sys, fontSize = 30.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
-            if (hovered) {
-                Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(34.dp).clip(CircleShape).background(Amy.Accent),
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.PlayArrow, "Jogar", tint = Color.White)
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(entry.title, color = Amy.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(2.dp))
-        Text(entry.file.name, color = Amy.TextMute, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun ControlsHint(app: AppState) {
-    @Suppress("UNUSED_VARIABLE") val v = app.settingsVersion
-    val k = app.settings.keys
-    fun n(id: String) = Bindings.keyName(k[id]).removePrefix("Seta para ").replaceFirstChar { it.uppercase() }
-    Row(
-        Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).background(Amy.Panel)
-            .border(1.dp, Amy.StrokeSoft, RoundedCornerShape(10.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        listOf(
-            "${n("up")} ${n("down")} ${n("left")} ${n("right")}" to "Direções", "${n("a")} / ${n("b")}" to "A / B",
-            n("start") to "Start", n("select") to "Select", "${n("l")} / ${n("r")}" to "L / R",
-            n("fast") to "Acelerar", n("rewind") to "Voltar no tempo",
-            "F5 / F8" to "Salvar / carregar estado", "Esc" to "Pausar", "F11" to "Tela cheia"
-        ).forEach { (k, v) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(k, color = Amy.AccentHi, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(5.dp))
-                Text(v, color = Amy.TextDim, fontSize = 11.sp)
-            }
-        }
+        if (app.showSettings) SettingsPanel(app) { app.showSettings = false }
     }
 }
 
@@ -397,6 +320,25 @@ fun SettingsPanel(app: AppState, onClose: () -> Unit) {
                 AmyButton("Fechar", null, primary = true, onClick = onClose)
             }
             Spacer(Modifier.height(18.dp))
+            SectionTitle("Biblioteca")
+            Text(
+                if (s.romFolder.isBlank()) "Nenhuma pasta de jogos escolhida." else "Pasta de jogos: ${s.romFolder}",
+                color = Amy.TextDim, fontSize = 13.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AmyButton("Escolher pasta", Icons.Filled.Folder) {
+                    chooseFolder(s.romFolder)?.let {
+                        s.romFolder = it.absolutePath
+                        app.changed()
+                        app.refreshLibrary()
+                    }
+                }
+                AmyButton("Adicionar jogo", Icons.Filled.FolderOpen) {
+                    chooseRomFile()?.let { f -> app.addFile(f)?.let { app.showToast("Jogo adicionado: ${it.title}") } }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
             SectionTitle("Imagem")
             Text("Filtro", color = Amy.TextDim, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
@@ -603,24 +545,15 @@ fun GemMark(modifier: Modifier) {
 }
 
 @Composable
-fun ToastHost(app: AppState) {
+fun ToastHost(app: AppState, modifier: Modifier) {
     val t = app.toast
     var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(t) {
+    LaunchedEffect(app.toastSeq) {
         if (t != null) {
             visible = true
-            delay(2200)
+            delay(2600)
             visible = false
         }
     }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-        AnimatedVisibility(visible && t != null, enter = fadeIn(), exit = fadeOut()) {
-            Text(
-                t?.first ?: "",
-                color = Amy.Text, fontSize = 14.sp,
-                modifier = Modifier.padding(bottom = 40.dp).clip(RoundedCornerShape(12.dp)).background(Amy.SurfaceHi)
-                    .border(1.dp, Amy.Stroke, RoundedCornerShape(12.dp)).padding(horizontal = 18.dp, vertical = 10.dp)
-            )
-        }
-    }
+    AmyToast(message = t?.first ?: "", visible = visible, seq = app.toastSeq, durationMs = 2600, modifier = modifier.padding(top = 14.dp))
 }

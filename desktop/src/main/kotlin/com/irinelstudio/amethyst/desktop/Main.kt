@@ -1,6 +1,19 @@
 package com.irinelstudio.amethyst.desktop
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import com.irinelstudio.amethyst.AmethystStorage
+import com.irinelstudio.amethyst.GameMeta
+import com.irinelstudio.amethyst.MetadataScraper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.swing.Swing
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,7 +44,6 @@ class AppState(val settings: DesktopSettings) {
     val emu = Emulator(settings)
     var screen by mutableStateOf(Screen.Home)
     var toast by mutableStateOf<Pair<String, Long>?>(null)
-    var library by mutableStateOf<List<RomEntry>>(emptyList())
     var paused by mutableStateOf(false)
     var fullscreen by mutableStateOf(false)
     var settingsVersion by mutableStateOf(0)
@@ -61,39 +73,143 @@ class AppState(val settings: DesktopSettings) {
         changed()
     }
 
+    var toastSeq by mutableStateOf(0)
+
     fun showToast(msg: String) {
         toast = msg to System.currentTimeMillis()
+        toastSeq++
     }
 
+    // ------------------------------------------------ Biblioteca (mesmo modelo do Android)
+    val storage = AmethystStorage()
+    var games by mutableStateOf<List<GameMeta>>(emptyList())
+    var profile by mutableStateOf(storage.loadProfile())
+    var hubMode by mutableStateOf(true)
+    var sysFilter by mutableStateOf("*")
+    var gridView by mutableStateOf(true)
+    var selectedGameId by mutableStateOf<String?>(null)
+    var showProfile by mutableStateOf(false)
+    var showSettings by mutableStateOf(false)
+    var activeGame: GameMeta? = null
+        private set
+    private var sessionStartMs = 0L
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+    private var scraping = false
+
+    fun saveGames(list: List<GameMeta>) {
+        games = list
+        storage.saveGames(list)
+    }
+
+    /** Junta a biblioteca salva com os arquivos novos da pasta de jogos. */
     fun refreshLibrary() {
-        val fromFolder = settings.romFolder.takeIf { it.isNotBlank() }?.let { RomFiles.scanFolder(File(it)) } ?: emptyList()
-        val known = fromFolder.map { it.file.absolutePath }.toHashSet()
-        val recents = settings.recent.map(::File).filter { it.isFile && it.absolutePath !in known }.map(RomFiles::describe)
-        library = recents + fromFolder
+        if (games.isEmpty()) games = storage.loadGames().filter { File(it.path).isFile }
+        scope.launch {
+            val list = withContext(Dispatchers.IO) {
+                val known = storage.loadGames().filter { File(it.path).isFile }.toMutableList()
+                val paths = known.map { it.path.lowercase() }.toHashSet()
+                val folder = settings.romFolder.takeIf { it.isNotBlank() }?.let(::File)
+                if (folder != null && folder.isDirectory) {
+                    folder.walkTopDown().maxDepth(3).filter { RomFiles.isRom(it) && it.absolutePath.lowercase() !in paths }.forEach { f ->
+                        storage.describeNew(f)?.let { known.add(it.copy(date = f.lastModified())) }
+                    }
+                }
+                known
+            }
+            saveGames(list)
+            scrapeMissing()
+        }
     }
 
-    fun play(entry: RomEntry) {
-        val err = emu.open(entry)
-        if (err != null) {
-            showToast(err)
+    fun addFile(f: File): GameMeta? {
+        games.firstOrNull { it.path.equals(f.absolutePath, ignoreCase = true) }?.let { return it }
+        val g = storage.describeNew(f)?.copy(date = System.currentTimeMillis()) ?: run {
+            showToast("Erro: este arquivo não parece uma ROM de GB, GBC ou GBA")
+            return null
+        }
+        saveGames(games + g)
+        scrapeMissing()
+        return g
+    }
+
+    /** Busca capa, descrição, ano e nota dos jogos que ainda não têm (um de cada vez, em segundo plano). */
+    fun scrapeMissing() {
+        if (scraping) return
+        scraping = true
+        scope.launch {
+            try {
+                while (true) {
+                    val g = games.firstOrNull { !it.metaOk } ?: break
+                    val res = runCatching { MetadataScraper.scrape(g, storage, false) }.getOrElse { g.copy(metaOk = true) }
+                    // Mantém o tempo jogado e o favorito atuais (podem ter mudado durante a busca).
+                    saveGames(games.map { if (it.id == res.id) res.copy(playedMs = it.playedMs, fav = it.fav, date = it.date) else it })
+                }
+            } finally {
+                scraping = false
+            }
+        }
+    }
+
+    fun refreshMeta(g: GameMeta) {
+        showToast("Buscando capa e informações...")
+        scope.launch {
+            val res = runCatching { MetadataScraper.scrape(g, storage, true) }.getOrNull() ?: return@launch
+            saveGames(games.map { if (it.id == res.id) res.copy(playedMs = it.playedMs, fav = it.fav, date = it.date) else it })
+        }
+    }
+
+    fun toggleFav(g: GameMeta) = saveGames(games.map { if (it.id == g.id) it.copy(fav = !it.fav) else it })
+
+    fun removeGame(g: GameMeta) {
+        // No PC o arquivo da ROM fica onde está: só sai da biblioteca.
+        saveGames(games.filterNot { it.id == g.id })
+        showToast("Jogo removido da biblioteca (o arquivo continua no disco)")
+    }
+
+    fun launch(g: GameMeta) {
+        val f = File(g.path)
+        if (!f.isFile) {
+            showToast("Erro: arquivo não encontrado: ${g.path}")
             return
         }
-        settings.addRecent(entry.file.absolutePath)
-        settings.save()
+        val err = emu.open(RomEntry(f, g.title, g.sys))
+        if (err != null) {
+            showToast("Erro: $err")
+            return
+        }
+        activeGame = g
+        selectedGameId = g.id
+        sessionStartMs = System.currentTimeMillis()
         paused = false
         screen = Screen.Game
     }
 
+    /** Soma o tempo jogado e marca o jogo como recente (igual ao persistPlaySession do Android). */
+    fun persistSession() {
+        val g = activeGame ?: return
+        val delta = if (sessionStartMs > 0L) (System.currentTimeMillis() - sessionStartMs).coerceAtLeast(0L) else 0L
+        sessionStartMs = if (screen == Screen.Game && !paused) System.currentTimeMillis() else 0L
+        val cur = games.firstOrNull { it.id == g.id } ?: g
+        val updated = cur.copy(playedMs = cur.playedMs + delta, date = System.currentTimeMillis())
+        activeGame = updated
+        saveGames(games.map { if (it.id == updated.id) updated else it })
+    }
+
     fun pause(p: Boolean) {
+        if (p && !paused) persistSession()
         paused = p
         emu.pause(p)
+        if (!p && screen == Screen.Game) sessionStartMs = System.currentTimeMillis()
     }
 
     fun backToLibrary() {
+        if (!paused) persistSession()
         emu.close()
+        activeGame = null
+        sessionStartMs = 0L
         paused = false
         screen = Screen.Home
-        refreshLibrary()
+        hubMode = true
     }
 
     fun changed() {
@@ -123,6 +239,30 @@ fun chooseRomFile(): File? {
     dialog.isVisible = true
     val name = dialog.file ?: return null
     return File(dialog.directory, name)
+}
+
+fun chooseImageFile(): File? {
+    val dialog = FileDialog(null as Frame?, "Escolher foto", FileDialog.LOAD)
+    dialog.file = "*.png;*.jpg;*.jpeg"
+    dialog.isVisible = true
+    val name = dialog.file ?: return null
+    return File(dialog.directory, name)
+}
+
+fun chooseZipFile(): File? {
+    val dialog = FileDialog(null as Frame?, "Restaurar backup", FileDialog.LOAD)
+    dialog.file = "*.zip"
+    dialog.isVisible = true
+    val name = dialog.file ?: return null
+    return File(dialog.directory, name)
+}
+
+fun chooseSaveFile(suggested: String): File? {
+    val dialog = FileDialog(null as Frame?, "Salvar backup", FileDialog.SAVE)
+    dialog.file = suggested
+    dialog.isVisible = true
+    val name = dialog.file ?: return null
+    return File(dialog.directory, if (name.endsWith(".zip", true)) name else "$name.zip")
 }
 
 fun chooseFolder(current: String): File? {
@@ -181,8 +321,8 @@ fun main(args: Array<String>) {
     app.refreshLibrary()
     // "Abrir com" do Windows ou arrastar a ROM em cima do Amethyst.exe: o caminho chega como argumento.
     // Salva o jogo mesmo se o Windows fechar o programa sem passar pela janela (desligar, sair da conta).
-    Runtime.getRuntime().addShutdownHook(Thread { runCatching { app.emu.shutdown() } })
-    args.map(::File).firstOrNull { RomFiles.isRom(it) }?.let { app.play(RomFiles.describe(it)) }
+    Runtime.getRuntime().addShutdownHook(Thread { runCatching { app.persistSession(); app.emu.shutdown() } })
+    args.map(::File).firstOrNull { RomFiles.isRom(it) }?.let { f -> app.addFile(f)?.let { app.launch(it) } }
 
     application {
         val windowState = rememberWindowState(
@@ -201,6 +341,7 @@ fun main(args: Array<String>) {
                     settings.windowH = windowState.size.height.value.toInt()
                 }
                 settings.save()
+                app.persistSession()
                 app.emu.shutdown()
                 exitApplication()
             },
@@ -232,9 +373,11 @@ fun main(args: Array<String>) {
 
 @Composable
 fun AppRoot(app: AppState, toggleFullscreen: () -> Unit) {
-    when (app.screen) {
-        Screen.Home -> HomeScreen(app)
-        Screen.Game -> GameScreen(app, toggleFullscreen)
+    Box(Modifier.fillMaxSize()) {
+        when (app.screen) {
+            Screen.Home -> HomeScreen(app)
+            Screen.Game -> GameScreen(app, toggleFullscreen)
+        }
+        ToastHost(app, Modifier.align(Alignment.TopCenter))
     }
-    ToastHost(app)
 }
