@@ -69,6 +69,8 @@ jobs:
           - Gravador de vídeo interno: grava a imagem e o som do jogo sem sair do app, em MP4 na galeria (Movies/Amethyst).
           - Os controles da tela não aparecem no vídeo; se quiser, os botões apertados aparecem num canto, como em lives e speedruns.
           - Botão Gravar opcional ao lado do Turbo, contador "REC" na tela e atalho "Gravar vídeo" no menu do jogo.
+          - Pokémon FireRed (e outros jogos com save Flash): corrigido o "SALVANDO..." que não terminava do 2º save em diante.
+          - Tela Gravações para assistir e excluir os vídeos dentro do app.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
             --target "$GITHUB_SHA" --title "Amethyst 3.0.7" --latest --notes-file notes.md
