@@ -9,6 +9,7 @@ import com.irinelstudio.amethyst.AmethystSplash
 import com.irinelstudio.amethyst.AmethystStorage
 import com.irinelstudio.amethyst.GameMeta
 import com.irinelstudio.amethyst.MetadataScraper
+import com.irinelstudio.amethyst.RomHeader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +42,8 @@ import javax.swing.JFileChooser
 import javax.swing.UIManager
 
 /** Estado do app inteiro: tela atual, jogo aberto e mensagens rápidas. */
+private const val NAMES_VERSION = 1
+
 class AppState(val settings: DesktopSettings) {
     val emu = Emulator(settings)
     var screen by mutableStateOf(Screen.Home)
@@ -109,6 +112,20 @@ class AppState(val settings: DesktopSettings) {
         scope.launch {
             val list = withContext(Dispatchers.IO) {
                 val known = storage.loadGames().filter { File(it.path).isFile }.toMutableList()
+                // Regras de nome novas (traduções com "(PT-BR)", cabeçalho completo de GB): refaz os nomes
+                // uma vez e busca de novo a capa só dos jogos cujo nome mudou.
+                if (settings.namesVersion < NAMES_VERSION) {
+                    for (i in known.indices) {
+                        val g = known[i]
+                        val fresh = storage.describeNew(File(g.path)) ?: continue
+                        if (fresh.title == g.title) continue
+                        val bytes = RomFiles.readBytes(File(g.path)) ?: continue
+                        val headerName = g.title.equals(RomHeader.rawHeader(bytes), ignoreCase = true)
+                        if (RomHeader.isPtBr(File(g.path).name) || headerName) known[i] = g.copy(title = fresh.title, metaOk = false)
+                    }
+                    settings.namesVersion = NAMES_VERSION
+                    settings.save()
+                }
                 val paths = known.map { it.path.lowercase() }.toHashSet()
                 val folder = settings.romFolder.takeIf { it.isNotBlank() }?.let(::File)
                 if (folder != null && folder.isDirectory) {
@@ -125,6 +142,17 @@ class AppState(val settings: DesktopSettings) {
 
     fun addFile(f: File): GameMeta? {
         games.firstOrNull { it.path.equals(f.absolutePath, ignoreCase = true) }?.let { return it }
+        // O mesmo jogo (mesmo conteúdo) em outra pasta: abre o que já está na biblioteca, sem repetir.
+        val key = storage.contentKey(f)
+        if (key != null) {
+            val size = key.substringBefore(':').toIntOrNull()
+            games.firstOrNull { g ->
+                (size == null || g.size == size) && File(g.path).isFile && storage.contentKey(File(g.path)) == key
+            }?.let {
+                showToast("Esse jogo já está na biblioteca: ${it.title}")
+                return it
+            }
+        }
         val g = storage.describeNew(f)?.copy(date = System.currentTimeMillis()) ?: run {
             showToast("Erro: este arquivo não parece uma ROM de GB, GBC ou GBA")
             return null

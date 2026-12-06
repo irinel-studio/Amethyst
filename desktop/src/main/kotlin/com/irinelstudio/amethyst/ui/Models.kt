@@ -113,6 +113,31 @@ object RomHeader {
         return sb.toString().trim()
     }
 
+    /** Título do cabeçalho de GB com as 15 letras (Pokémon Yellow tem marca de GBC e nome longo). */
+    fun rawHeaderLong(d: ByteArray): String {
+        if (d.size < 0x143) return ""
+        val sb = StringBuilder()
+        for (i in 0x134 until 0x143) {
+            val c = d[i].toInt() and 0xFF
+            if (c == 0) break
+            if (c in 0x20..0x7E) sb.append(c.toChar())
+        }
+        return sb.toString().trim()
+    }
+
+    /** Nome oficial (o das capas) pelo cabeçalho da ROM, de GB/GBC ou GBA; null se não conhecido. */
+    fun officialName(d: ByteArray, fileName: String): String? =
+        if (isGbaRom(d, fileName)) gbaOfficialByCode(d)
+        else HD_MAP[rawHeaderLong(d).uppercase()] ?: HD_MAP[rawHeader(d).uppercase()]
+
+    /** Tradução para português, pelo nome do arquivo: "(BR)", "PT-BR", "Português", "Traduzido"... */
+    fun isPtBr(fileName: String): Boolean =
+        Regex("(?i)(\\bpt[-_ ]?br\\b|[(\\[ _-]br[)\\] _.-]|portugu[eê]s|traduzid|tradu[cç][aã]o)").containsMatchIn(fileName)
+
+    /** Acrescenta "(PT-BR)" ao nome oficial das traduções, para não confundir com o jogo original. */
+    fun withPtBr(title: String, fileName: String): String =
+        if (isPtBr(fileName) && !title.contains("PT-BR", ignoreCase = true)) "$title (PT-BR)" else title
+
     fun rawHeader(d: ByteArray): String {
         val end = if (d.size > 0x143 && (d[0x143].toInt() and 0x80) != 0) 0x13F else 0x144
         if (d.size < end) return ""
@@ -270,9 +295,9 @@ object RomHeader {
         val raw = rawHeader(d)
         val up = raw.uppercase()
         if (!isRomHack) {
-            HD_MAP[up]?.let { return it }
+            (HD_MAP[rawHeaderLong(d).uppercase()] ?: HD_MAP[up])?.let { return it }
         }
-        if (cleanFile.length >= 4 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) {
+        if (cleanFile.length >= 4 && (!cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$")) || cleanFile != cleanFile.uppercase())) {
             return cleanFile
         }
         if (Regex("[A-Za-z]{2}").containsMatchIn(raw)) {
@@ -358,7 +383,8 @@ object MetadataScraper {
             val badDesc = looksLikeCharacter(game.desc)
             if (game.metaOk && !force && !badDesc) return@withContext game
             val romBytes = storage.loadRomBytes(game.id)
-            val romOfficial = if (romBytes != null && game.sys == "gba") RomHeader.gbaOfficialByCode(romBytes) else null
+            val fileName = File(game.path).name
+            val romOfficial = if (romBytes != null) RomHeader.officialName(romBytes, fileName) else null
             val effectiveTitle = if (romOfficial != null && (game.title.length <= 14 || game.title.contains("PT-BR", ignoreCase = true) || game.title.equals("PK FR", ignoreCase = true))) romOfficial else game.title
             val clean = effectiveTitle
                 .replace(Regex("^\\d{3,4}\\s*-\\s*"), "")
@@ -525,7 +551,7 @@ object MetadataScraper {
             }
 
             game.copy(
-                title = effectiveTitle,
+                title = RomHeader.withPtBr(effectiveTitle, fileName),
                 coverPath = coverFilePath,
                 desc = desc,
                 rating = rating,

@@ -27,6 +27,8 @@ class DesktopSettings {
     var rewind = true
     var pauseOnFocusLoss = true
     var showFps = false
+    /** Versão das regras de nome dos jogos; quando sobe, os nomes da biblioteca são refeitos uma vez. */
+    var namesVersion = 0
     var dmgPalette = 0
     var romFolder = ""
     var recent = mutableListOf<String>()
@@ -52,6 +54,7 @@ class DesktopSettings {
         p["rewind"] = rewind.toString()
         p["pauseOnFocusLoss"] = pauseOnFocusLoss.toString()
         p["showFps"] = showFps.toString()
+        p["namesVersion"] = namesVersion.toString()
         p["dmgPalette"] = dmgPalette.toString()
         p["romFolder"] = romFolder
         p["recent"] = recent.joinToString("\n")
@@ -78,6 +81,7 @@ class DesktopSettings {
             s.rewind = str("rewind")?.toBoolean() ?: s.rewind
             s.pauseOnFocusLoss = str("pauseOnFocusLoss")?.toBoolean() ?: s.pauseOnFocusLoss
             s.showFps = str("showFps")?.toBoolean() ?: s.showFps
+            s.namesVersion = str("namesVersion")?.toIntOrNull() ?: 0
             s.dmgPalette = str("dmgPalette")?.toIntOrNull()?.coerceIn(0, 4) ?: 0
             s.romFolder = str("romFolder") ?: ""
             s.recent = str("recent")?.split("\n")?.filter { it.isNotBlank() }?.toMutableList() ?: mutableListOf()

@@ -120,12 +120,19 @@ class AmethystStorage {
     }
 
     /** Cria a ficha de um jogo novo a partir do arquivo (título pelo cabeçalho, como no Android). */
+    /** Impressão digital do conteúdo da ROM (tamanho + CRC32), para achar o mesmo jogo em outra pasta. */
+    fun contentKey(file: File): String? {
+        val bytes = RomFiles.readBytes(file) ?: return null
+        val crc = java.util.zip.CRC32().apply { update(bytes) }.value
+        return "${bytes.size}:$crc"
+    }
+
     fun describeNew(file: File): GameMeta? {
         val bytes = RomFiles.readBytes(file) ?: return null
         if (bytes.size < 0x150) return null
         val isGba = RomHeader.isGbaRom(bytes, file.name)
         val cgb = !isGba && ((bytes[0x143].toInt() and 0xFF) == 0x80 || (bytes[0x143].toInt() and 0xFF) == 0xC0)
-        val title = RomHeader.origTitle(bytes, file.name)
+        val title = RomHeader.withPtBr(RomHeader.origTitle(bytes, file.name), file.name)
         return GameMeta(
             id = idForPath(file.absolutePath),
             title = title,
