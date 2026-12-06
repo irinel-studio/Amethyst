@@ -330,11 +330,13 @@ fun main(args: Array<String>) {
         val windowState = rememberWindowState(
             width = settings.windowW.dp,
             height = settings.windowH.dp,
-            position = WindowPosition.PlatformDefault
+            position = WindowPosition.PlatformDefault,
+            // Abre ocupando a tela toda (maximizada); F11 deixa em tela cheia de verdade.
+            placement = WindowPlacement.Maximized
         )
         val toggleFullscreen = {
             windowState.placement =
-                if (windowState.placement == WindowPlacement.Fullscreen) WindowPlacement.Floating else WindowPlacement.Fullscreen
+                if (windowState.placement == WindowPlacement.Fullscreen) WindowPlacement.Maximized else WindowPlacement.Fullscreen
         }
         Window(
             onCloseRequest = {
@@ -377,7 +379,7 @@ fun main(args: Array<String>) {
 fun AppRoot(app: AppState, toggleFullscreen: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         when (app.screen) {
-            Screen.Home -> HomeScreen(app)
+            Screen.Home -> HomeScreen(app, toggleFullscreen)
             Screen.Game -> GameScreen(app, toggleFullscreen)
         }
         ToastHost(app, Modifier.align(Alignment.TopCenter))

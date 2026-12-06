@@ -1906,7 +1906,7 @@ private fun PlayerStat(value: String, label: String) {
 }
 
 @Composable
-private fun SettingsTabItem(number: Int, title: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+fun SettingsTabItem(number: Int, title: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     val bg by animateColorAsState(if (selected) accent.copy(alpha = 0.16f) else Color.Transparent, tween(200), label = "tabBg")
     val fg by animateColorAsState(if (selected) Amy.Text else Amy.TextDim, tween(200), label = "tabFg")
     val barH by animateDpAsState(if (selected) 14.dp else 0.dp, spring(dampingRatio = 0.6f, stiffness = 500f), label = "tabBar")
@@ -1939,7 +1939,7 @@ private fun SettingsTabItem(number: Int, title: String, selected: Boolean, accen
 }
 
 @Composable
-private fun SetSectionHeader(title: String) {
+fun SetSectionHeader(title: String) {
     Row(
         modifier = Modifier.padding(start = 2.dp, top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1963,7 +1963,7 @@ private fun SetSectionHeader(title: String) {
 }
 
 @Composable
-private fun SetSectionCard(content: @Composable () -> Unit) {
+fun SetSectionCard(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1976,12 +1976,12 @@ private fun SetSectionCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SetDivider() {
+fun SetDivider() {
     HorizontalDivider(color = Amy.Stroke.copy(alpha = 0.7f), thickness = 1.dp, modifier = Modifier.padding(horizontal = 14.dp))
 }
 
 @Composable
-private fun SetPrefButton(title: String, subtitle: String? = null, danger: Boolean = false, onClick: () -> Unit) {
+fun SetPrefButton(title: String, subtitle: String? = null, danger: Boolean = false, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2011,7 +2011,7 @@ const val NINTENDO_DISCLAIMER =
 
 /** Linha só de texto (sem toque) para a seção de créditos e licenças. */
 @Composable
-private fun SetCreditRow(title: String, body: String) {
+fun SetCreditRow(title: String, body: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2024,7 +2024,7 @@ private fun SetCreditRow(title: String, body: String) {
 }
 
 @Composable
-private fun SetSwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun SetSwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2094,7 +2094,7 @@ private fun SetThemeRow(selected: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-private fun SetChoiceRow(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+fun SetChoiceRow(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2137,7 +2137,7 @@ private fun SetChoiceRow(label: String, options: List<String>, selected: Int, on
 }
 
 @Composable
-private fun SetSliderPref(label: String, valueText: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+fun SetSliderPref(label: String, valueText: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2167,7 +2167,7 @@ private fun SetSliderPref(label: String, valueText: String, value: Float, range:
 }
 
 @Composable
-private fun SetActionBtn(text: String, modifier: Modifier, onClick: () -> Unit) {
+fun SetActionBtn(text: String, modifier: Modifier, onClick: () -> Unit) {
     Box(
         modifier = modifier
             .amyClick(pressedScale = 0.96f, onClick = onClick)

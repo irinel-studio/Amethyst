@@ -55,6 +55,7 @@ class Emulator(private val settings: DesktopSettings) {
 
     fun applySettings() {
         NativeCore.setLcdColor(settings.lcdColor)
+        NativeCore.setDmgPalette(settings.dmgPalette)
         syncState()
     }
 

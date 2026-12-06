@@ -69,6 +69,7 @@ import com.irinelstudio.amethyst.Amy
 import com.irinelstudio.amethyst.AmethystHomeScreen
 import com.irinelstudio.amethyst.AmyToast
 import com.irinelstudio.amethyst.ProfileModal
+import com.irinelstudio.amethyst.DesktopSettingsModal
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
@@ -96,20 +97,27 @@ val filterNames = listOf("Pixelado", "Suave", "Nítido", "Scale2x", "xBR 2x", "x
 
 /** Biblioteca, hub e perfil: as mesmas telas do app de Android (ui/HomeScreens.kt). */
 @Composable
-fun HomeScreen(app: AppState) {
-    // As telas vieram do celular (paisagem, ~400 dp de altura). No PC a janela é bem mais alta,
-    // então tudo é ampliado na mesma proporção para manter o desenho do celular.
+fun HomeScreen(app: AppState, toggleFullscreen: () -> Unit) {
+    PhoneScale { HomeContent(app, toggleFullscreen) }
+}
+
+/**
+ * As telas vieram do celular (paisagem, ~400 dp de altura). No PC a janela é bem mais alta,
+ * então tudo é ampliado na mesma proporção para manter o desenho do celular na tela cheia.
+ */
+@Composable
+fun PhoneScale(content: @Composable () -> Unit) {
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-        val k = (maxHeight.value / 500f).coerceIn(1f, 1.6f)
+        val k = (minOf(maxHeight.value / 500f, maxWidth.value / 900f)).coerceIn(1f, 2.2f)
         val base = androidx.compose.ui.platform.LocalDensity.current
         androidx.compose.runtime.CompositionLocalProvider(
             androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(base.density * k, base.fontScale)
-        ) { HomeContent(app) }
+        ) { content() }
     }
 }
 
 @Composable
-private fun HomeContent(app: AppState) {
+private fun HomeContent(app: AppState, toggleFullscreen: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         AmethystHomeScreen(
             games = app.games,
@@ -163,7 +171,9 @@ private fun HomeContent(app: AppState) {
                 onClose = { app.showProfile = false }
             )
         }
-        if (app.showSettings) SettingsPanel(app) { app.showSettings = false }
+        AnimatedVisibility(app.showSettings, enter = fadeIn(), exit = fadeOut()) {
+            DesktopSettingsModal(app, inGame = false, fpsText = "", toggleFullscreen = toggleFullscreen) { app.capturing = null; app.showSettings = false }
+        }
     }
 }
 
@@ -180,6 +190,7 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
     var fpsText by remember { mutableStateOf("") }
+    var lastFps by remember { mutableStateOf("") }
 
     // Laço da tela: copia o quadro novo do emulador e redesenha.
     LaunchedEffect(Unit) {
@@ -205,6 +216,7 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
             emuFrames += NativeCore.consumeFrameDelta()
             if (tNow - secStart >= 1_000_000_000L) {
                 if (settings.showFps) fpsText = "$emuFrames FPS"
+                lastFps = "$emuFrames FPS"
                 perfLog?.appendText("${java.time.LocalTime.now()} tela=$uiFrames emulador=$emuFrames pior_intervalo_ms=${"%.1f".format(worstMs)}\n")
                 secStart = tNow
                 uiFrames = 0
@@ -268,13 +280,18 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
                     .background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 3.dp))
         }
         AnimatedVisibility(barVisible && !app.paused, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
-            GameTopBar(app, toggleFullscreen, onSettings = { app.pause(true); showSettings = true })
+            GameTopBar(app, toggleFullscreen, onSettings = { app.pause(true) })
         }
 
-        if (app.paused && !showSettings) {
-            PauseMenu(app, onSettings = { showSettings = true })
+        // Pausa = o mesmo menu de Ajustes do celular, aberto na aba "Jogo".
+        AnimatedVisibility(app.paused, enter = fadeIn(), exit = fadeOut()) {
+            PhoneScale {
+                DesktopSettingsModal(app, inGame = true, fpsText = lastFps, toggleFullscreen = toggleFullscreen) {
+                    app.capturing = null
+                    app.pause(false)
+                }
+            }
         }
-        if (showSettings) SettingsPanel(app) { showSettings = false }
     }
 }
 
@@ -314,170 +331,7 @@ private fun GameTopBar(app: AppState, toggleFullscreen: () -> Unit, onSettings: 
     }
 }
 
-@Composable
-private fun PauseMenu(app: AppState, onSettings: () -> Unit) {
-    Box(Modifier.fillMaxSize().background(Color(0xB307040D)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { },
-        contentAlignment = Alignment.Center) {
-        Column(
-            Modifier.width(340.dp).clip(RoundedCornerShape(18.dp)).background(Amy.Panel)
-                .border(1.dp, Amy.Stroke, RoundedCornerShape(18.dp)).padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text("Pausado", color = Amy.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            app.emu.rom?.let { Text(it.title, color = Amy.TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            Spacer(Modifier.height(4.dp))
-            MenuItem("Continuar", Icons.Filled.PlayArrow, "Esc", primary = true) { app.pause(false) }
-            MenuItem("Salvar estado (espaço ${app.stateSlot + 1})", Icons.Filled.Save, "F5") { app.saveState() }
-            MenuItem("Carregar estado (espaço ${app.stateSlot + 1})", Icons.Filled.Download, "F8") { app.loadState(); app.pause(false) }
-            MenuItem("Reiniciar o jogo", Icons.Filled.RestartAlt, "F2") { app.emu.reset(); app.pause(false) }
-            MenuItem("Configurações", Icons.Filled.Settings, null, onClick = onSettings)
-            MenuItem("Voltar à biblioteca", Icons.AutoMirrored.Filled.ArrowBack, null) { app.backToLibrary() }
-        }
-    }
-}
-
 // ---------------------------------------------------------------- Configurações
-
-@Composable
-fun SettingsPanel(app: AppState, onClose: () -> Unit) {
-    val s = app.settings
-    @Suppress("UNUSED_VARIABLE") val v = app.settingsVersion // redesenha quando algo muda
-    Box(
-        Modifier.fillMaxSize().background(Color(0xB307040D))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClose() },
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            Modifier.width(520.dp).clip(RoundedCornerShape(18.dp)).background(Amy.Panel)
-                .border(1.dp, Amy.Stroke, RoundedCornerShape(18.dp))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                .padding(24.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Configurações", color = Amy.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                AmyButton("Fechar", null, primary = true, onClick = onClose)
-            }
-            Spacer(Modifier.height(18.dp))
-            SectionTitle("Biblioteca")
-            Text(
-                if (s.romFolder.isBlank()) "Nenhuma pasta de jogos escolhida." else "Pasta de jogos: ${s.romFolder}",
-                color = Amy.TextDim, fontSize = 13.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AmyButton("Escolher pasta", Icons.Filled.Folder) {
-                    chooseFolder(s.romFolder)?.let {
-                        s.romFolder = it.absolutePath
-                        app.changed()
-                        app.refreshLibrary()
-                    }
-                }
-                AmyButton("Adicionar jogo", Icons.Filled.FolderOpen) {
-                    chooseRomFile()?.let { f -> app.addFile(f)?.let { app.showToast("Jogo adicionado: ${it.title}") } }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            SectionTitle("Imagem")
-            Text("Filtro", color = Amy.TextDim, fontSize = 13.sp)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                filterNames.forEachIndexed { i, name ->
-                    Chip(name, selected = s.filter == i) { s.filter = i; app.changed() }
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            ToggleRow("Cores de tela LCD", "Imita as cores mais suaves da tela original.", s.lcdColor) { s.lcdColor = it; app.changed() }
-            ToggleRow("Ampliação inteira", "Só amplia em múltiplos exatos: pixels todos do mesmo tamanho, com bordas pretas.", s.integerScale) {
-                s.integerScale = it; app.changed()
-            }
-            Spacer(Modifier.height(10.dp))
-            SectionTitle("Som")
-            ToggleRow("Som ligado", null, !s.mute) { s.mute = !it; app.changed() }
-            Text("Volume: ${(s.volume * 100).roundToInt()}%", color = Amy.TextDim, fontSize = 13.sp)
-            Slider(
-                value = s.volume, onValueChange = { s.volume = it; app.changed() },
-                colors = SliderDefaults.colors(thumbColor = Amy.AccentHi, activeTrackColor = Amy.Accent, inactiveTrackColor = Amy.Stroke)
-            )
-            Spacer(Modifier.height(10.dp))
-            SectionTitle("Jogo")
-            Text("Velocidade do avanço rápido (segurar Espaço): ${s.ffSpeed}x", color = Amy.TextDim, fontSize = 13.sp)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(2, 3, 4, 6, 8, 10).forEach { m -> Chip("${m}x", selected = s.ffSpeed == m) { s.ffSpeed = m; app.changed() } }
-            }
-            Spacer(Modifier.height(12.dp))
-            ToggleRow("Voltar no tempo", "Segure R para voltar alguns segundos no jogo.", s.rewind) { s.rewind = it; app.changed() }
-            ToggleRow("Mostrar FPS", "Mostra no canto quantos quadros por segundo o jogo está rodando.", s.showFps) {
-                s.showFps = it; app.changed()
-            }
-            ToggleRow("Pausar ao trocar de janela", "Pausa o jogo quando você clica em outro programa.", s.pauseOnFocusLoss) {
-                s.pauseOnFocusLoss = it; app.changed()
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionTitle("Teclado")
-                Spacer(Modifier.weight(1f))
-                Text("Restaurar padrão", color = Amy.AccentHi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { app.capturing = null; app.resetKeys() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp))
-            }
-            Text("Clique numa ação e aperte a tecla nova. Esc cancela.", color = Amy.TextMute, fontSize = 12.sp)
-            Spacer(Modifier.height(8.dp))
-            Bindings.actions.forEach { a -> KeyRow(a.label, Bindings.keyName(s.keys[a.id]), app.capturing == a.id) {
-                app.capturing = if (app.capturing == a.id) null else a.id
-            } }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Teclas fixas: Esc ou P pausa, F5 salva o estado, F8 carrega, F6/F7 trocam o espaço, F2 reinicia, F11 ou Alt+Enter deixa em tela cheia.",
-                color = Amy.TextMute, fontSize = 12.sp, lineHeight = 17.sp
-            )
-            Text(
-                "Controle de Xbox: direcional ou analógico, B = A, A = B, Start, Back = Select, LB/RB = L/R, RT acelera, LT volta no tempo, Y/X = turbo.",
-                color = Amy.TextMute, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp)
-            )
-            Spacer(Modifier.height(14.dp))
-            SectionTitle("Pastas")
-            Text("Saves e estados ficam em: ${AppDirs.root.absolutePath}", color = Amy.TextMute, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
-private fun KeyRow(label: String, keyName: String, waiting: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp))
-            .background(if (waiting) Amy.AccentDeep else Amy.Surface)
-            .border(1.dp, if (waiting) Amy.Accent else Amy.Stroke, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, color = Amy.Text, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        Text(if (waiting) "Aperte uma tecla…" else keyName, color = if (waiting) Color.White else Amy.AccentHi,
-            fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun SectionTitle(text: String) {
-    Text(text.uppercase(), color = Amy.Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-    Spacer(Modifier.height(8.dp))
-}
-
-@Composable
-private fun ToggleRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, color = Amy.Text, fontSize = 14.sp)
-            if (subtitle != null) Text(subtitle, color = Amy.TextMute, fontSize = 12.sp)
-        }
-        Switch(
-            checked = checked, onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = Amy.Accent, checkedThumbColor = Color.White, uncheckedTrackColor = Amy.Surface)
-        )
-    }
-}
 
 // ---------------------------------------------------------------- Peças
 
@@ -527,35 +381,6 @@ fun IconPill(icon: ImageVector, label: String, onClick: () -> Unit) {
         ) {
             Icon(icon, label, tint = Amy.Text, modifier = Modifier.size(20.dp))
         }
-    }
-}
-
-@Composable
-private fun MenuItem(text: String, icon: ImageVector, key: String?, primary: Boolean = false, onClick: () -> Unit) {
-    val hover = remember { MutableInteractionSource() }
-    val hovered by hover.collectIsHoveredAsState()
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(if (primary) (if (hovered) Amy.AccentHi else Amy.Accent) else if (hovered) Amy.SurfaceHi else Amy.Surface)
-            .hoverable(hover).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, null, tint = if (primary) Color.White else Amy.AccentHi, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(12.dp))
-        Text(text, color = if (primary) Color.White else Amy.Text, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        if (key != null) Text(key, color = if (primary) Color.White.copy(alpha = 0.8f) else Amy.TextMute, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Amy.Accent else Amy.Surface)
-            .border(1.dp, if (selected) Amy.Accent else Amy.Stroke, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick).padding(horizontal = 11.dp, vertical = 7.dp)
-    ) {
-        Text(text, color = if (selected) Color.White else Amy.TextDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
