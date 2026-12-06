@@ -59,16 +59,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.0.0-build${GITHUB_RUN_NUMBER}"
+          TAG="v4.0.1-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 4.0.0 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 4.0.1 (build ${GITHUB_RUN_NUMBER})
 
+          - Novo: versão para PC (Windows), com instalador e versão portátil (.exe) nesta mesma Release.
+          - Mesma tela e mesmo visual do telefone, em tela cheia, com as teclas do teclado e controle de Xbox.
+          - No PC, aberturas mais rápidas e uso menor de memória.
+          - No PC, traduções aparecem com "(PT-BR)" no nome e o aviso de jogo repetido evita cópias na biblioteca.
           - Código-fonte aberto sob a licença GNU GPL v3.
-          - Nova seção "Sobre, créditos e licenças" em Configurações, com o aviso de não afiliação à Nintendo.
-          - Créditos dos filtros xBR e Scale2x, da Wikipédia, do Wikidata e do acervo de capas libretro-thumbnails.
-          - "Trainer Card" agora se chama "Cartão do Jogador".
-          - Removida a opção "Logo inicial GB/GBC", que não tinha efeito.
-          - Filtros de imagem Nítido e HQ (Scale2x, xBR 2x e xBR 4x) e gravação de vídeo com o visual da tela.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 4.0.0" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 4.0.1" --latest --notes-file notes.md

@@ -1,17 +1,20 @@
 #include "audio_engine.hpp"
 #include <algorithm>
 
+#if defined(__ANDROID__)
 namespace {
 aaudio_data_callback_result_t audioCb(
     AAudioStream*, void* userData, void* audioData, int32_t numFrames) {
     return static_cast<AudioEngine*>(userData)->onAudioReady(static_cast<float*>(audioData), numFrames);
 }
 } // namespace
+#endif
 
 AudioEngine::~AudioEngine() {
     stop();
 }
 
+#if defined(__ANDROID__)
 bool AudioEngine::start(int bufferMode) {
     stop();
     AAudioStreamBuilder* builder = nullptr;
@@ -44,16 +47,31 @@ bool AudioEngine::start(int bufferMode) {
         stop();
         return false;
     }
+    active_.store(true, std::memory_order_relaxed);
     return true;
 }
 
 void AudioEngine::stop() {
+    active_.store(false, std::memory_order_relaxed);
     if (stream_) {
         AAudioStream_requestStop(stream_);
         AAudioStream_close(stream_);
         stream_ = nullptr;
     }
 }
+#else
+bool AudioEngine::start(int bufferMode) {
+    stop();
+    prebufferFrames_ = (bufferMode == 0) ? 1024u : (bufferMode == 2) ? 2400u : 1600u;
+    clear();
+    active_.store(true, std::memory_order_relaxed);
+    return true;
+}
+
+void AudioEngine::stop() {
+    active_.store(false, std::memory_order_relaxed);
+}
+#endif
 
 void AudioEngine::setPaused(bool paused) {
     paused_.store(paused, std::memory_order_relaxed);
@@ -95,7 +113,7 @@ void AudioEngine::pushSample(float l, float r) {
     writeIdx_.store(w + 1, std::memory_order_release);
 }
 
-aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numFrames) {
+void AudioEngine::render(float* out, int32_t numFrames) {
     if (paused_.load(std::memory_order_relaxed)) {
         if (gain_ < 0.0005f) {
             std::fill(out, out + numFrames * 2, 0.0f);
@@ -104,7 +122,7 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
             lpL_ = 0.0f;
             lpR_ = 0.0f;
             gain_ = 0.0f;
-            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+            return;
         }
         for (int32_t i = 0; i < numFrames; ++i) {
             gain_ *= 0.985f;
@@ -113,7 +131,7 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
             out[i * 2] = lpL_ * gain_;
             out[i * 2 + 1] = lpR_ * gain_;
         }
-        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        return;
     }
     uint32_t w = writeIdx_.load(std::memory_order_acquire);
     uint32_t r = readIdx_.load(std::memory_order_relaxed);
@@ -136,7 +154,7 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
                     out[i * 2 + 1] = lpR_ * gain_;
                 }
             }
-            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+            return;
         }
         primed_ = true;
     }
@@ -165,8 +183,14 @@ aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numF
         out[i * 2 + 1] = outR;
     }
     readIdx_.store(r, std::memory_order_release);
+}
+
+#if defined(__ANDROID__)
+aaudio_data_callback_result_t AudioEngine::onAudioReady(float* out, int32_t numFrames) {
+    render(out, numFrames);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
+#endif
 
 void AudioEngine::setRecording(bool on) {
     if (on) recR_.store(recW_.load(std::memory_order_acquire), std::memory_order_release);

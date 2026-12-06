@@ -131,6 +131,7 @@ public:
     void      apply_save_override(int kind);       // 0=Auto, 1=SRAM, 2=Flash64, 3=Flash128, 4=EEPROM
     bool      serialize(std::vector<u8>& out) const;
     bool      deserialize(const u8* data, size_t len, size_t& pos);
+    u32       dma_dst(int i) const { return dma_[i].dst; }   // registro de som (PC)
 
 private:
     u8  read_slow8(u32 a);

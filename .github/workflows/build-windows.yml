@@ -1,0 +1,232 @@
+name: Build Amethyst para Windows
+
+on:
+  push:
+    branches: [ 'main', '4.0.0-versao-pc', 'claude/**' ]
+    paths:
+      - 'desktop/**'
+      - 'android/app/src/main/cpp/**'
+      - '.github/workflows/build-windows.yml'
+  pull_request:
+    branches: [ '4.0.0-versao-pc' ]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Instalador .exe (Windows)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: MinGW (compilador C++)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+
+      - name: Compilar amethyst.dll (núcleos GB/GBC/GBA)
+        shell: msys2 {0}
+        run: |
+          cmake -S desktop/native -B desktop/native/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build desktop/native/build
+          mkdir -p desktop/resources/windows
+          cp desktop/native/build/amethyst.dll desktop/resources/windows/
+          echo "Dependências da DLL:"
+          objdump -p desktop/resources/windows/amethyst.dll | grep "DLL Name"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Montar o app e baixar o WiX (ferramenta do instalador)
+        working-directory: desktop
+        # packageReleaseExe baixa o WiX; createReleaseDistributable monta a pasta do app.
+        run: gradle packageReleaseExe createReleaseDistributable --no-daemon
+
+      - name: Cache base de classes do Java (CDS)
+        shell: pwsh
+        run: |
+          $app = "desktop/build/compose/binaries/main-release/app/Amethyst"
+          $cfg = "$app/app/Amethyst.cfg"
+          # O Java embutido vem sem o classes.jsa (cache base); sem ele o cache do app não funciona.
+          Copy-Item $cfg "$cfg.bak"
+          $lines = Get-Content $cfg | Where-Object { $_ -notmatch '^java-options=' }
+          $out = @()
+          foreach ($l in $lines) { $out += $l; if ($l -eq '[JavaOptions]') { $out += 'java-options=-Xshare:dump' } }
+          Set-Content -Path $cfg -Value $out -Encoding UTF8
+          Start-Process -FilePath "$app/Amethyst.exe" -PassThru -Wait | Out-Null
+          Move-Item -Force "$cfg.bak" $cfg
+          if (-not (Get-ChildItem -Recurse "$app/runtime" -Filter classes.jsa)) { Write-Host "::warning::classes.jsa não foi gerado" }
+          Get-ChildItem -Recurse $app -Filter *.jsa | Format-Table FullName, Length
+          # O cache do próprio app (amethyst.jsa) não vai pronto: ele só vale para a pasta onde foi
+          # gravado, então o app o cria no PC do jogador (CacheTrainer.kt). Para isso precisa de um
+          # segundo lançador (o Java embutido não tem java.exe): AmethystCache.exe + AmethystCache.cfg,
+          # com o mesmo classpath, sem a janela de logo e gravando o cache ao fechar.
+          Copy-Item "$app/Amethyst.exe" "$app/AmethystCache.exe"
+          $src = Get-Content $cfg | Where-Object { $_ -notmatch '^java-options=(-splash:|-XX:SharedArchiveFile|-Xshare)' }
+          $out = @()
+          foreach ($l in $src) {
+            $out += $l
+            if ($l -eq '[JavaOptions]') { $out += 'java-options=-XX:ArchiveClassesAtExit=$APPDIR\amethyst.jsa.new' }
+          }
+          if ($out -contains '[ArgOptions]') { $out = $out | ForEach-Object { $_; if ($_ -eq '[ArgOptions]') { 'arguments=--treino-cache' } } }
+          else { $out += ''; $out += '[ArgOptions]'; $out += 'arguments=--treino-cache' }
+          Set-Content -Path "$app/app/AmethystCache.cfg" -Value $out -Encoding UTF8
+          Get-Content "$app/app/AmethystCache.cfg"
+          # Confere aqui mesmo que o lançador de cache funciona e grava o arquivo (depois apaga).
+          $p = Start-Process -FilePath "$app/AmethystCache.exe" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Host "::warning::o lançador de cache travou" }
+          Start-Sleep -Seconds 5
+          $test = "$app/app/amethyst.jsa.new"
+          if (Test-Path $test) {
+            Write-Host "Cache de teste OK: $((Get-Item $test).Length) bytes"
+            # O Java ainda pode estar soltando o arquivo: tenta apagar algumas vezes, sem falhar o build.
+            for ($i = 0; $i -lt 10 -and (Test-Path $test); $i++) {
+              Remove-Item $test -Force -ErrorAction SilentlyContinue
+              if (Test-Path $test) { Start-Sleep -Seconds 3 }
+            }
+            if (Test-Path $test) { Write-Host "::warning::não consegui apagar o cache de teste"; exit 1 }
+          } else { Write-Host "::warning::o lançador de cache não gravou o amethyst.jsa.new" }
+          Remove-Item -Recurse -Force "$env:APPDATA/Amethyst" -ErrorAction SilentlyContinue
+
+      - name: Versão portátil (.zip) e instalador a partir da mesma pasta
+        shell: pwsh
+        run: |
+          $app = "desktop/build/compose/binaries/main-release/app/Amethyst"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Compress-Archive -Path $app -DestinationPath "out/Amethyst-4.0.1-portatil.zip"
+          # O WiX que o Compose baixou fica dentro de desktop/build.
+          $candle = Get-ChildItem -Recurse desktop/build -Filter candle.exe | Select-Object -First 1
+          if ($candle) { $env:PATH = "$($candle.DirectoryName);$env:PATH" }
+          & "$env:JAVA_HOME/bin/jpackage.exe" --type exe --app-image $app --dest "$env:RUNNER_TEMP/exe" `
+            --name Amethyst --app-version 4.0.1 --vendor "Irinel Studio" `
+            --description "Emulador de Game Boy, Game Boy Color e Game Boy Advance" `
+            --copyright "(c) 2026 Irinel Studio. Licenca GNU GPL v3." --license-file LICENSE `
+            --win-dir-chooser --win-menu --win-menu-group Amethyst --win-shortcut --win-per-user-install `
+            --win-upgrade-uuid 6f3d2c1e-8a4b-4e0f-9b7a-2d5c8e1f4a37
+          if ($LASTEXITCODE -ne 0) { throw "jpackage falhou" }
+          $exe = Get-ChildItem "$env:RUNNER_TEMP/exe/*.exe" | Select-Object -First 1
+          Copy-Item $exe.FullName "out/Amethyst-4.0.1-instalador.exe"
+          Get-ChildItem out | Format-Table Name, Length
+
+      - name: Enviar o .exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amethyst-Windows
+          path: out/*
+
+      - name: Juntar o .exe na Release do APK (só na main)
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # A Release é criada pelo workflow do APK, para este mesmo commit: espera ela aparecer (até 20 min).
+          $tag = $null
+          for ($i = 0; $i -lt 40 -and -not $tag; $i++) {
+            $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.target_commitish == `"$env:GITHUB_SHA`") | .tag_name" | Select-Object -First 1
+            if (-not $tag) { Start-Sleep -Seconds 30 }
+          }
+          if (-not $tag) { Write-Host "::warning::a Release do APK não apareceu; o .exe ficou só no artefato"; exit 0 }
+          gh release upload $tag out/Amethyst-4.0.1-instalador.exe out/Amethyst-4.0.1-portatil.zip --clobber -R $env:GITHUB_REPOSITORY
+          Write-Host "Enviado para a Release $tag"
+
+  linux-smoke:
+    name: Teste rápido (abre a janela e roda ROMs de teste)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Compilar a biblioteca nativa
+        run: |
+          cmake -S desktop/native -B desktop/native/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build desktop/native/build -j4
+          mkdir -p desktop/resources/linux
+          cp desktop/native/build/libamethyst.so desktop/resources/linux/
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Montar o app
+        working-directory: desktop
+        run: gradle createReleaseDistributable --no-daemon
+
+      - name: Abrir a biblioteca e duas ROMs de teste (homebrew livres), com capturas de tela
+        run: |
+          sudo apt-get install -y -q xvfb imagemagick >/dev/null
+          mkdir -p /tmp/roms shots
+          curl -sL -o /tmp/roms/cpu_instrs.gb https://raw.githubusercontent.com/retrio/gb-test-roms/master/cpu_instrs/cpu_instrs.gb
+          curl -sL -o /tmp/roms/arm.gba https://raw.githubusercontent.com/jsmolka/gba-tests/master/arm/arm.gba
+          APP=desktop/build/compose/binaries/main-release/app/Amethyst/bin/Amethyst
+          export DISPLAY=:99
+          # O servidor não tem placa de vídeo: o Compose desenha pela CPU.
+          export SKIKO_RENDER_API=SOFTWARE
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 2
+          FAIL=0
+          shot() {
+            $APP "$1" > "shots/$2.log" 2>&1 & PID=$!
+            sleep "$3"
+            if ! kill -0 $PID 2>/dev/null; then echo "::error::O app fechou sozinho ($2)"; FAIL=1; fi
+            import -window root "shots/$2.png"
+            kill $PID 2>/dev/null || true
+            CODE=0; wait $PID || CODE=$?
+            # 143 = fechado pelo kill (normal). 134 = abort, que indica erro ao fechar.
+            if [ $CODE -ne 143 ] && [ $CODE -ne 0 ]; then echo "::error::Saída inesperada $CODE ($2)"; FAIL=1; fi
+          }
+          shot "" biblioteca 10
+          shot /tmp/roms/cpu_instrs.gb gb 25
+          shot /tmp/roms/arm.gba gba 12
+          # O modo que grava o cache de classes no PC do jogador: desenha as telas fora da tela e fecha sozinho.
+          CODE=0; timeout 120 $APP --treino-cache > shots/treino.log 2>&1 || CODE=$?
+          if [ $CODE -ne 0 ]; then echo "::error::O treino do cache falhou ($CODE)"; FAIL=1; fi
+          ls -la shots
+          for f in shots/*.log; do echo "== $f"; cat "$f"; done
+          # Miniaturas no log, para conferir a imagem sem baixar o artefato.
+          for f in shots/*.png; do echo "== $f"; convert "$f" -resize 800x -quality 70 jpg:- | base64 -w0; echo; done
+          exit $FAIL
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas-de-tela
+          path: shots/
+
+  android-check:
+    name: Android continua compilando
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: assembleDebug
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
