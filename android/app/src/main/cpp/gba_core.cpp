@@ -102,16 +102,25 @@ bool Bus::load_rom(std::vector<u8> data) {
     if (data.size() < 192 || data.size() > 0x2000000) return false;
     rom = std::move(data);
     save_kind = 0;
+    // Procura byte a byte: nas ROMs originais a marca fica alinhada em 4 bytes, mas em
+    // traduções e hacks recompilados (ex.: FireRed PT-BR) ela pode cair em qualquer posição.
+    // Antes só olhava de 4 em 4; sem achar a marca, o FireRed ficava com SRAM no lugar do
+    // Flash: "arquivo de salvamento corrompido" e "SALVANDO..." sem fim.
     auto has_tag = [&](const char* tag) -> bool {
-        size_t n = std::strlen(tag);
-        for (size_t i = 0; i + n <= rom.size(); i += 4)
-            if (std::memcmp(&rom[i], tag, n) == 0) return true;
-        return false;
+        const size_t n = std::strlen(tag);
+        return std::search(rom.begin(), rom.end(), tag, tag + n) != rom.end();
     };
-    if (has_tag("FLASH1M_V")) { save_kind = 2; flash.assign(128 * 1024, 0xFF); }
+    // Jogos conhecidos por código (cabeçalho 0xAC), para quando a marca foi apagada no hack.
+    auto code_is = [&](const char* c3) { return rom.size() >= 0xB0 && std::memcmp(&rom[0xAC], c3, 3) == 0; };
+    const bool pokemon_flash = code_is("BPR") || code_is("BPG") || code_is("BPE") || code_is("AXV") || code_is("AXP");
+    if (has_tag("FLASH1M_V") || pokemon_flash) { save_kind = 2; flash.assign(128 * 1024, 0xFF); }
     else if (has_tag("FLASH512_V") || has_tag("FLASH_V")) { save_kind = 1; flash.assign(64 * 1024, 0xFF); }
     else flash.clear();
-    has_eeprom_ = has_tag("EEPROM_V");
+    // Um chip só: se o jogo usa Flash, uma palavra "EEPROM_V" solta no hack não vale.
+    has_eeprom_ = save_kind == 0 && has_tag("EEPROM_V");
+    // O jogo diz qual chip de save usa (biblioteca da Nintendo gravada na ROM).
+    save_detected_ = save_kind != 0 || has_eeprom_ || has_tag("SRAM_V") || has_tag("SRAM_F_V");
+    rom_eeprom_ = has_eeprom_; rom_save_kind_ = save_kind;
     if (has_eeprom_) { eeprom_.assign(8192, 0xFF); eeprom_is_14bit_ = false; }
     else eeprom_.clear();
     return true;
@@ -137,6 +146,11 @@ size_t Bus::save_size() const {
 }
 
 void Bus::apply_save_override(int kind) {
+    // A opção "Tipo de Save GBA" vale para todos os jogos GBA. Se ela forçasse, por exemplo,
+    // SRAM num jogo com EEPROM (Zelda Minish Cap), o jogo lia lixo ("arquivo corrompido") e
+    // não conseguia salvar. Quando a própria ROM diz o tipo, a detecção automática vence;
+    // a opção só serve para jogos sem essa marca.
+    if (save_detected_) return;
     if (kind == 1) { // SRAM
         save_kind = 0; has_eeprom_ = false; flash.clear(); eeprom_.clear();
     } else if (kind == 2) { // Flash 64K
@@ -151,6 +165,9 @@ void Bus::apply_save_override(int kind) {
 void Bus::load_save_data(const u8* data, size_t len) {
     if (!data || !len) return;
     if (has_eeprom_ && !eeprom_.empty()) {
+        // Um .sav maior que 8 KB veio de outro tipo de chip (ex.: gravado quando a opção
+        // forçava SRAM). Copiar ele para a EEPROM só faria o jogo ver "arquivo corrompido".
+        if (len > eeprom_.size()) return;
         std::memcpy(eeprom_.data(), data, std::min(len, eeprom_.size()));
     } else if (save_kind != 0 && !flash.empty()) {
         std::memcpy(flash.data(), data, std::min(len, flash.size()));
@@ -309,7 +326,7 @@ template <class T> T Bus::read_slow(u32 a) {
     }
     switch (region) {
         case 0x0: {
-            if (a >= 0x4000) return T(0);
+            if (a >= 0x4000) return (T)(open_bus() >> ((a & 3u) * 8u));
             if (cpu_pc >= 0x4000) return (T)(last_bios_op >> ((a & 3u) * 8u));
             return rd<T>(&bios[a]);
         }
@@ -334,8 +351,29 @@ template <class T> T Bus::read_slow(u32 a) {
             }
             return (T)((u32)b * ((u32)(T)~T(0) / 255u));
         }
-        default: return T(0);
+        default: return (T)(open_bus() >> ((a & 3u) * 8u));  // região sem nada (0x01, >= 0x10)
     }
+}
+
+// Ler um endereço sem nada mapeado devolve o que ficou no barramento: a instrução que a CPU
+// está buscando (2 adiante em Thumb, 2 adiante em ARM). Antes devolvia 0, e o Zelda Minish Cap
+// lê uma tabela de animação "fantasma" na abertura: com zeros o laço que soma as durações
+// nunca termina e a tela fica preta depois dos vitrais.
+u32 Bus::open_bus() const {
+    const u32 pc = cpu_pc;
+    const u32 rg = pc >> 24;
+    const bool code_ok = (rg == 0x2 || rg == 0x3 || (rg >= 0x8 && rg <= 0xD));
+    if (!code_ok) return pc < 0x4000 ? last_bios_op : 0;
+    auto rd16 = [&](u32 x) -> u32 {
+        x &= ~1u;
+        const u32 r = x >> 24;
+        if (r == 0x2) return rd<u16>(&ewram[x & 0x3FFFE]);
+        if (r == 0x3) return rd<u16>(&iwram[x & 0x7FFE]);
+        u32 o = x & 0x1FFFFFE;
+        return o + 2 <= rom.size() ? rd<u16>(&rom[o]) : ((x >> 1) & 0xFFFF);
+    };
+    if (cpu_thumb) { u32 op = rd16(pc + 4); return op | (op << 16); }
+    return rd16(pc + 8) | (rd16(pc + 10) << 16);
 }
 
 template <class T> void Bus::write_slow(u32 a, T v) {
@@ -1442,6 +1480,7 @@ int CPU::step() {
     cycles_ = 1;
     u32 pc = r[15];
     bus.cpu_pc = pc;
+    bus.cpu_thumb = thumb();
     if (thumb()) {
         u16 op = bus.read16(pc);
         if (pc < 0x4000) bus.last_bios_op = (u32)op | ((u32)op << 16);
@@ -2582,7 +2621,9 @@ bool GBA::load_state(const u8* data, size_t len) {
     // Carregamento "tudo ou nada": se o arquivo estiver cortado ou for de outra versão, volta ao
     // estado de antes em vez de deixar o jogo meio carregado.
     const std::vector<u8> backup = save_state();
-    if (load_state_raw(data, len)) return true;
+    // Estado gravado com outro tipo de save (quando a opção forçava errado) traria o chip
+    // errado de volta: recusa e mantém o jogo como está.
+    if (load_state_raw(data, len) && bus.save_config_ok()) return true;
     load_state_raw(backup.data(), backup.size());
     return false;
 }

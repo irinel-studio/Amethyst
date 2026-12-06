@@ -120,10 +120,13 @@ public:
     bool has_rtc = false;
     u32  last_bios_op = 0xE129F000u;
     u32  cpu_pc = 0x08000000u;
+    bool cpu_thumb = false;                        // modo da instrução atual (para o "open bus")
+    u32  open_bus() const;                         // valor lido de endereço sem nada mapeado
 
     const u8* save_data() const;
     size_t    save_size() const;
     bool      has_eeprom() const { return has_eeprom_; }
+    bool      save_config_ok() const { return !save_detected_ || (has_eeprom_ == rom_eeprom_ && save_kind == rom_save_kind_); }
     void      load_save_data(const u8* data, size_t len);
     void      apply_save_override(int kind);       // 0=Auto, 1=SRAM, 2=Flash64, 3=Flash128, 4=EEPROM
     bool      serialize(std::vector<u8>& out) const;
@@ -157,6 +160,9 @@ private:
     u64 eeprom_shift_ = 0;
     bool eeprom_is_14bit_ = false;
     bool has_eeprom_ = false;
+    bool save_detected_ = false;                   // a ROM traz a marca do tipo de save
+    bool rom_eeprom_ = false;
+    u8   rom_save_kind_ = 0;
     u8 gpio_data_ = 0, gpio_dir_ = 0, gpio_ctrl_ = 0;
     u8 rtc_ctrl_ = 0x40, rtc_state_ = 0, rtc_cmd_ = 0, rtc_bit_ = 0, rtc_byte_idx_ = 0, rtc_prev_clk_ = 0, rtc_prev_cs_ = 0;
     u8 rtc_bytes_[7]{};
