@@ -23,6 +23,10 @@ public:
 
     aaudio_data_callback_result_t onAudioReady(float* out, int32_t numFrames);
 
+    // Cópia do som para o gravador de vídeo (um produtor: EmuThread; um consumidor: thread do gravador).
+    void setRecording(bool on);
+    int readRecording(int16_t* out, int maxFrames); // devolve quadros estéreo intercalados
+
 private:
     AAudioStream* stream_ = nullptr;
     int sampleRate_ = 44100;
@@ -38,4 +42,11 @@ private:
     float gain_ = 0.0f;
     bool primed_ = false;
     uint32_t prebufferFrames_ = 1536;
+
+    static constexpr int kRecSize = 32768;
+    static constexpr int kRecMask = kRecSize - 1;
+    int16_t recBuf_[kRecSize * 2]{};
+    std::atomic<bool> recOn_{false};
+    std::atomic<uint32_t> recW_{0};
+    std::atomic<uint32_t> recR_{0};
 };

@@ -50,6 +50,7 @@ class AmethystRenderer(
             batSaver = s.batSaver,
             rewindOn = s.rewindOn
         )
+        NativeCore.setGbaIdleLoop(s.gbaIdleLoop)
         val fxFlags = s.fx or (if (s.lcdColor) 4 else 0)
         NativeCore.glRender(s.lin == 1, fxFlags, s.ghost, s.bright, s.contrast, s.sat)
 

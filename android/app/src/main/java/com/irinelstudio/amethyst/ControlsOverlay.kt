@@ -72,6 +72,7 @@ fun ControlsAndEditorOverlay(
     gamepadActive: Boolean,
     editMode: Boolean,
     fastForward: Boolean,
+    recording: Boolean = false,
     linkActive: Boolean,
     activePlayer: Int,
     pipBitmap: ImageBitmap?,
@@ -79,6 +80,7 @@ fun ControlsAndEditorOverlay(
     onDirChange: (Int) -> Unit, // bits 0..3: R,L,U,D (1=pressed here)
     onBtnChange: (Int, Boolean) -> Unit, // bit 0=A, 1=B, 2=Sel, 3=Start
     onSetFastForward: (Boolean) -> Unit,
+    onToggleRecording: () -> Unit = {},
     onRewind: () -> Unit,
     onQuickSave: () -> Unit,
     onQuickLoad: () -> Unit,
@@ -483,6 +485,31 @@ fun ControlsAndEditorOverlay(
                         }
                     }
 
+                    if (settings.recBtn || editMode) {
+                        TopIconButton3D(
+                            modifier = edMod("rec", Modifier.size(46.dp)),
+                            active = recording,
+                            editMode = editMode,
+                            onPressChanged = { down ->
+                                if (!down) {
+                                    if (!editMode) { buzz(); onToggleRecording() } else onSelectEd("rec")
+                                }
+                            }
+                        ) {
+                            // Gravando: quadrado vermelho (parar). Parado: bolinha vermelha (gravar).
+                            Canvas(modifier = Modifier.size(20.dp)) {
+                                val red = Color(0xFFFF4D5E)
+                                if (recording) {
+                                    val s = size.width * 0.62f
+                                    drawRoundRect(red, Offset((size.width - s) / 2f, (size.height - s) / 2f), Size(s, s), CornerRadius(s * 0.18f, s * 0.18f))
+                                } else {
+                                    drawCircle(Color(0xFF9A78E6).t(), radius = size.minDimension * 0.48f, style = androidx.compose.ui.graphics.drawscope.Stroke(width = size.minDimension * 0.1f))
+                                    drawCircle(red.t(), radius = size.minDimension * 0.30f)
+                                }
+                            }
+                        }
+                    }
+
                     TopIconButton3D(
                         modifier = edMod("ffb", Modifier.size(46.dp)),
                         active = fastForward,
@@ -552,6 +579,7 @@ fun ControlsAndEditorOverlay(
                 "ql" to "Quick Load",
                 "rw" to "Rewind",
                 "ffb" to "Turbo",
+                "rec" to "Gravar vídeo",
                 "mb" to "Menu"
             )
             val curScale = (editDraft[selectedEd]?.s ?: 1f)

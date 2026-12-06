@@ -1244,6 +1244,7 @@ fun SettingsModal(
     inGame: Boolean,
     fastForward: Boolean,
     slowMotion: Boolean,
+    recording: Boolean = false,
     activeGame: GameMeta?,
     games: List<GameMeta>,
     linkActive: Boolean,
@@ -1270,6 +1271,8 @@ fun SettingsModal(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onToggleFastForward: () -> Unit,
+    onToggleRecording: () -> Unit = {},
+    onOpenRecordings: () -> Unit = {},
     onToggleSlowMotion: () -> Unit,
     onStartLink: (GameMeta) -> Unit,
     onStopLink: () -> Unit,
@@ -1497,6 +1500,10 @@ fun SettingsModal(
                         SetSectionCard {
                             SetSwitchRow("Avanço rápido", "Acelerar velocidade do jogo", fastForward) { onToggleFastForward() }
                             SetDivider()
+                            SetSwitchRow("Gravar vídeo", "Grava só o jogo e o som, sem os controles da tela", recording) { onToggleRecording() }
+                            SetDivider()
+                            SetPrefButton("Ver gravações", "Assistir e excluir os vídeos gravados, dentro do app", onClick = onOpenRecordings)
+                            SetDivider()
                             SetSwitchRow("Som ativado", "Mudo rápido para esta sessão", !settings.mute) { onUpdateSettings(settings.copy(mute = !it)) }
                             if (settings.slowMo) {
                                 SetDivider()
@@ -1714,6 +1721,10 @@ fun SettingsModal(
                             SetSwitchRow("Botão Rewind na tela", "Atalho rápido no canto superior", settings.rwBtn) { onUpdateSettings(settings.copy(rwBtn = it)) }
                             SetDivider()
                             SetSwitchRow("Quick Save / Load na tela", "Botões QS e QL no canto superior", settings.qslBtn) { onUpdateSettings(settings.copy(qslBtn = it)) }
+                            SetDivider()
+                            SetSwitchRow("Botão Gravar vídeo na tela", "Fica ao lado do Turbo; salva em Movies/Amethyst", settings.recBtn) { onUpdateSettings(settings.copy(recBtn = it)) }
+                            SetDivider()
+                            SetChoiceRow("Controle no vídeo", listOf("Ocultar", "Nas laterais"), settings.recInputOverlay) { onUpdateSettings(settings.copy(recInputOverlay = it)) }
                             SetDivider()
                             SetSwitchRow("Permitir diagonais no D-Pad", "Habilita 8 direções no direcional virtual", settings.dpadDiagonal) { onUpdateSettings(settings.copy(dpadDiagonal = it)) }
                             SetDivider()
@@ -2013,6 +2024,7 @@ fun ProfileModal(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onToast: (String) -> Unit,
+    onOpenRecordings: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val totMs = remember(games) { games.sumOf { it.playedMs } }
@@ -2282,6 +2294,9 @@ fun ProfileModal(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SetActionBtn("Exportar tudo (.zip)", Modifier.weight(1f)) { onExportBackup() }
                         SetActionBtn("Restaurar (.zip)", Modifier.weight(1f)) { onImportBackup() }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SetActionBtn("Gravações de vídeo", Modifier.weight(1f)) { onOpenRecordings() }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SetActionBtn("Criar cópia local", Modifier.weight(1f)) {

@@ -39,6 +39,7 @@ object NativeCore {
     external fun setAudioPaused(paused: Boolean)
     external fun setAudioFilter(mode: Int)
     external fun setGbaOptions(saveType: Int, forceRtc: Boolean)
+    external fun setGbaIdleLoop(on: Boolean)
     external fun getSramIfDirty(force: Boolean): ByteArray?
     external fun setSram(sram: ByteArray)
     external fun getRtcData(): ByteArray?
@@ -54,4 +55,15 @@ object NativeCore {
     external fun glResize(width: Int, height: Int)
     external fun glRender(linearFilter: Boolean, fxMask: Int, ghost: Float, bright: Float, contrast: Float, sat: Float)
     external fun glDestroy()
+
+    // Gravador de vídeo interno (veja GameRecorder.kt e cpp/record_frame.hpp).
+    external fun recordStart(): Int // devolve a taxa de amostragem do som
+    external fun recordStop()
+    external fun isEmuRunning(): Boolean
+    external fun recordReadAudio(out: ShortArray, maxFrames: Int): Int
+    external fun recordFillYuv(
+        y: java.nio.ByteBuffer, yStride: Int,
+        u: java.nio.ByteBuffer, v: java.nio.ByteBuffer, uvStride: Int, uvPixStride: Int,
+        outW: Int, outH: Int, overlay: Int
+    ): Boolean
 }

@@ -121,6 +121,10 @@ class MainActivity : ComponentActivity() {
     private var editMode by mutableStateOf(false)
     private var fastForward by mutableStateOf(false)
     private var slowMotion by mutableStateOf(false)
+    private var recorder: GameRecorder? = null
+    private var recording by mutableStateOf(false)
+    private var recordingsOpen by mutableStateOf(false)
+    private var recElapsedText by mutableStateOf("00:00")
     private var activeSlot by mutableIntStateOf(0)
     private var gamepadActive by mutableStateOf(false)
     private var mappingKeyTarget by mutableStateOf<String?>(null)
@@ -273,6 +277,7 @@ class MainActivity : ComponentActivity() {
             override fun handleOnBackPressed() {
                 when {
                     editMode -> editMode = false
+                    recordingsOpen -> recordingsOpen = false
                     profileOpen -> profileOpen = false
                     pausedMenu -> resumeFromMenu()
                     inGame -> pauseGame()
@@ -434,6 +439,18 @@ class MainActivity : ComponentActivity() {
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
+                            if (recording && inGame) {
+                                Text(
+                                    "● REC $recElapsedText",
+                                    color = Color(0xFFFF4D5E),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .background(Color(0xB80C0818).t(), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                             if (settings.showFfBadge && inGame && (fastForward || slowMotion)) {
                                 val spdTxt = if (fastForward) "${listOf(2, 3, 4, 6, 8, 10).getOrElse(settings.spd) { 4 }}x" else "0.5x"
                                 Text(
@@ -467,6 +484,7 @@ class MainActivity : ComponentActivity() {
                             gamepadActive = gamepadActive,
                             editMode = editMode,
                             fastForward = fastForward,
+                            recording = recording,
                             linkActive = linkActive,
                             activePlayer = activePlayer,
                             pipBitmap = pipBitmap,
@@ -486,6 +504,7 @@ class MainActivity : ComponentActivity() {
                                 pushInput()
                             },
                             onSetFastForward = { fastForward = it },
+                            onToggleRecording = { toggleRecording() },
                             onRewind = { triggerRewind() },
                             onQuickSave = { saveSlot(activeSlot, resumeAfter = false) },
                             onQuickLoad = { loadSlot(activeSlot, resumeAfter = false) },
@@ -575,6 +594,7 @@ class MainActivity : ComponentActivity() {
                         inGame = inGame,
                         fastForward = fastForward,
                         slowMotion = slowMotion,
+                        recording = recording,
                         activeGame = activeGame,
                         games = games,
                         linkActive = linkActive,
@@ -618,6 +638,8 @@ class MainActivity : ComponentActivity() {
                         },
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "*/*")) },
                         onToggleFastForward = { fastForward = !fastForward },
+                        onToggleRecording = { toggleRecording() },
+                        onOpenRecordings = { recordingsOpen = true },
                         onToggleSlowMotion = { slowMotion = !slowMotion },
                         onStartLink = { g2 -> startLinkSession(g2) },
                         onStopLink = { stopLinkSession() },
@@ -703,7 +725,19 @@ class MainActivity : ComponentActivity() {
                         },
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "*/*")) },
                         onToast = { msg -> showToast(msg) },
+                        onOpenRecordings = { recordingsOpen = true },
                         onClose = { profileOpen = false }
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = recordingsOpen,
+                    enter = fadeIn(tween(200)) + scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.96f),
+                    exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.98f)
+                ) {
+                    RecordingsModal(
+                        onToast = { msg -> showToast(msg) },
+                        onClose = { recordingsOpen = false }
                     )
                 }
 
@@ -927,7 +961,58 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---------- Gravador de vídeo interno ----------
+
+    private fun toggleRecording() {
+        if (recording) stopRecording() else startRecording()
+    }
+
+    private fun startRecording() {
+        if (!inGame || recorder != null) return
+        val g = activeGame ?: return
+        var self: GameRecorder? = null
+        val r = GameRecorder(
+            context = this,
+            isGba = g.sys == "gba",
+            overlay = settings.recInputOverlay,
+            gameName = g.title
+        ) { _, msg ->
+            // Se parou sozinha (erro), devolve o botão ao estado normal.
+            if (recorder != null && recorder === self) {
+                recorder = null
+                recording = false
+            }
+            showToast(msg)
+        }
+        self = r
+        val err = r.start()
+        if (err != null) {
+            showToast(err)
+            return
+        }
+        recorder = r
+        recording = true
+        recElapsedText = "00:00"
+        showToast("Gravando vídeo")
+        scope.launch {
+            while (recorder === r) {
+                val sec = (r.elapsedMs / 1000L).toInt()
+                recElapsedText = String.format(Locale.getDefault(), "%02d:%02d", sec / 60, sec % 60)
+                delay(500)
+            }
+        }
+    }
+
+    private fun stopRecording() {
+        val r = recorder ?: return
+        recorder = null
+        recording = false
+        r.stop()
+        showToast("Salvando vídeo…")
+    }
+
     private fun launchGame(g: GameMeta) {
+        stopRecording()
         val rom = storage.loadRomBytes(g.id)
         if (rom == null) {
             AppLog.error("ROM não encontrada: ${g.title}")
@@ -1061,6 +1146,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun exitToHome() {
+        stopRecording()
         running = false
         NativeCore.setAudioPaused(true)
         NativeCore.stopAudio()
@@ -1461,6 +1547,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopRecording()
         NativeCore.stopAudio()
         super.onDestroy()
     }

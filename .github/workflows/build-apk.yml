@@ -62,15 +62,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.0.6-build${GITHUB_RUN_NUMBER}"
+          TAG="v3.0.7-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 3.0.6 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 3.0.7 (build ${GITHUB_RUN_NUMBER})
 
-          - Avisos na tela com animação no estilo do app (entram e saem do topo, com ícone e cor por tipo).
-          - Tema do app com 12 cores, escolhidas por bolinhas; agora o tema muda o app inteiro na hora.
-          - Zelda: The Minish Cap não fica mais com tela preta depois dos vitrais da abertura.
-          - Saves de GBA: tipo de save detectado certo em traduções e hacks (ex.: FireRed PT-BR não diz mais "corrompido" nem trava em "SALVANDO...").
-          - A opção "Tipo de Save GBA" não estraga mais o save de jogos que já dizem o próprio tipo (ex.: Minish Cap).
+          - Gravador de vídeo interno: grava a imagem e o som do jogo sem sair do app, em MP4 na galeria (Movies/Amethyst).
+          - Os controles da tela não aparecem no vídeo; o vídeo é em tela larga com o jogo no centro e, se quiser, um controle nas laterais pretas cujos botões acendem ao apertar, como em lives e speedruns.
+          - Botão Gravar opcional ao lado do Turbo, contador "REC" na tela e atalho "Gravar vídeo" no menu do jogo.
+          - Pokémon FireRed (e outros jogos com save Flash): corrigido o "SALVANDO..." que não terminava do 2º save em diante.
+          - Tela Gravações para assistir e excluir os vídeos dentro do app.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 3.0.6" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 3.0.7" --latest --notes-file notes.md
