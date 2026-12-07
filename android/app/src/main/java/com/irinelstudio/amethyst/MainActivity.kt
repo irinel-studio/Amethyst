@@ -17,7 +17,6 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -300,16 +299,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(inGame, running) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    if (pm?.isSustainedPerformanceModeSupported == true) {
-                        try {
-                            window.setSustainedPerformanceMode(inGame && running)
-                        } catch (_: Exception) {}
-                    }
-                }
-            }
+            // Não usar setSustainedPerformanceMode: ele trava a CPU num clock "sustentável" mais baixo, e o
+            // emulador depende do pico de um núcleo só. Em celulares como o Poco X8 Pro isso deixava o jogo pesado.
 
             LaunchedEffect(settings.showClockBat, inGame) {
                 while (settings.showClockBat && inGame) {
