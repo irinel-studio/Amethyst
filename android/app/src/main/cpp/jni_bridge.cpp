@@ -14,6 +14,7 @@
 #include "record_frame.hpp"
 #include "rewind_buffer.hpp"
 #include "triple_video_buffer.hpp"
+#include "vsync_clock.hpp"
 
 namespace {
 GbCore gCore;
@@ -41,6 +42,8 @@ std::atomic<bool> gEmuBatSaver{false};
 std::atomic<uint16_t> gGbaKeys{0};
 std::atomic<bool> gRewindOn{false};
 std::atomic<bool> gGbaIdleLoop{true};
+VsyncClock gVsync;                       // ritmo da tela (tick() vem do glRender)
+std::atomic<bool> gFrameInFlight{false}; // a EmuThread está fazendo o quadro pedido pelo último vsync
 RewindBuffer gRewind;          // protegido por gMutex
 int gRewindFrames = 0;         // protegido por gMutex
 constexpr int kRewindEvery = 45; // um estado a cada 45 quadros (~0,75 s)
@@ -60,10 +63,14 @@ void emuThreadLoop() {
     uint32_t frameIdx = 0;
     int autoSkipStreak = 0; // quadros seguidos pulados pelo "Pular quadros: Auto"
     bool lastBehind = false;
+    bool vsPrimed = false;   // vsNext já foi alinhado com a contagem de vsync
+    uint64_t vsNext = 0;     // vsync em que o próximo quadro deve rodar
 
     while (!gEmuThreadQuit.load(std::memory_order_acquire)) {
         if (!gEmuRunning.load(std::memory_order_acquire)) {
             nextFrameAt = clock::now();
+            vsPrimed = false;
+            gFrameInFlight.store(false, std::memory_order_release);
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
@@ -76,22 +83,40 @@ void emuThreadLoop() {
         const int fsMode = gEmuFsMode.load(std::memory_order_relaxed);
         const bool batSaver = gEmuBatSaver.load(std::memory_order_relaxed);
 
-        // Audio Master Clock: o preenchimento do Ring Buffer do AAudio dita o ritmo do emulador,
-        // tornando o áudio completamente imune a bloqueios (stalls) do eglSwapBuffers na GPU Mali.
-        // No modo Fast Forward (ffMul > 1), executa ffMul frames por tick mantendo o áudio em velocidade 1x sem bugar.
-        const bool useAudioClock = !mute && !slow && gAudio.isActive();
-        bool behind = false; // o emulador está atrasado em relação ao tempo real (celular fraco)
-        if (useAudioClock) {
-            const int highWater = gAudio.prebufferFrames() + 900;
-            if (gAudio.available() >= highWater) {
-                nextFrameAt = clock::now();
-                std::this_thread::sleep_for(std::chrono::microseconds(1500));
-                continue;
+        // Ritmo dos quadros. Antes era o consumo do som (AAudio) que mandava; como o som é consumido em
+        // blocos, os quadros saíam em rajadas fora de fase com a tela e o jogo dava trancos (sobretudo em
+        // telas de 120 Hz). Agora: com a tela a 60/120 Hz, um quadro do jogo por vsync (imagem lisa);
+        // senão, relógio fixo de 59,73 Hz. O som se ajusta sozinho (rateCorrection, ±1%) nos dois casos.
+        bool behind = false; // o emulador está atrasado em relação à tela/tempo real (celular fraco)
+        const int vsDiv = slow ? 0 : gVsync.divisor();
+        if (vsDiv > 0) {
+            const auto framePeriod = std::chrono::nanoseconds(static_cast<int64_t>(gVsync.periodNs() * vsDiv));
+            uint64_t tc = gVsync.count();
+            if (!vsPrimed) {
+                vsNext = tc + static_cast<uint64_t>(vsDiv);
+                vsPrimed = true;
             }
-            // Fila de áudio quase vazia = o som vai engasgar se não acelerarmos.
-            // Limite baixo de propósito: só celulares que realmente não dão conta pulam quadros.
-            behind = gAudio.available() < gAudio.prebufferFrames() / 4;
+            if (tc < vsNext) {
+                if (!gVsync.waitUntil(vsNext, framePeriod * 3)) {
+                    if (!gEmuRunning.load(std::memory_order_acquire)) continue; // pausou durante a espera
+                    // A tela parou de desenhar por um momento (GPU ocupada): segue pelo relógio
+                    // para o som não engasgar, e realinha com a tela quando ela voltar.
+                    vsNext = gVsync.count() + static_cast<uint64_t>(vsDiv);
+                    behind = true;
+                } else {
+                    continue; // volta ao topo: confere pausa/estado antes de rodar o quadro
+                }
+            } else {
+                vsNext += static_cast<uint64_t>(vsDiv);
+                if (tc >= vsNext + static_cast<uint64_t>(vsDiv) * 3) {
+                    vsNext = tc + static_cast<uint64_t>(vsDiv); // atrasou demais: não tenta recuperar tudo
+                }
+                behind = tc >= vsNext; // ainda há vsync acumulado: o celular não deu conta de um quadro
+            }
+            nextFrameAt = clock::now();
+            gFrameInFlight.store(!behind && ffMul == 1, std::memory_order_release);
         } else {
+            vsPrimed = false;
             const double factor = slow ? 0.5 : 1.0;
             const auto frameDur = std::chrono::duration_cast<clock::duration>(
                 std::chrono::duration<double, std::milli>((1000.0 / 59.7275) / factor));
@@ -109,7 +134,6 @@ void emuThreadLoop() {
                 nextFrameAt = now + frameDur;
             }
         }
-
         bool baseSkipRender = false;
         if (ffMul == 1) {
             if (batSaver && (frameIdx & 1u)) baseSkipRender = true;
@@ -176,7 +200,9 @@ void emuThreadLoop() {
             if (gRecFrame.on.load(std::memory_order_relaxed)) gRecFrame.store(gTripleVideo.writeBuffer(), pubW, pubH);
             gTripleVideo.publishWrite(pubW, pubH);
         }
+        gFrameInFlight.store(false, std::memory_order_release);
     }
+    gFrameInFlight.store(false, std::memory_order_release);
 }
 
 void ensureEmuThreadStarted() {
@@ -190,6 +216,7 @@ void stopEmuThread() {
     gEmuRunning.store(false, std::memory_order_release);
     if (gEmuThread.joinable()) {
         gEmuThreadQuit.store(true, std::memory_order_release);
+        gVsync.wake();
         gEmuThread.join();
     }
     gEmuThreadQuit.store(false, std::memory_order_release);
@@ -624,6 +651,16 @@ Java_com_irinelstudio_amethyst_NativeCore_glResize(JNIEnv*, jclass, jint w, jint
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_glRender(
     JNIEnv*, jclass, jint filterMode, jint fxMask, jfloat ghost, jfloat bright, jfloat contrast, jfloat sat) {
+    // Se o quadro pedido no vsync anterior ainda está saindo (vsyncs muito colados), espera um pouco
+    // por ele em vez de repetir a imagem velha agora e pular a nova no próximo vsync.
+    if (gFrameInFlight.load(std::memory_order_acquire)) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(6);
+        while (gFrameInFlight.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::microseconds(150));
+        }
+    }
+    // Avisa a EmuThread de que a tela andou um quadro (ela roda o próximo quadro do jogo agora).
+    gVsync.tick();
     // Lock-free: pega o último frame publicado pela EmuThread ou pula o upload se nenhum novo frame ficou pronto.
     int fbW = 160;
     int fbH = 144;
