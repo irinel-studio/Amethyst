@@ -1402,9 +1402,8 @@ GbCore::AudioFrameParams GbCore::buildAudioParams(AudioEngine* audio, bool mute,
         float sr = static_cast<float>(audio->sampleRate()) * (lowAudioQuality ? 0.5f : 1.0f);
         if (sr <= 0.0f) sr = 44100.0f;
         float cps = (4194304.0f / sr) * static_cast<float>(ffMul > 1 ? ffMul : 1);
-        int buf = audio->available();
-        if (buf < 1024) cps *= 0.996f;
-        else if (buf > 4096) cps *= 1.004f;
+        // Controle fino de ritmo: o buffer fica perto do alvo mesmo com o jogo seguindo os 60 Hz da tela.
+        cps *= static_cast<float>(audio->rateCorrection());
         ap.cpsFx = static_cast<int32_t>(cps * 65536.0f);
         ap.invS1 = 131072.0f / sr;
         ap.invS2 = 65536.0f / sr;
