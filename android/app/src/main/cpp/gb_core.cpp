@@ -21,6 +21,26 @@ constexpr uint8_t kDuty[4][8] = {
     {1, 0, 0, 0, 0, 1, 1, 1},
     {0, 1, 1, 1, 1, 1, 1, 0}
 };
+// Média exata da onda quadrada (tabela de 8 passos, 1 período = 1.0) no trecho [a, a + inc), com a < 1 e inc < 1.
+// Pegar só o valor num instante (como antes) faz as bordas da onda "pularem" de amostra em amostra:
+// isso gera notas fantasmas fora do tom (aliasing) só ~15-25 dB abaixo da música, ouvidas como chiado/aspereza.
+inline float dutyAvg(const uint8_t* t, float a, float inc) {
+    auto integ = [t](float p) -> float {               // integral de 0 até p, p em [0, 2)
+        float base = 0.0f;
+        if (p >= 1.0f) {
+            for (int i = 0; i < 8; ++i) base += t[i];
+            base *= 0.125f;
+            p -= 1.0f;
+        }
+        const float x = p * 8.0f;
+        int k = static_cast<int>(x);
+        if (k > 7) k = 7;
+        float acc = 0.0f;
+        for (int i = 0; i < k; ++i) acc += t[i];
+        return base + (acc + t[k] * (x - static_cast<float>(k))) * 0.125f;
+    };
+    return (integ(a + inc) - integ(a)) / inc;
+}
 constexpr uint32_t kPalettes[4][4] = {
     {0xFF0FBC9B, 0xFF0FAC8B, 0xFF306230, 0xFF0F380F},
     {0xFF9FDCCA, 0xFF0FBC9B, 0xFF306230, 0xFF0F380F},
@@ -1179,20 +1199,24 @@ void GbCore::gen(AudioEngine* audio, const AudioFrameParams& ap) {
             int x = ((io_[0x14] & 7) << 8) | io_[0x13];
             float inc = ap.invS1 * invPeriod_[x];
             if (inc < 0.5f) {
-                float ph = apu_.ph[0] + inc;
+                const float ph0 = apu_.ph[0];
+                float ph = ph0 + inc;
                 if (ph >= 1.0f) ph -= 1.0f;
                 apu_.ph[0] = ph;
-                o0 = kDuty[io_[0x11] >> 6][static_cast<int>(ph * 8.0f) & 7] * (apu_.vol[0] / 15.0f);
+                o0 = (inc > 0.0f ? dutyAvg(kDuty[io_[0x11] >> 6], ph0, inc) : static_cast<float>(kDuty[io_[0x11] >> 6][static_cast<int>(ph * 8.0f) & 7]))
+                     * (apu_.vol[0] / 15.0f);
             }
         }
         if (apu_.on[1]) {
             int x = ((io_[0x19] & 7) << 8) | io_[0x18];
             float inc = ap.invS1 * invPeriod_[x];
             if (inc < 0.5f) {
-                float ph = apu_.ph[1] + inc;
+                const float ph0 = apu_.ph[1];
+                float ph = ph0 + inc;
                 if (ph >= 1.0f) ph -= 1.0f;
                 apu_.ph[1] = ph;
-                o1 = kDuty[io_[0x16] >> 6][static_cast<int>(ph * 8.0f) & 7] * (apu_.vol[1] / 15.0f);
+                o1 = (inc > 0.0f ? dutyAvg(kDuty[io_[0x16] >> 6], ph0, inc) : static_cast<float>(kDuty[io_[0x16] >> 6][static_cast<int>(ph * 8.0f) & 7]))
+                     * (apu_.vol[1] / 15.0f);
             }
         }
         if (apu_.on[2]) {
