@@ -80,6 +80,7 @@ void AudioEngine::setPaused(bool paused) {
 
 void AudioEngine::clear() {
     readIdx_.store(writeIdx_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    avEma_ = -1.0;
     lastL_ = 0.0f;
     lastR_ = 0.0f;
     primed_ = false;
@@ -91,12 +92,17 @@ int AudioEngine::available() const {
     return static_cast<int>((w - r) & kBufMask);
 }
 
-double AudioEngine::rateCorrection() const {
-    if (!isActive()) return 1.0;
+double AudioEngine::rateCorrection() {
+    if (!isActive()) { avEma_ = -1.0; return 1.0; }
     const double target = static_cast<double>(prebufferFrames_) + sampleRate_ / 120.0;
-    double dev = (static_cast<double>(available()) - target) / target;
+    const double av = static_cast<double>(available());
+    // A placa de som tira amostras em blocos (10–40 ms): a média evita que a correção pule a cada quadro.
+    avEma_ = (avEma_ < 0.0) ? av : avEma_ + (av - avEma_) * 0.08;
+    double dev = (avEma_ - target) / target;
     if (dev > 1.0) dev = 1.0; else if (dev < -1.0) dev = -1.0;
-    return 1.0 + 0.005 * dev;
+    // ±1%: cobre a diferença entre os 59,73 quadros/s do Game Boy e os 60 Hz da tela (0,46%)
+    // com folga, e continua inaudível (menos de 1/5 de semitom).
+    return 1.0 + 0.01 * dev;
 }
 
 void AudioEngine::pushSample(float l, float r) {
@@ -105,7 +111,7 @@ void AudioEngine::pushSample(float l, float r) {
         const uint32_t rr = recR_.load(std::memory_order_acquire);
         if (rw - rr < static_cast<uint32_t>(kRecSize - 1)) {
             auto toS16 = [](float v) -> int16_t {
-                v = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
+                v = audioSoftClip(v);
                 return static_cast<int16_t>(v * 32767.0f);
             };
             recBuf_[(rw & kRecMask) * 2] = toS16(l);
@@ -183,12 +189,8 @@ void AudioEngine::render(float* out, int32_t numFrames) {
         lpL_ += (lastL_ - lpL_) * 0.68f;
         lpR_ += (lastR_ - lpR_) * 0.68f;
         gain_ += (1.0f - gain_) * 0.015f;
-        float outL = lpL_ * gain_;
-        float outR = lpR_ * gain_;
-        if (outL > 0.96f) outL = 0.96f; else if (outL < -0.96f) outL = -0.96f;
-        if (outR > 0.96f) outR = 0.96f; else if (outR < -0.96f) outR = -0.96f;
-        out[i * 2] = outL;
-        out[i * 2 + 1] = outR;
+        out[i * 2] = audioSoftClip(lpL_ * gain_);
+        out[i * 2 + 1] = audioSoftClip(lpR_ * gain_);
     }
     readIdx_.store(r, std::memory_order_release);
 }

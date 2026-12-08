@@ -103,7 +103,7 @@ void Bus::reset() {
     io[0x88 >> 1] = 0x0200;
     fifo_a_rd = fifo_a_wr = fifo_a_cnt = 0;
     fifo_b_rd = fifo_b_wr = fifo_b_cnt = 0;
-    ds_a = ds_b = 0;
+    ds_a = ds_b = ds_prev_a = ds_prev_b = 0;
     std::memset(wave_ram, 0, sizeof(wave_ram));
     for (auto& c : psg) c = PsgCh{};
     frame_seq_acc = frame_seq_step = 0;
@@ -603,8 +603,8 @@ void Bus::io_write16(u32 off, u16 v) {
     if (off == 0xA0 || off == 0xA2) { push_fifo16(0, v); return; }
     if (off == 0xA4 || off == 0xA6) { push_fifo16(1, v); return; }
     if (off == 0x82) {                                       // SOUNDCNT_H + FIFO reset
-        if (v & 0x0800) { fifo_a_rd = fifo_a_wr = fifo_a_cnt = 0; ds_a = 0; }
-        if (v & 0x8000) { fifo_b_rd = fifo_b_wr = fifo_b_cnt = 0; ds_b = 0; }
+        if (v & 0x0800) { fifo_a_rd = fifo_a_wr = fifo_a_cnt = 0; ds_a = ds_prev_a = 0; }
+        if (v & 0x8000) { fifo_b_rd = fifo_b_wr = fifo_b_cnt = 0; ds_b = ds_prev_b = 0; }
         io[idx] = v & 0x770Fu;
         return;
     }
@@ -613,7 +613,7 @@ void Bus::io_write16(u32 off, u16 v) {
             for (auto& c : psg) c.on = false;
             fifo_a_rd = fifo_a_wr = fifo_a_cnt = 0;
             fifo_b_rd = fifo_b_wr = fifo_b_cnt = 0;
-            ds_a = ds_b = 0;
+            ds_a = ds_b = ds_prev_a = ds_prev_b = 0;
         }
         io[idx] = (io[idx] & 0x0F) | (v & 0x80);
         return;
@@ -742,10 +742,11 @@ void Bus::step_apu_32768(float& outL, float& outR) {
     float avgA = (float)ds_a, avgB = (float)ds_b;
     if (ds_sum_cyc > 0) {
         const float inv = 1.0f / (float)ds_sum_cyc;
-        avgA = (float)ds_sum_a * inv;
-        avgB = (float)ds_sum_b * inv;
+        avgA = ds_sum_a * inv;
+        avgB = ds_sum_b * inv;
     }
-    ds_sum_a = ds_sum_b = ds_sum_cyc = 0;
+    ds_sum_a = ds_sum_b = 0.0f;
+    ds_sum_cyc = 0;
 
     if (!(io[0x84 >> 1] & 0x80)) {
         outL = outR = 0.0f;
@@ -801,10 +802,15 @@ void Bus::step_apu_32768(float& outL, float& outR) {
         u16 fraw = io[(c == 0 ? 0x64 : 0x6C) >> 1] & 0x7FF;
         if (fraw >= 2040) continue;
         float freq = 131072.0f / (float)(2048 - (int)fraw);
-        psg[c].phase += freq * kInv32768;
+        const float inc = freq * kInv32768;
+        const float p0 = psg[c].phase;
+        psg[c].phase += inc;
         if (psg[c].phase >= 1.0f) psg[c].phase -= (int)psg[c].phase;
-        int duty = (io[(c == 0 ? 0x62 : 0x68) >> 1] >> 6) & 3;
-        float s = (psg[c].phase < kDuty[duty]) ? 1.0f : -1.0f;
+        const float d = kDuty[(io[(c == 0 ? 0x62 : 0x68) >> 1] >> 6) & 3];
+        // Média exata da quadrada no trecho da amostra (não só o valor no instante): as bordas deixam de
+        // "pular" de amostra em amostra, o que gerava notas fantasmas (aliasing) só ~15 dB abaixo do tom.
+        auto high = [d](float p) -> float { return (p >= 1.0f) ? d + std::min(p - 1.0f, d) : std::min(p, d); };
+        const float s = 2.0f * (high(p0 + inc) - high(p0)) / inc - 1.0f;
         chS[c] = s * ((float)psg[c].env_vol / 15.0f);
     }
 
@@ -972,6 +978,26 @@ void Bus::trigger_fifo_dma_for(u32 fifo_addr, int fallback_ch) {
     if (!(ctl & 0x200)) io[cidx] &= (u16)~0x8000;
 }
 
+float Bus::ds_interp_avg(int ch, int cycles) const {
+    const float cur = (float)(ch ? ds_b : ds_a);
+    const u16 sndH = io[0x82 >> 1];
+    const int ti = (sndH >> (ch ? 14 : 10)) & 1;
+    const u16 tc = io[(0x102 >> 1) + 2 * ti];
+    // Só com timer ligado, sem cascata e prescaler 1 (o que todo jogo usa para som); senão, degrau puro.
+    if ((tc & 0x87) != 0x80) return cur;
+    const u32 reload = io[(0x100 >> 1) + 2 * ti];
+    const u32 period = 0x10000u - reload;
+    if (period < 2) return cur;
+    const u32 pos = (u32)timers_[ti].counter - reload;
+    if (pos > period) return cur;
+    const float prev = (float)(ch ? ds_prev_b : ds_prev_a);
+    const float inv = 1.0f / (float)period;
+    const float f0 = (float)pos * inv;
+    float f1 = f0 + (float)cycles * inv;
+    if (f1 > 1.0f) f1 = 1.0f;
+    return prev + (cur - prev) * (0.5f * (f0 + f1));
+}
+
 void Bus::timer_inc(int i) {
     Timer& t = timers_[i];
     if (++t.counter == 0) {                                  // overflow
@@ -982,6 +1008,7 @@ void Bus::timer_inc(int i) {
             u16 sndH = io[0x82 >> 1];
             if ((sndH & 0x0300) && ((sndH >> 10) & 1) == i) {
                 if (fifo_a_cnt > 0) {
+                    ds_prev_a = ds_a;
                     ds_a = fifo_a[fifo_a_rd];
                     fifo_a_rd = (u8)((fifo_a_rd + 1) & 31);
                     --fifo_a_cnt;
@@ -990,6 +1017,7 @@ void Bus::timer_inc(int i) {
             }
             if ((sndH & 0x3000) && ((sndH >> 14) & 1) == i) {
                 if (fifo_b_cnt > 0) {
+                    ds_prev_b = ds_b;
                     ds_b = fifo_b[fifo_b_rd];
                     fifo_b_rd = (u8)((fifo_b_rd + 1) & 31);
                     --fifo_b_cnt;
@@ -1267,7 +1295,7 @@ bool CPU::swi_hle(u32 n) {
                 for (auto& c : bus.psg) c = Bus::PsgCh{};
                 bus.fifo_a_rd = bus.fifo_a_wr = bus.fifo_a_cnt = 0;
                 bus.fifo_b_rd = bus.fifo_b_wr = bus.fifo_b_cnt = 0;
-                bus.ds_a = bus.ds_b = 0;
+                bus.ds_a = bus.ds_b = bus.ds_prev_a = bus.ds_prev_b = 0;
             }
             if (f & 0x80) {
                 for (u32 a = 0; a < 0x60; a += 2) bus.io[a >> 1] = 0;
@@ -2041,6 +2069,7 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
     double resampStep = (32768.0 * (double)(ffMul > 0 ? ffMul : 1)) / (double)sr;
     if (audio && !mute) resampStep *= audio->rateCorrection();   // mantém o buffer de som no alvo (sem pulos nem estalos)
     const bool emitAudio = (audio && !mute);
+    const bool dsInterp = (audio_filter_ != 2);
 
     while (frame_cycles_ < kFrame) {
         int c;
@@ -2060,7 +2089,9 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
         }
         // Valor do DAC DirectSound antes deste trecho: os estouros de timer acontecem dentro dele (no fim,
         // quando a CPU estava parada esperando o timer), então o valor antigo vale para os ciclos do trecho.
-        const s32 dsPrevA = bus.ds_a, dsPrevB = bus.ds_b;
+        // Com o filtro "Puro" fica o degrau exato do hardware; nos outros, a interpolação linear (sem chiado).
+        const float dsPrevA = dsInterp ? bus.ds_interp_avg(0, c) : (float)bus.ds_a;
+        const float dsPrevB = dsInterp ? bus.ds_interp_avg(1, c) : (float)bus.ds_b;
         if (bus.active_timers_mask) bus.tick_timers(c);
         advance_video(c, skipRender);
         frame_cycles_ += c;
@@ -2069,8 +2100,8 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
         int apuRem = c;
         while (apuRem > 0) {
             const int take = std::max(0, std::min(apuRem, 512 - apu_cyc_acc_));
-            bus.ds_sum_a += dsPrevA * take;
-            bus.ds_sum_b += dsPrevB * take;
+            bus.ds_sum_a += dsPrevA * (float)take;
+            bus.ds_sum_b += dsPrevB * (float)take;
             bus.ds_sum_cyc += take;
             apu_cyc_acc_ += take;
             apuRem -= take;
@@ -2121,9 +2152,7 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
                     float r = inR - dc_in_r_ + 0.9985f * dc_out_r_;
                     dc_in_l_ = inL; dc_out_l_ = l;
                     dc_in_r_ = inR; dc_out_r_ = r;
-                    if (l > 0.98f) l = 0.98f; else if (l < -0.98f) l = -0.98f;
-                    if (r > 0.98f) r = 0.98f; else if (r < -0.98f) r = -0.98f;
-                    audio->pushSample(l, r);
+                    audio->pushSample(l, r);   // sem corte seco aqui: o AudioEngine limita suave na saída
                     resamp_pos_ += resampStep;
                 }
                 resamp_pos_ -= 1.0;

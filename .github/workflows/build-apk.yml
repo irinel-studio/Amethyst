@@ -59,13 +59,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.0.3-build${GITHUB_RUN_NUMBER}"
+          TAG="v4.0.5-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<NOTES
-          ## Amethyst 4.0.3 (build ${GITHUB_RUN_NUMBER})
+          ## Amethyst 4.0.5 (build ${GITHUB_RUN_NUMBER})
 
-          - Áudio fix: no GBA, a música não toca mais acelerada nem com "tec" a cada instante (ex.: Zelda Minish Cap).
-          - Som do GBA com ritmo ajustado automaticamente: sem estalos nem trechos pulados.
+          - Som sem estouro e sem chiado: limitador suave de volume, DirectSound (GBA) e ondas quadradas (GB/GBC) mais limpos.
+          - Vídeo liso: um quadro do jogo por vsync, sem os trancos.
+          - Novo PNG do Cartão do Jogador, igual ao cartão da tela e em alta resolução.
           - Vale para o celular e para o PC.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 4.0.3 - Áudio fix" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 4.0.5 - Som, vídeo liso e novo Cartão do Jogador" --latest --notes-file notes.md

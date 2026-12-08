@@ -5,9 +5,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Color as AndroidColor
-import android.graphics.Paint
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -17,7 +14,6 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -300,16 +296,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(inGame, running) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    if (pm?.isSustainedPerformanceModeSupported == true) {
-                        try {
-                            window.setSustainedPerformanceMode(inGame && running)
-                        } catch (_: Exception) {}
-                    }
-                }
-            }
+            // Não usar setSustainedPerformanceMode: ele trava a CPU num clock "sustentável" mais baixo, e o
+            // emulador depende do pico de um núcleo só. Em celulares como o Poco X8 Pro isso deixava o jogo pesado.
 
             LaunchedEffect(settings.showClockBat, inGame) {
                 while (settings.showClockBat && inGame) {
@@ -1407,32 +1395,7 @@ class MainActivity : ComponentActivity() {
     private fun exportPlayerCardPng(totMs: Long, lv: Int, rank: String, favG: GameMeta?) {
         scope.launch(Dispatchers.IO) {
             try {
-                val bmp = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
-                val c = AndroidCanvas(bmp)
-                val p = Paint(Paint.ANTI_ALIAS_FLAG)
-                c.drawColor(AndroidColor.parseColor("#19122B"))
-                p.style = Paint.Style.STROKE; p.strokeWidth = 6f; p.color = AndroidColor.parseColor("#7A55C4")
-                c.drawRect(8f, 8f, 632f, 352f, p)
-                p.style = Paint.Style.FILL; p.color = AndroidColor.parseColor("#2B1D4D")
-                c.drawRect(22f, 22f, 618f, 68f, p)
-                p.color = AndroidColor.parseColor("#FFD23F"); p.textSize = 20f; p.isFakeBoldText = true
-                c.drawText("AMETHYST • CARTÃO DO JOGADOR", 36f, 52f, p)
-                p.color = AndroidColor.parseColor("#4FF08A")
-                c.drawText("LV.$lv  ${profile.id}", 455f, 52f, p)
-                p.color = AndroidColor.WHITE; p.textSize = 28f
-                c.drawText(profile.name, 36f, 115f, p)
-                p.color = AndroidColor.parseColor("#A283EE"); p.textSize = 16f
-                c.drawText("RANK: $rank  |  ROMS: ${games.size}", 36f, 144f, p)
-                p.color = AndroidColor.parseColor("#120D1F")
-                c.drawRect(36f, 166f, 604f, 252f, p)
-                p.color = AndroidColor.parseColor("#FFD23F"); p.textSize = 13f
-                c.drawText("JOGO FAVORITO (POR TEMPO)", 52f, 190f, p)
-                p.color = AndroidColor.WHITE; p.textSize = 22f
-                c.drawText(favG?.title ?: "Nenhum jogo ainda", 52f, 220f, p)
-                p.color = AndroidColor.parseColor("#CFC4F0"); p.textSize = 14f
-                c.drawText(if (favG != null) "${if (favG.sys == "gbc") "Game Boy Color" else "Game Boy"} • ${formatPlaytime(favG.playedMs)}" else "", 52f, 242f, p)
-                p.textSize = 15f
-                c.drawText("TEMPO TOTAL: ${formatPlaytime(totMs)}", 36f, 296f, p)
+                val bmp = PlayerCardRenderer.render(profile, games, totMs, lv, rank, favG, widthPx = 1600)
 
                 val fileName = "Amethyst-Card-${System.currentTimeMillis()}.png"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
