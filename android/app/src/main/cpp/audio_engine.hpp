@@ -5,6 +5,18 @@
 #include <atomic>
 #include <cstdint>
 
+// Limitador suave: até 0,75 o som passa igual; acima disso é comprimido aos poucos e nunca passa de 1,0.
+// Um corte seco (clamp) em picos altos é o que deixa o som "estourado"/distorcido, sobretudo com o
+// volume acima de 100% ou com os dois canais DirectSound do GBA no máximo.
+inline float audioSoftClip(float x) {
+    constexpr float kKnee = 0.75f;
+    const float a = x < 0.0f ? -x : x;
+    if (a <= kKnee) return x;
+    const float over = (a - kKnee) / (1.0f - kKnee);
+    const float y = kKnee + (1.0f - kKnee) * over / (1.0f + over);
+    return x < 0.0f ? -y : y;
+}
+
 class AudioEngine {
 public:
     static constexpr int kBufSize = 8192;

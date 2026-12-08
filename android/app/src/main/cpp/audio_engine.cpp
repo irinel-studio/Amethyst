@@ -105,7 +105,7 @@ void AudioEngine::pushSample(float l, float r) {
         const uint32_t rr = recR_.load(std::memory_order_acquire);
         if (rw - rr < static_cast<uint32_t>(kRecSize - 1)) {
             auto toS16 = [](float v) -> int16_t {
-                v = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
+                v = audioSoftClip(v);
                 return static_cast<int16_t>(v * 32767.0f);
             };
             recBuf_[(rw & kRecMask) * 2] = toS16(l);
@@ -183,12 +183,8 @@ void AudioEngine::render(float* out, int32_t numFrames) {
         lpL_ += (lastL_ - lpL_) * 0.68f;
         lpR_ += (lastR_ - lpR_) * 0.68f;
         gain_ += (1.0f - gain_) * 0.015f;
-        float outL = lpL_ * gain_;
-        float outR = lpR_ * gain_;
-        if (outL > 0.96f) outL = 0.96f; else if (outL < -0.96f) outL = -0.96f;
-        if (outR > 0.96f) outR = 0.96f; else if (outR < -0.96f) outR = -0.96f;
-        out[i * 2] = outL;
-        out[i * 2 + 1] = outR;
+        out[i * 2] = audioSoftClip(lpL_ * gain_);
+        out[i * 2 + 1] = audioSoftClip(lpR_ * gain_);
     }
     readIdx_.store(r, std::memory_order_release);
 }

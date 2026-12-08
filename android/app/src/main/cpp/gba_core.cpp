@@ -2152,9 +2152,7 @@ void GBA::run_frame(AudioEngine* audio, bool mute, float vol, int ffMul, bool sk
                     float r = inR - dc_in_r_ + 0.9985f * dc_out_r_;
                     dc_in_l_ = inL; dc_out_l_ = l;
                     dc_in_r_ = inR; dc_out_r_ = r;
-                    if (l > 0.98f) l = 0.98f; else if (l < -0.98f) l = -0.98f;
-                    if (r > 0.98f) r = 0.98f; else if (r < -0.98f) r = -0.98f;
-                    audio->pushSample(l, r);
+                    audio->pushSample(l, r);   // sem corte seco aqui: o AudioEngine limita suave na saída
                     resamp_pos_ += resampStep;
                 }
                 resamp_pos_ -= 1.0;
