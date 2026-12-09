@@ -118,20 +118,24 @@ object Amy {
     val Gb = Color(0xFF9BBC0F)
     val Gbc = Color(0xFFB794FF)
     val Gba = Color(0xFF6CB8F5)
+    val Snes = Color(0xFFFF8A5C)
 
     fun sysColor(sys: String): Color = when (sys) {
+        "snes" -> Snes
         "gba" -> Gba
         "gbc" -> Gbc
         else -> Gb
     }
 
     fun sysName(sys: String): String = when (sys) {
+        "snes" -> "Super Nintendo"
         "gba" -> "Game Boy Advance"
         "gbc" -> "Game Boy Color"
         else -> "Game Boy"
     }
 
     fun sysShort(sys: String): String = when (sys) {
+        "snes" -> "SNES"
         "gba" -> "GBA"
         "gbc" -> "GBC"
         else -> "GB"

@@ -628,7 +628,7 @@ void Snes::flush_audio(AudioEngine* audio, bool mute, float vol) {
     if (audio_tap) audio_tap->insert(audio_tap->end(), apu.samples, apu.samples + n * 2);
     if (!audio || mute) return;
     const int sr = audio->sampleRate();
-    double step = 32040.0 / (double)sr;
+    double step = 32000.0 / (double)sr; // o APU daqui gera 32000 amostras/s (1,024 MHz / 32)
     step *= audio->rateCorrection();
     for (int i = 0; i < n; ++i) {
         float sL = apu.samples[i * 2] / 32768.0f, sR = apu.samples[i * 2 + 1] / 32768.0f;

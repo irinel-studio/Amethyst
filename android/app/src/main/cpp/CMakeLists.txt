@@ -7,6 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(amethyst SHARED
     gb_core.cpp
     gba_core.cpp
+    snes_core.cpp
+    snes_ppu.cpp
+    snes_apu.cpp
     audio_engine.cpp
     gl_renderer.cpp
     jni_bridge.cpp

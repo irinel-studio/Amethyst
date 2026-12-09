@@ -361,12 +361,12 @@ class MainActivity : ComponentActivity() {
                         ) {
                             val zoneW = with(density) { maxWidth.toPx() }
                             val zoneH = with(density) { maxHeight.toPx() }
-                            val screenAspect = if (activeGame?.sys == "gba") 240f / 160f else 160f / 144f
+                            val screenAspect = Systems.screenW(activeGame?.sys).toFloat() / Systems.screenH(activeGame?.sys)
                             val screenMod = if (settings.fit == 1 && !settings.bezel) {
                                 Modifier.fillMaxSize()
                             } else if (settings.fit == 2) {
-                                val nw = if (activeGame?.sys == "gba") 240 else 160
-                                val nh = if (activeGame?.sys == "gba") 160 else 144
+                                val nw = Systems.screenW(activeGame?.sys)
+                                val nh = Systems.screenH(activeGame?.sys)
                                 val mult = minOf((zoneW / nw).toInt(), (zoneH / nh).toInt()).coerceAtLeast(1)
                                 with(density) { Modifier.size((nw * mult).toDp(), (nh * mult).toDp()) }
                             } else {
@@ -497,7 +497,8 @@ class MainActivity : ComponentActivity() {
                             onQuickSave = { saveSlot(activeSlot, resumeAfter = false) },
                             onQuickLoad = { loadSlot(activeSlot, resumeAfter = false) },
                             onOpenMenu = { pauseGame() },
-                            isGba = activeGame?.sys == "gba",
+                            isGba = activeGame?.sys == "gba" || activeGame?.sys == "snes",
+                            isSnes = activeGame?.sys == "snes",
                             onSaveLayout = { newLay ->
                                 updateSettings(settings.withLayout(isLandscape, newLay))
                                 editMode = false
@@ -533,7 +534,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onToggleGrid = { gridView = !gridView },
                         onOpenSettings = {
-                            if (sysFilter == "gb" || sysFilter == "gbc" || sysFilter == "gba") {
+                            if (sysFilter == "gb" || sysFilter == "gbc" || sysFilter == "gba" || sysFilter == "snes") {
                                 settingsSys = sysFilter
                                 settings = storage.loadSettings(sysFilter)
                             }
@@ -844,9 +845,9 @@ class MainActivity : ComponentActivity() {
     private fun pushInput() {
         val d = touchDirs or gpDirs
         val b = touchBtns or gpBtns
-        // Botões: bits 0..3 = A, B, Select, Start; bits 4..5 = R, L (só GBA).
-        // A máscara precisa incluir os bits 4 e 5; com "and 15" o L e o R ficavam sempre apertados no GBA.
-        NativeCore.setInput(d.inv() and 15, b.inv() and 0x3F)
+        // Botões: bits 0..3 = A, B, Select, Start; bits 4..5 = R, L (GBA e SNES); bits 6..7 = X, Y (SNES).
+        // A máscara precisa incluir os bits de cima; com "and 15" o L e o R ficavam sempre apertados no GBA.
+        NativeCore.setInput(d.inv() and 15, b.inv() and 0xFF)
     }
 
     private fun vibrateTap() {
@@ -912,8 +913,7 @@ class MainActivity : ComponentActivity() {
         val key = g.sramKey
         val st = NativeCore.saveState() ?: return
         val thumb = NativeCore.captureRgba()
-        val isGba = g.sys == "gba"
-        storage.saveState(key, st, slot, thumb, if (isGba) 240 else 160, if (isGba) 160 else 144)
+        storage.saveState(key, st, slot, thumb, Systems.screenW(g.sys), Systems.screenH(g.sys))
         showToast("Slot ${slot + 1} salvo")
         if (resumeAfter) resumeFromMenu()
     }
@@ -961,7 +961,7 @@ class MainActivity : ComponentActivity() {
         var self: GameRecorder? = null
         val r = GameRecorder(
             context = this,
-            isGba = g.sys == "gba",
+            isGba = g.sys == "gba" || g.sys == "snes",
             overlay = settings.recInputOverlay,
             gameName = g.title
         ) { _, msg ->
@@ -1010,7 +1010,7 @@ class MainActivity : ComponentActivity() {
         settingsSys = g.sys
         val loadedSet = storage.loadSettings(g.sys)
         settings = loadedSet
-        val forceModel = if (g.sys == "gba") 3 else loadedSet.sysm
+        val forceModel = when (g.sys) { "gba" -> 3; "snes" -> 4; else -> loadedSet.sysm }
         if (g.sys == "gba") {
             val biosFile = java.io.File(filesDir, "gba_bios.bin")
             if (biosFile.exists() && biosFile.length() == 16384L) {
@@ -1194,8 +1194,7 @@ class MainActivity : ComponentActivity() {
         var cov = g.coverPath
         if (captureCover && delta > 2000L && cov.isEmpty()) {
             NativeCore.captureRgba()?.let { rgba ->
-                val isGba = g.sys == "gba"
-                storage.saveScreenshotCover(g.id, rgba, if (isGba) 240 else 160, if (isGba) 160 else 144)?.let { cov = it }
+                storage.saveScreenshotCover(g.id, rgba, Systems.screenW(g.sys), Systems.screenH(g.sys))?.let { cov = it }
             }
         }
         val updatedGame = g.copy(
@@ -1211,9 +1210,8 @@ class MainActivity : ComponentActivity() {
 
     private fun exportGameScreenshot() {
         val rgba = NativeCore.captureRgba() ?: return
-        val isGba = activeGame?.sys == "gba"
-        val sw = if (isGba) 240 else 160
-        val sh = if (isGba) 160 else 144
+        val sw = Systems.screenW(activeGame?.sys)
+        val sh = Systems.screenH(activeGame?.sys)
         scope.launch(Dispatchers.IO) {
             try {
                 val raw = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
@@ -1269,9 +1267,11 @@ class MainActivity : ComponentActivity() {
                 fun addRomEntry(fileName: String, bytes: ByteArray) {
                     if (bytes.size < 0x150) return
                     if (bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) return
-                    val isGba = RomHeader.isGbaRom(bytes, fileName)
-                    val isCgb = !isGba && (bytes[0x143].toInt() and 0x80) != 0
+                    val isSnes = RomHeader.isSnesRom(bytes, fileName)
+                    val isGba = !isSnes && RomHeader.isGbaRom(bytes, fileName)
+                    val isCgb = !isGba && !isSnes && (bytes[0x143].toInt() and 0x80) != 0
                     val sid = when {
+                        isSnes -> "snes"
                         isGba -> "gba"
                         isCgb -> "gbc"
                         else -> "gb"
@@ -1288,7 +1288,9 @@ class MainActivity : ComponentActivity() {
                         val fileTitle = fileName.substringBeforeLast('.').trim()
                         if (fileTitle.isNotEmpty() && !fileTitle.equals(origTitle, ignoreCase = true)) fileTitle else "$origTitle (2)"
                     } else origTitle
-                    val baseSramKey = if (isGba) {
+                    val baseSramKey = if (isSnes) {
+                        "snes:" + RomHeader.snesHeaderTitle(bytes).ifEmpty { title }
+                    } else if (isGba) {
                         "gba:" + RomHeader.rawGbaHeader(bytes).ifEmpty { title }
                     } else {
                         "gb:" + RomHeader.rawHeader(bytes).ifEmpty { title }
@@ -1321,7 +1323,7 @@ class MainActivity : ComponentActivity() {
                                 while (entry != null) {
                                     val eName = entry.name.substringAfterLast('/')
                                     val eExt = eName.substringAfterLast('.', "").lowercase()
-                                    if (!entry.isDirectory && (eExt == "gb" || eExt == "gbc" || eExt == "gba")) {
+                                    if (!entry.isDirectory && (eExt == "gb" || eExt == "gbc" || eExt == "gba" || RomHeader.isSnesExt(eExt))) {
                                         addRomEntry(eName, zis.readBytes())
                                     }
                                     zis.closeEntry()
@@ -1329,9 +1331,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                    } else if (ext == "gb" || ext == "gbc" || ext == "gba" || ext == "bin" || ext.isEmpty()) {
+                    } else if (ext == "gb" || ext == "gbc" || ext == "gba" || RomHeader.isSnesExt(ext) || ext == "bin" || ext.isEmpty()) {
                         val bytes = contentResolver.openInputStream(df.uri)?.use { it.readBytes() } ?: continue
-                        if (ext == "gb" || ext == "gbc" || ext == "gba" || RomHeader.isGbaRom(bytes, name)) {
+                        if (ext == "gb" || ext == "gbc" || ext == "gba" || RomHeader.isSnesExt(ext) ||
+                            RomHeader.isGbaRom(bytes, name) || RomHeader.isSnesRom(bytes, name)) {
                             addRomEntry(name, bytes)
                         }
                     }
@@ -1340,7 +1343,7 @@ class MainActivity : ComponentActivity() {
             }
 
             if (added.isEmpty()) {
-                showToast("Nenhuma ROM .gb/.gbc/.gba válida encontrada")
+                showToast("Nenhuma ROM .gb/.gbc/.gba/.sfc/.smc válida encontrada")
                 return@launch
             }
             games = curList
@@ -1438,7 +1441,17 @@ class MainActivity : ComponentActivity() {
                 val km = settings.keymap
                 val kc = event.keyCode
                 var handled = true
-                when (kc) {
+                val snes = activeGame?.sys == "snes"
+                // SNES: X, Y, L e R do controle físico (no teclado: S, A, Q, W). O R1 deixa de ser o acelerar.
+                val snesBit = if (!snes) -1 else when (kc) {
+                    km["x"], KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_S -> 6
+                    km["y"], KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_A -> 7
+                    km["l"], KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_Q -> 5
+                    km["r"], KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_W -> 4
+                    else -> -1
+                }
+                if (snesBit >= 0) gpBtns = setBit(gpBtns, snesBit, down)
+                else when (kc) {
                     km["a"], KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_Z -> gpBtns = setBit(gpBtns, 0, down)
                     km["b"], KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_X -> gpBtns = setBit(gpBtns, 1, down)
                     km["sel"], KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_SHIFT_LEFT -> gpBtns = setBit(gpBtns, 2, down)
