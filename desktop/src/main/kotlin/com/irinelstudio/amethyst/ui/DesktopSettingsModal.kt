@@ -216,7 +216,7 @@ fun DesktopSettingsModal(
                             SetSectionHeader("CARTUCHO E SESSÃO")
                             SetSectionCard {
                                 val info = remember(game?.id) { runCatching { NativeCore.getCartInfo() }.getOrNull() ?: IntArray(5) }
-                                val model = when (info.getOrNull(2)) { 6 -> "Game Gear"; 5 -> "Master System"; 4 -> "SNES"; 2 -> "GBA"; 1 -> "CGB"; else -> "DMG" }
+                                val model = when (info.getOrNull(2)) { 8 -> "SG-1000"; 6 -> "Game Gear"; 5 -> "Master System"; 4 -> "SNES"; 2 -> "GBA"; 1 -> "CGB"; else -> "DMG" }
                                 SetCreditRow("Console", "$model · ROM de ${(info.getOrNull(3) ?: 0) / 1024} KB · save de ${(info.getOrNull(4) ?: 0) / 1024} KB")
                                 SetDivider()
                                 SetCreditRow("Relógio (RTC)", if ((info.getOrNull(1) ?: 0) == 1) "Sim" else "Não")
@@ -316,7 +316,7 @@ fun DesktopSettingsModal(
                                     chooseFolder(s.romFolder)?.let { s.romFolder = it.absolutePath; app.changed(); app.refreshLibrary() }
                                 }
                                 SetDivider()
-                                SetPrefButton("Adicionar um jogo", ".gb, .gbc, .gba, .sfc, .smc, .sms, .gg ou .zip") {
+                                SetPrefButton("Adicionar um jogo", ".gb, .gbc, .gba, .sfc, .smc, .sms, .gg, .sg ou .zip") {
                                     chooseRomFile()?.let { f -> app.addFile(f)?.let { app.showToast("Jogo adicionado: ${it.title}") } }
                                 }
                                 SetDivider()

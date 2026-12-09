@@ -254,7 +254,7 @@ fun GameScreen(app: AppState, toggleFullscreen: () -> Unit) {
             // Proporção da tela do console (o filtro pode ampliar, mas a proporção é a mesma).
             var scale = min(size.width / sw, size.height / sh)
             if (settings.integerScale) {
-                val base = when (app.emu.system) { "gba" -> 240f; "snes", "sms" -> 256f; else -> 160f }
+                val base = when (app.emu.system) { "gba" -> 240f; "snes", "sms", "sg" -> 256f; else -> 160f }
                 val factor = sw / base
                 val intScale = floor(scale * factor).coerceAtLeast(1f)
                 scale = intScale / factor

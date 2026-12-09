@@ -28,11 +28,15 @@ class AudioEngine;
 
 namespace sms {
 
-constexpr int kScreenW = 256, kScreenH = 192;   // Master System
+constexpr int kScreenW = 256, kScreenH = 192;   // Master System (192 linhas; 224 no modo estendido)
+constexpr int kMaxH = 224;
 constexpr int kGgW = 160, kGgH = 144;           // Game Gear
 constexpr int kCyclesPerLine = 228;
 constexpr int kLinesPerFrame = 262;
-constexpr double kFrameRate = 3579545.0 / (kCyclesPerLine * kLinesPerFrame);   // 59,92 Hz
+constexpr int kLinesPerFramePal = 313;
+constexpr double kClockNtsc = 3579545.0, kClockPal = 3546893.0;
+constexpr double kFrameRate = kClockNtsc / (kCyclesPerLine * kLinesPerFrame);              // 59,92 Hz
+constexpr double kFrameRatePal = kClockPal / (kCyclesPerLine * kLinesPerFramePal);         // 49,70 Hz
 
 // Botões (use com Sms::set_keys, 1 = apertado)
 namespace Key {
@@ -78,7 +82,10 @@ public:
     bool irq() const { return ((status & 0x80) && (reg[1] & 0x20)) || (hint_pending && (reg[0] & 0x10)); }
     void start_line(int ln);           // contador de linha e interrupções (início da linha ln)
     void render_line(int y, u32* out); // y = 0..191: 256 pixels
-    u8   vcounter(int ln) const { return (u8)(ln <= 0xDA ? ln : ln - 6); }
+    // Altura da tela ativa: 192 (padrão), 224 ou 240 (modo 4 estendido). A imagem entregue tem no máximo 224.
+    int  height() const { return (reg[0] & 4) && (reg[0] & 2) ? ((reg[1] & 0x10) ? 224 : (reg[1] & 0x08) ? 240 : 192) : 192; }
+    int  visible_height() const { const int h = height(); return h > kMaxH ? kMaxH : h; }
+    u8   vcounter(int ln, bool pal) const;
     void serialize(std::vector<u8>& out) const;
     bool deserialize(const u8* d, size_t len, size_t& pos);
     void rebuild_palette();
@@ -91,12 +98,14 @@ public:
     std::array<u8, 0x4000> vram{};
     std::array<u8, 64> cram{};
     u32 pal[32]{};                     // cores já convertidas (ABGR)
+    u32 tms[16]{};                     // paleta fixa dos modos clássicos do TMS9918 (SG-1000)
 
 private:
     u16 addr_ = 0;
     u8  code_ = 0, latch_ = 0, rbuf_ = 0, ggl_ = 0;
     bool second_ = false;
     int line_counter_ = 0;
+    void render_legacy(int y, u32* out);   // modos 0 a 3 do TMS9918 (jogos de SG-1000)
     u32 convert(int i) const;
     void cram_write(u16 a, u8 v);
 };
@@ -105,7 +114,8 @@ private:
 class Sms {
 public:
     Sms();
-    bool load_rom(const u8* data, size_t size, bool gg);
+    // gg = Game Gear; pal = Master System europeu (313 linhas, 49,70 Hz); sg = SG-1000 (sem mapper, VDP no NMI)
+    bool load_rom(const u8* data, size_t size, bool gg, bool pal = false, bool sg = false);
     void reset();
     void run_frame(AudioEngine* audio = nullptr, bool mute = false, float vol = 1.0f, bool skipRender = false);
     void set_keys(u16 pressed);
@@ -114,9 +124,11 @@ public:
     void set_cheats(const std::vector<std::string>& codes);
     const u32* framebuffer() const { return fb_.data(); }
     bool is_gg() const { return gg_; }
+    bool is_pal() const { return pal_; }
+    bool is_sg() const { return sg_; }
     int width() const { return gg_ ? kGgW : kScreenW; }
-    int height() const { return gg_ ? kGgH : kScreenH; }
-    double frame_rate() const { return kFrameRate; }
+    int height() const { return gg_ ? kGgH : vdp.visible_height(); }
+    double frame_rate() const { return pal_ ? kFrameRatePal : kFrameRate; }
 
     // Bateria (RAM do cartucho)
     bool save_dirty() const { return sram_dirty_; }
@@ -136,7 +148,7 @@ public:
     void write(u16 a, u8 v);
     u8   in(u16 port);
     void out(u16 port, u8 v);
-    bool irq() { return vdp.irq(); }
+    bool irq() { return !sg_ && vdp.irq(); }
 
     Z80<Sms> cpu;
     Vdp vdp;
@@ -144,13 +156,14 @@ public:
     std::vector<float>* audio_tap = nullptr;   // ferramentas de teste: cópia do som (estéreo, na taxa do PSG)
 
 private:
-    enum Mapper { Sega, Codemasters };
+    enum Mapper { Sega, Codemasters, None };
     std::vector<u8> rom_;
     std::array<u8, 0x2000> ram_{};
     std::vector<u8> sram_;             // 2 bancos de 16 KB
     Mapper mapper_ = Sega;
     int banks_ = 1;
-    bool gg_ = false;
+    bool gg_ = false, pal_ = false, sg_ = false;
+    bool irq_prev_ = false;
     bool sram_dirty_ = false, sram_used_ = false;
     bool detect_codemasters() const;
 
@@ -171,7 +184,7 @@ private:
     void map_write(u16 a, u8 v);
 
     // vídeo
-    std::array<u32, kScreenW * kScreenH> fb_{};
+    std::array<u32, kScreenW * kMaxH> fb_{};
     std::atomic<bool> lcd_req_{false};
     bool lcd_on_ = false;
     u32 line_buf_[kScreenW]{};
@@ -184,9 +197,12 @@ private:
     float dc_in_l_ = 0, dc_in_r_ = 0, dc_out_l_ = 0, dc_out_r_ = 0;
     void flush_audio(AudioEngine* audio, bool mute, float vol);
 
-    // trapaças (RAM: "00AAAAVV")
+    // trapaças: RAM "00AAAAVV" e Game Genie "XXX-XXX-XXX" / "XXX-XXX" (troca o byte lido da ROM)
     struct Cheat { u16 addr; u8 val; };
     std::vector<Cheat> cheats_;
+    struct GenieCheat { u16 addr; u8 val; u8 cmp; bool has_cmp; };
+    std::vector<GenieCheat> genie_;
+    u8 read_raw(u16 a);
 };
 
 }  // namespace sms

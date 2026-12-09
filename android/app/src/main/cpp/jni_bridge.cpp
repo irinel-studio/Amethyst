@@ -99,8 +99,9 @@ void emuThreadLoop() {
         // senão, relógio fixo de 59,73 Hz. O som se ajusta sozinho (rateCorrection, ±1%) nos dois casos.
         bool behind = false; // o emulador está atrasado em relação à tela/tempo real (celular fraco)
         // SNES PAL (50 Hz) não trava em tela de 60 Hz: usa o relógio comum.
-        const bool snesPal = gIsSnes.load(std::memory_order_relaxed) && gSnes.is_pal();
-        const int vsDiv = (slow || snesPal) ? 0 : gVsync.divisor();
+        const bool palRate = (gIsSnes.load(std::memory_order_relaxed) && gSnes.is_pal()) ||
+                             (gIsSms.load(std::memory_order_relaxed) && gSms.is_pal());
+        const int vsDiv = (slow || palRate) ? 0 : gVsync.divisor();
         if (vsDiv > 0) {
             const auto framePeriod = std::chrono::nanoseconds(static_cast<int64_t>(gVsync.periodNs() * vsDiv));
             uint64_t tc = gVsync.count();
@@ -266,7 +267,7 @@ Java_com_irinelstudio_amethyst_NativeCore_loadRom(JNIEnv* env, jclass, jbyteArra
     if (ptr) {
         const auto* bytes = reinterpret_cast<const uint8_t*>(ptr);
         const size_t sz = static_cast<size_t>(len);
-        const bool isSms = (forceModel == 5 || forceModel == 6);
+        const bool isSms = (forceModel >= 5 && forceModel <= 8);   // 5 SMS, 6 GG, 7 SMS PAL, 8 SG-1000
         const bool isSnes = (forceModel == 4);
         bool isGba = !isSnes && !isSms && ((forceModel == 3) || (sz >= 0xC0 && bytes[0xB2] == 0x96 && (bytes[3] == 0xEA || sz > 0x400000)));
         gIsSnes = false;
@@ -274,7 +275,7 @@ Java_com_irinelstudio_amethyst_NativeCore_loadRom(JNIEnv* env, jclass, jbyteArra
         if (isSms) {
             gLinkActive = false;
             gIsGba = false;
-            gIsSms = gSms.load_rom(bytes, sz, forceModel == 6);
+            gIsSms = gSms.load_rom(bytes, sz, forceModel == 6, forceModel == 7, forceModel == 8);
             if (gIsSms) gTripleVideo.resetSize(gSms.width(), gSms.height());
         } else if (isSnes) {
             gLinkActive = false;
@@ -537,7 +538,7 @@ JNIEXPORT jintArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_getCartInfo(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
     if (gIsSms) {
-        jint sb[5] = { gSms.mapper(), 0, gSms.is_gg() ? 6 : 5, static_cast<jint>(gSms.rom_size()), static_cast<jint>(gSms.save_size()) };
+        jint sb[5] = { gSms.mapper(), 0, gSms.is_gg() ? 6 : gSms.is_sg() ? 8 : 5, static_cast<jint>(gSms.rom_size()), static_cast<jint>(gSms.save_size()) };
         jintArray a = env->NewIntArray(5);
         if (a) env->SetIntArrayRegion(a, 0, 5, sb);
         return a;
@@ -762,7 +763,7 @@ Java_com_irinelstudio_amethyst_NativeCore_loadGbaBios(JNIEnv* env, jclass, jbyte
 JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_captureRgba(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    const jsize sz = gIsSms ? (gSms.width() * gSms.height() * 4) : gIsSnes ? (snes::kScreenW * snes::kScreenH * 4) : gIsGba ? (gba::kScreenW * gba::kScreenH * 4) : (160 * 144 * 4);
+    const jsize sz = gIsSms ? (sms::kScreenW * sms::kMaxH * 4)   /* sempre o maior quadro: o Kotlin lê só o que precisa */ : gIsSnes ? (snes::kScreenW * snes::kScreenH * 4) : gIsGba ? (gba::kScreenW * gba::kScreenH * 4) : (160 * 144 * 4);
     const uint32_t* src = gIsSms ? gSms.framebuffer() : gIsSnes ? gSnes.framebuffer() : gIsGba ? gGba.framebuffer() : gCore.framebuffer();
     jbyteArray arr = env->NewByteArray(sz);
     if (arr) {

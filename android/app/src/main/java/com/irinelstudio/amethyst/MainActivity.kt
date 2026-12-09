@@ -534,7 +534,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onToggleGrid = { gridView = !gridView },
                         onOpenSettings = {
-                            if (sysFilter == "gb" || sysFilter == "gbc" || sysFilter == "gba" || sysFilter == "snes" || sysFilter == "sms" || sysFilter == "gg") {
+                            if (sysFilter == "gb" || sysFilter == "gbc" || sysFilter == "gba" || sysFilter == "snes" || sysFilter == "sms" || sysFilter == "gg" || sysFilter == "sg") {
                                 settingsSys = sysFilter
                                 settings = storage.loadSettings(sysFilter)
                             }
@@ -1010,7 +1010,7 @@ class MainActivity : ComponentActivity() {
         settingsSys = g.sys
         val loadedSet = storage.loadSettings(g.sys)
         settings = loadedSet
-        val forceModel = when (g.sys) { "gba" -> 3; "snes" -> 4; "sms" -> 5; "gg" -> 6; else -> loadedSet.sysm }
+        val forceModel = when (g.sys) { "gba" -> 3; "snes" -> 4; "sms" -> if (g.cgb) 7 else 5; "gg" -> 6; "sg" -> 8; else -> loadedSet.sysm }
         if (g.sys == "gba") {
             val biosFile = java.io.File(filesDir, "gba_bios.bin")
             if (biosFile.exists() && biosFile.length() == 16384L) {
@@ -1307,7 +1307,7 @@ class MainActivity : ComponentActivity() {
                         id = id,
                         title = title,
                         sys = sid,
-                        cgb = isCgb,
+                        cgb = isCgb || (sega == "sms" && RomHeader.isPalName(fileName)),   // nos jogos de Master System, "cgb" quer dizer PAL (50 Hz)
                         size = bytes.size,
                         date = System.currentTimeMillis(),
                         sramKey = sramKey
@@ -1347,7 +1347,7 @@ class MainActivity : ComponentActivity() {
             }
 
             if (added.isEmpty()) {
-                showToast("Nenhuma ROM .gb/.gbc/.gba/.sfc/.smc/.sms/.gg válida encontrada")
+                showToast("Nenhuma ROM .gb/.gbc/.gba/.sfc/.smc/.sms/.gg/.sg válida encontrada")
                 return@launch
             }
             games = curList

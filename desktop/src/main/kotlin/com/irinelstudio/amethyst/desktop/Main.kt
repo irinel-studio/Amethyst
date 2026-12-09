@@ -265,7 +265,7 @@ fun chooseRomFile(): File? {
     val dialog = FileDialog(null as Frame?, "Abrir jogo", FileDialog.LOAD)
     dialog.setFilenameFilter { _, name -> name.substringAfterLast('.').lowercase() in RomFiles.extensions }
     // No Windows o filtro acima não vale no diálogo nativo; o "*.gb;..." resolve.
-    dialog.file = "*.gb;*.gbc;*.gba;*.sfc;*.smc;*.sms;*.gg;*.zip"
+    dialog.file = "*.gb;*.gbc;*.gba;*.sfc;*.smc;*.sms;*.gg;*.sg;*.zip"
     dialog.isVisible = true
     val name = dialog.file ?: return null
     return File(dialog.directory, name)

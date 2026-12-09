@@ -295,7 +295,7 @@ fun AmethystHomeScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilterChipAmy("Todos", games.size, sysFilter == "*", Amy.Accent) { onSelectConsole("*") }
-                                listOf("snes", "sms", "gg", "gba", "gbc", "gb").forEach { s ->
+                                listOf("snes", "sms", "gg", "sg", "gba", "gbc", "gb").forEach { s ->
                                     val c = games.count { it.sys == s }
                                     if (c > 0 || sysFilter == s) {
                                         FilterChipAmy(Amy.sysShort(s), c, sysFilter == s, Amy.sysColor(s)) { onSelectConsole(s) }
@@ -604,7 +604,7 @@ private fun DashboardView(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Master System e Game Gear só aparecem no painel quando a biblioteca tem jogos deles.
-                    listOf("snes", "sms", "gg", "gba", "gbc", "gb").filter { it != "sms" && it != "gg" || games.any { g -> g.sys == it } }.forEachIndexed { i, s ->
+                    listOf("snes", "sms", "gg", "sg", "gba", "gbc", "gb").filter { it != "sms" && it != "gg" && it != "sg" || games.any { g -> g.sys == it } }.forEachIndexed { i, s ->
                         val list = games.filter { it.sys == s }
                         ConsoleTile(
                             sys = s,
@@ -811,7 +811,7 @@ private fun ConsoleTile(sys: String, count: Int, playedMs: Long, modifier: Modif
             sys,
             Modifier
                 .fillMaxHeight(0.8f)
-                .aspectRatio(if (sys == "gba" || sys == "snes" || sys == "sms" || sys == "gg") 1.55f else 0.68f)
+                .aspectRatio(if (sys == "gba" || sys == "snes" || sys == "sms" || sys == "gg" || sys == "sg") 1.55f else 0.68f)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(Amy.sysName(sys), color = Amy.Text, fontSize = 13.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -843,7 +843,7 @@ private fun ConsoleIllustration(sys: String, modifier: Modifier) {
             drawCircle(Color(0xFF5BE3A0), r, Offset(w * 0.72f, h * 0.50f))
             drawCircle(Color(0xFFFF477E), r, Offset(w * 0.88f, h * 0.50f))
             drawCircle(Color(0xFFE8C36A), r, Offset(w * 0.80f, h * 0.67f))
-        } else if (sys == "sms") {
+        } else if (sys == "sms" || sys == "sg") {
             // Controle do Master System: corpo preto, direcional e dois botões vermelhos
             drawRoundRect(Color(0xFF1B1B22), Offset(0f, h * 0.18f), Size(w, h * 0.64f), CornerRadius(h * 0.2f))
             drawRect(Color(0xFF6C6187), Offset(w * 0.17f, h * 0.36f), Size(w * 0.05f, h * 0.28f))

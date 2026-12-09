@@ -220,13 +220,13 @@ std::vector<uint8_t> fromJava(JNIEnv* env, jbyteArray arr) {
 
 extern "C" {
 
-// Devolve 0 = falhou, 1 = GB/GBC, 2 = GBA, 3 = SNES (forceModel 4), 4 = Master System (5), 5 = Game Gear (6).
+// Devolve 0 = falhou, 1 = GB/GBC, 2 = GBA, 3 = SNES (forceModel 4), 4 = Master System (5, 7 = PAL, 8 = SG-1000), 5 = Game Gear (6).
 JNIEXPORT jint FN(loadRom)(JNIEnv* env, jclass, jbyteArray romArr, jint forceModel) {
     std::vector<uint8_t> rom = fromJava(env, romArr);
     if (rom.empty()) return 0;
     std::lock_guard<std::mutex> lk(gMutex);
     const size_t sz = rom.size();
-    const bool isSms = (forceModel == 5 || forceModel == 6);
+    const bool isSms = (forceModel >= 5 && forceModel <= 8);   // 5 SMS, 6 GG, 7 SMS PAL, 8 SG-1000
     const bool isSnes = (forceModel == 4);
     const bool isGba = !isSnes && !isSms && ((forceModel == 3) || (sz >= 0xC0 && rom[0xB2] == 0x96 && (rom[3] == 0xEA || sz > 0x400000)));
     jint result = 0;
@@ -234,7 +234,7 @@ JNIEXPORT jint FN(loadRom)(JNIEnv* env, jclass, jbyteArray romArr, jint forceMod
     gIsSms = false;
     if (isSms) {
         gIsGba = false;
-        gIsSms = gSms.load_rom(rom.data(), sz, forceModel == 6);
+        gIsSms = gSms.load_rom(rom.data(), sz, forceModel == 6, forceModel == 7, forceModel == 8);
         if (gIsSms) result = forceModel == 6 ? 5 : 4;
         gTripleVideo.resetSize(gSms.width(), gSms.height());
     } else if (isSnes) {
@@ -514,7 +514,7 @@ JNIEXPORT void FN(setRtcData)(JNIEnv* env, jclass, jbyteArray rtcArr) {
 JNIEXPORT jintArray FN(getCartInfo)(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
     if (gIsSms) {
-        jint sb[5] = {gSms.mapper(), 0, gSms.is_gg() ? 6 : 5, static_cast<jint>(gSms.rom_size()), static_cast<jint>(gSms.save_size())};
+        jint sb[5] = {gSms.mapper(), 0, gSms.is_gg() ? 6 : gSms.is_sg() ? 8 : 5, static_cast<jint>(gSms.rom_size()), static_cast<jint>(gSms.save_size())};
         jintArray a = env->NewIntArray(5);
         if (a) env->SetIntArrayRegion(a, 0, 5, sb);
         return a;

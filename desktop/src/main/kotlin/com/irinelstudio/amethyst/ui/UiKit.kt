@@ -124,11 +124,13 @@ object Amy {
     val Snes = Color(0xFFFF8A5C)
     val Sms = Color(0xFF4D8DFF)
     val Gg = Color(0xFF3FD0C9)
+    val Sg = Color(0xFF8D7DFF)
 
     fun sysColor(sys: String): Color = when (sys) {
         "snes" -> Snes
         "sms" -> Sms
         "gg" -> Gg
+        "sg" -> Sg
         "gba" -> Gba
         "gbc" -> Gbc
         else -> Gb
@@ -138,6 +140,7 @@ object Amy {
         "snes" -> "Super Nintendo"
         "sms" -> "Master System"
         "gg" -> "Game Gear"
+        "sg" -> "SG-1000"
         "gba" -> "Game Boy Advance"
         "gbc" -> "Game Boy Color"
         else -> "Game Boy"
@@ -147,6 +150,7 @@ object Amy {
         "snes" -> "SNES"
         "sms" -> "SMS"
         "gg" -> "GG"
+        "sg" -> "SG"
         "gba" -> "GBA"
         "gbc" -> "GBC"
         else -> "GB"
