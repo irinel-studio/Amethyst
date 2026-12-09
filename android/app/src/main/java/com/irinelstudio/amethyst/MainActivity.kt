@@ -534,7 +534,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onToggleGrid = { gridView = !gridView },
                         onOpenSettings = {
-                            if (sysFilter == "gb" || sysFilter == "gbc" || sysFilter == "gba" || sysFilter == "snes") {
+                            if (sysFilter == "gb" || sysFilter == "gbc" || sysFilter == "gba" || sysFilter == "snes" || sysFilter == "sms" || sysFilter == "gg" || sysFilter == "sg") {
                                 settingsSys = sysFilter
                                 settings = storage.loadSettings(sysFilter)
                             }
@@ -1010,7 +1010,7 @@ class MainActivity : ComponentActivity() {
         settingsSys = g.sys
         val loadedSet = storage.loadSettings(g.sys)
         settings = loadedSet
-        val forceModel = when (g.sys) { "gba" -> 3; "snes" -> 4; else -> loadedSet.sysm }
+        val forceModel = when (g.sys) { "gba" -> 3; "snes" -> 4; "sms" -> if (g.cgb) 7 else 5; "gg" -> 6; "sg" -> 8; else -> loadedSet.sysm }
         if (g.sys == "gba") {
             val biosFile = java.io.File(filesDir, "gba_bios.bin")
             if (biosFile.exists() && biosFile.length() == 16384L) {
@@ -1267,10 +1267,12 @@ class MainActivity : ComponentActivity() {
                 fun addRomEntry(fileName: String, bytes: ByteArray) {
                     if (bytes.size < 0x150) return
                     if (bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) return
-                    val isSnes = RomHeader.isSnesRom(bytes, fileName)
-                    val isGba = !isSnes && RomHeader.isGbaRom(bytes, fileName)
-                    val isCgb = !isGba && !isSnes && (bytes[0x143].toInt() and 0x80) != 0
+                    val sega = RomHeader.segaSystem(fileName)
+                    val isSnes = sega == null && RomHeader.isSnesRom(bytes, fileName)
+                    val isGba = sega == null && !isSnes && RomHeader.isGbaRom(bytes, fileName)
+                    val isCgb = sega == null && !isGba && !isSnes && (bytes[0x143].toInt() and 0x80) != 0
                     val sid = when {
+                        sega != null -> sega
                         isSnes -> "snes"
                         isGba -> "gba"
                         isCgb -> "gbc"
@@ -1288,7 +1290,9 @@ class MainActivity : ComponentActivity() {
                         val fileTitle = fileName.substringBeforeLast('.').trim()
                         if (fileTitle.isNotEmpty() && !fileTitle.equals(origTitle, ignoreCase = true)) fileTitle else "$origTitle (2)"
                     } else origTitle
-                    val baseSramKey = if (isSnes) {
+                    val baseSramKey = if (sega != null) {
+                        "$sega:$title"
+                    } else if (isSnes) {
                         "snes:" + RomHeader.snesHeaderTitle(bytes).ifEmpty { title }
                     } else if (isGba) {
                         "gba:" + RomHeader.rawGbaHeader(bytes).ifEmpty { title }
@@ -1303,7 +1307,7 @@ class MainActivity : ComponentActivity() {
                         id = id,
                         title = title,
                         sys = sid,
-                        cgb = isCgb,
+                        cgb = isCgb || (sega == "sms" && RomHeader.isPalName(fileName)),   // nos jogos de Master System, "cgb" quer dizer PAL (50 Hz)
                         size = bytes.size,
                         date = System.currentTimeMillis(),
                         sramKey = sramKey
@@ -1323,7 +1327,7 @@ class MainActivity : ComponentActivity() {
                                 while (entry != null) {
                                     val eName = entry.name.substringAfterLast('/')
                                     val eExt = eName.substringAfterLast('.', "").lowercase()
-                                    if (!entry.isDirectory && (eExt == "gb" || eExt == "gbc" || eExt == "gba" || RomHeader.isSnesExt(eExt))) {
+                                    if (!entry.isDirectory && (eExt == "gb" || eExt == "gbc" || eExt == "gba" || RomHeader.isSnesExt(eExt) || RomHeader.isSegaExt(eExt))) {
                                         addRomEntry(eName, zis.readBytes())
                                     }
                                     zis.closeEntry()
@@ -1331,7 +1335,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                    } else if (ext == "gb" || ext == "gbc" || ext == "gba" || RomHeader.isSnesExt(ext) || ext == "bin" || ext.isEmpty()) {
+                    } else if (ext == "gb" || ext == "gbc" || ext == "gba" || RomHeader.isSnesExt(ext) || RomHeader.isSegaExt(ext) || RomHeader.isSegaExt(ext) || ext == "bin" || ext.isEmpty()) {
                         val bytes = contentResolver.openInputStream(df.uri)?.use { it.readBytes() } ?: continue
                         if (ext == "gb" || ext == "gbc" || ext == "gba" || RomHeader.isSnesExt(ext) ||
                             RomHeader.isGbaRom(bytes, name) || RomHeader.isSnesRom(bytes, name)) {
@@ -1343,7 +1347,7 @@ class MainActivity : ComponentActivity() {
             }
 
             if (added.isEmpty()) {
-                showToast("Nenhuma ROM .gb/.gbc/.gba/.sfc/.smc válida encontrada")
+                showToast("Nenhuma ROM .gb/.gbc/.gba/.sfc/.smc/.sms/.gg/.sg válida encontrada")
                 return@launch
             }
             games = curList

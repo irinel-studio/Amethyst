@@ -63,10 +63,9 @@ jobs:
           cat > notes.md <<NOTES
           ## Amethyst 4.0.5 (build ${GITHUB_RUN_NUMBER})
 
-          - Som sem estouro e sem chiado: limitador suave de volume, DirectSound (GBA) e ondas quadradas (GB/GBC) mais limpos.
-          - Vídeo liso: um quadro do jogo por vsync, sem os trancos.
-          - Novo PNG do Cartão do Jogador, igual ao cartão da tela e em alta resolução.
+          - Novos emuladores: Master System, Game Gear e SG-1000 (.sms, .gg, .sg), com saves de bateria, estados, voltar no tempo e trapaças (Game Genie e RAM).
+          - Também chegam o Super Nintendo (.sfc, .smc) e os ajustes de som e vídeo liso da versão anterior.
           - Vale para o celular e para o PC.
           NOTES
           gh release create "$TAG" Amethyst-release.apk \
-            --target "$GITHUB_SHA" --title "Amethyst 4.0.5 - Som, vídeo liso e novo Cartão do Jogador" --latest --notes-file notes.md
+            --target "$GITHUB_SHA" --title "Amethyst 4.0.5 - Master System, Game Gear e SG-1000" --latest --notes-file notes.md
