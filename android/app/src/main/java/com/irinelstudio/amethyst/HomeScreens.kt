@@ -296,7 +296,7 @@ fun AmethystHomeScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilterChipAmy("Todos", games.size, sysFilter == "*", Amy.Accent) { onSelectConsole("*") }
-                                listOf("gba", "gbc", "gb").forEach { s ->
+                                listOf("snes", "gba", "gbc", "gb").forEach { s ->
                                     val c = games.count { it.sys == s }
                                     if (c > 0 || sysFilter == s) {
                                         FilterChipAmy(Amy.sysShort(s), c, sysFilter == s, Amy.sysColor(s)) { onSelectConsole(s) }
@@ -604,7 +604,7 @@ private fun DashboardView(
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("gba", "gbc", "gb").forEachIndexed { i, s ->
+                    listOf("snes", "gba", "gbc", "gb").forEachIndexed { i, s ->
                         val list = games.filter { it.sys == s }
                         ConsoleTile(
                             sys = s,
@@ -809,7 +809,7 @@ private fun ConsoleTile(sys: String, count: Int, playedMs: Long, modifier: Modif
             sys,
             Modifier
                 .fillMaxHeight(0.8f)
-                .aspectRatio(if (sys == "gba") 1.55f else 0.68f)
+                .aspectRatio(if (sys == "gba" || sys == "snes") 1.55f else 0.68f)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(Amy.sysName(sys), color = Amy.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -829,7 +829,19 @@ private fun ConsoleIllustration(sys: String, modifier: Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        if (sys == "gba") {
+        if (sys == "snes") {
+            // Controle de mesa visto de cima: corpo cinza, direcional e quatro botões coloridos
+            drawRoundRect(Color(0xFFC9C6D3), Offset(0f, h * 0.18f), Size(w, h * 0.64f), CornerRadius(h * 0.32f))
+            drawRect(Color(0xFF231D32).t(), Offset(w * 0.15f, h * 0.38f), Size(w * 0.05f, h * 0.24f))
+            drawRect(Color(0xFF231D32).t(), Offset(w * 0.105f, h * 0.475f), Size(w * 0.14f, h * 0.05f))
+            drawRoundRect(Color(0xFF6C6187), Offset(w * 0.38f, h * 0.47f), Size(w * 0.09f, h * 0.06f), CornerRadius(h * 0.03f))
+            drawRoundRect(Color(0xFF6C6187), Offset(w * 0.52f, h * 0.47f), Size(w * 0.09f, h * 0.06f), CornerRadius(h * 0.03f))
+            val r = h * 0.07f
+            drawCircle(Color(0xFF5B4FC9), r, Offset(w * 0.80f, h * 0.33f))
+            drawCircle(Color(0xFF5BE3A0), r, Offset(w * 0.72f, h * 0.50f))
+            drawCircle(Color(0xFFFF477E), r, Offset(w * 0.88f, h * 0.50f))
+            drawCircle(Color(0xFFE8C36A), r, Offset(w * 0.80f, h * 0.67f))
+        } else if (sys == "gba") {
             val body = Color(0xFF5B4FC9).t()
             drawRoundRect(body, Offset(0f, h * 0.12f), Size(w, h * 0.76f), CornerRadius(h * 0.38f))
             drawRoundRect(Color(0xFF231D32).t(), Offset(w * 0.27f, h * 0.2f), Size(w * 0.46f, h * 0.6f), CornerRadius(h * 0.06f))
@@ -1366,7 +1378,7 @@ fun SettingsModal(
                 Spacer(Modifier.height(2.dp))
                 AmyLabel(if (inGame) "Opções do ${Amy.sysShort(settingsSys)}" else "Opções de qual console?")
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("gb", "gbc", "gba").forEach { id ->
+                    listOf("gb", "gbc", "gba", "snes").forEach { id ->
                         val sel = settingsSys == id
                         val col = Amy.sysColor(id)
                         val bg by animateColorAsState(if (sel) col.copy(alpha = 0.22f) else Amy.Surface, tween(200), label = "sysBg")
@@ -1517,7 +1529,7 @@ fun SettingsModal(
                             }
                             SetDivider()
                             SetPrefButton("Capturar tela", "Salvar imagem PNG na galeria", onClick = onScreenshot)
-                            if (settingsSys != "gba") {
+                            if ((settingsSys == "gb" || settingsSys == "gbc")) {
                                 SetDivider()
                                 SetPrefButton("Alternar paleta DMG", "Trocar esquema de cores do Game Boy clássico", onClick = {
                                     onUpdateSettings(settings.copy(pal = (settings.pal + 1) % 5))
@@ -1525,7 +1537,7 @@ fun SettingsModal(
                             }
                         }
 
-                        if (settingsSys != "gba") {
+                        if ((settingsSys == "gb" || settingsSys == "gbc")) {
                             SetSectionHeader("LINK CABLE LOCAL (2 JOGADORES)")
                         SetSectionCard {
                             if (!linkActive) {
@@ -1568,7 +1580,11 @@ fun SettingsModal(
                         }
 
                         if (activeGame != null) {
-                            SetSectionHeader(if (activeGame.sys == "gba") "CHEATS (GAMESHARK / CODEBREAKER / AR)" else "CHEATS (GAMESHARK / GAMEGENIE)")
+                            SetSectionHeader(when (activeGame.sys) {
+                                "gba" -> "CHEATS (GAMESHARK / CODEBREAKER / AR)"
+                                "snes" -> "CHEATS (PRO ACTION REPLAY / GAME GENIE)"
+                                else -> "CHEATS (GAMESHARK / GAMEGENIE)"
+                            })
                             SetSectionCard {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1586,7 +1602,11 @@ fun SettingsModal(
                                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                                             decorationBox = { inner ->
                                                 if (cheatInput.isEmpty()) {
-                                                    val hint = if (activeGame.sys == "gba") "Ex: 82025840 0044 ou XXXXXXXX YYYYYYYY" else "Ex: 010FF6C5 ou XXX-YYY-ZZZ"
+                                                    val hint = when (activeGame.sys) {
+                                                        "gba" -> "Ex: 82025840 0044 ou XXXXXXXX YYYYYYYY"
+                                                        "snes" -> "Ex: 7E0DBE05 ou DD62-6DB4"
+                                                        else -> "Ex: 010FF6C5 ou XXX-YYY-ZZZ"
+                                                    }
                                                     Text(hint, color = Color(0xFF6E6A80).t(), fontSize = 11.sp)
                                                 }
                                                 inner()
@@ -1646,7 +1666,10 @@ fun SettingsModal(
 
                         val romKb = (cartInfo.getOrNull(3) ?: 0) / 1024
                         val sramKb = (cartInfo.getOrNull(4) ?: 0) / 1024
-                        val cartDesc = if (activeGame?.sys == "gba" || (cartInfo.getOrNull(2) ?: 0) == 2) {
+                        val cartDesc = if (activeGame?.sys == "snes") {
+                            val map = when (cartInfo.getOrNull(0) ?: 0) { 1 -> "HiROM"; 2 -> "ExHiROM"; else -> "LoROM" }
+                            "SNES · $map · SRAM ${sramKb}KB · ${romKb}KB ROM"
+                        } else if (activeGame?.sys == "gba" || (cartInfo.getOrNull(2) ?: 0) == 2) {
                             val savType = when (cartInfo.getOrNull(0) ?: 1) {
                                 2 -> "Flash 64K"
                                 3 -> "Flash 128K"
@@ -1794,11 +1817,11 @@ fun SettingsModal(
                             SetSliderPref("Contraste", "${(settings.contrast * 100).toInt()}%", settings.contrast, 0.7f..1.4f) { onUpdateSettings(settings.copy(contrast = it)) }
                             SetDivider()
                             SetSliderPref("Saturação", "${(settings.sat * 100).toInt()}%", settings.sat, 0.5f..1.4f) { onUpdateSettings(settings.copy(sat = it)) }
-                            if (settingsSys != "gba") {
+                            if ((settingsSys == "gb" || settingsSys == "gbc")) {
                                 SetDivider()
                                 SetChoiceRow("Paleta GB", listOf("Verde", "Cinza", "Âmbar", "Contraste", "Custom"), settings.pal) { onUpdateSettings(settings.copy(pal = it)) }
                             }
-                            if (settingsSys != "gba" && settings.pal == 4) {
+                            if ((settingsSys == "gb" || settingsSys == "gbc") && settings.pal == 4) {
                                 SetDivider()
                                 val presets = listOf(0xFF9BBC0FL, 0xFF8BAC0FL, 0xFF306230L, 0xFF0F380FL, 0xFFE6D6FFL, 0xFF9A78E6L, 0xFF4B327EL, 0xFF18102CL, 0xFFFFFFFFL, 0xFFFFB86CL, 0xFF8F3D00L, 0xFF220B00L)
                                 Row(
@@ -1884,15 +1907,15 @@ fun SettingsModal(
                     "Sistema" -> {
                         SetSectionHeader("BIBLIOTECA E ROMS")
                         SetSectionCard {
-                            SetPrefButton("Adicionar pasta de ROMs", "Importa .gb, .gbc e .gba (inclusive .zip)", onClick = onPickFolder)
+                            SetPrefButton("Adicionar pasta de ROMs", "Importa .gb, .gbc, .gba, .sfc e .smc (inclusive .zip)", onClick = onPickFolder)
                             SetDivider()
-                            SetPrefButton("Adicionar arquivo ROM", "Selecionar arquivos individuais (.gb, .gbc, .zip)", onClick = onPickFiles)
-                            if (settingsSys != "gba") {
+                            SetPrefButton("Adicionar arquivo ROM", "Selecionar arquivos individuais (.gb, .gbc, .gba, .sfc, .smc, .zip)", onClick = onPickFiles)
+                            if ((settingsSys == "gb" || settingsSys == "gbc")) {
                                 SetDivider()
                                 SetChoiceRow("Modelo de hardware", listOf("Auto", "DMG", "CGB"), settings.sysm) { onUpdateSettings(settings.copy(sysm = it)) }
                                 SetDivider()
                                 SetSwitchRow("Colorizar jogos DMG", "Aplica paleta colorida automática", settings.gbColorizeDmg) { onUpdateSettings(settings.copy(gbColorizeDmg = it)) }
-                            } else {
+                            } else if (settingsSys == "gba") {
                                 SetDivider()
                                 SetChoiceRow("Tipo de Save GBA", listOf("Auto", "SRAM", "F64", "F128", "EEP"), settings.gbaSaveType) { onUpdateSettings(settings.copy(gbaSaveType = it)) }
                                 SetDivider()
@@ -1917,7 +1940,7 @@ fun SettingsModal(
                         SetSectionHeader("SAVES, LINK E REWIND")
                         SetSectionCard {
                             SetChoiceRow("Auto-save SRAM", listOf("Não", "15s", "Pausa"), settings.asv) { onUpdateSettings(settings.copy(asv = it)) }
-                            if (settingsSys != "gba") {
+                            if ((settingsSys == "gb" || settingsSys == "gbc")) {
                                 SetDivider()
                                 SetSwitchRow("Save separado (.sav2) para P2", "Protege seu save principal durante trocas no Link", settings.linkP2SeparateSav) { onUpdateSettings(settings.copy(linkP2SeparateSav = it)) }
                             }

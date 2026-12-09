@@ -295,7 +295,7 @@ fun AmethystHomeScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilterChipAmy("Todos", games.size, sysFilter == "*", Amy.Accent) { onSelectConsole("*") }
-                                listOf("gba", "gbc", "gb").forEach { s ->
+                                listOf("snes", "gba", "gbc", "gb").forEach { s ->
                                     val c = games.count { it.sys == s }
                                     if (c > 0 || sysFilter == s) {
                                         FilterChipAmy(Amy.sysShort(s), c, sysFilter == s, Amy.sysColor(s)) { onSelectConsole(s) }
@@ -603,7 +603,7 @@ private fun DashboardView(
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("gba", "gbc", "gb").forEachIndexed { i, s ->
+                    listOf("snes", "gba", "gbc", "gb").forEachIndexed { i, s ->
                         val list = games.filter { it.sys == s }
                         ConsoleTile(
                             sys = s,
@@ -810,7 +810,7 @@ private fun ConsoleTile(sys: String, count: Int, playedMs: Long, modifier: Modif
             sys,
             Modifier
                 .fillMaxHeight(0.8f)
-                .aspectRatio(if (sys == "gba") 1.55f else 0.68f)
+                .aspectRatio(if (sys == "gba" || sys == "snes") 1.55f else 0.68f)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(Amy.sysName(sys), color = Amy.Text, fontSize = 13.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -830,7 +830,19 @@ private fun ConsoleIllustration(sys: String, modifier: Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        if (sys == "gba") {
+        if (sys == "snes") {
+            // Controle de mesa visto de cima: corpo cinza, direcional e quatro botões coloridos
+            drawRoundRect(Color(0xFFC9C6D3), Offset(0f, h * 0.18f), Size(w, h * 0.64f), CornerRadius(h * 0.32f))
+            drawRect(Color(0xFF231D32).t(), Offset(w * 0.15f, h * 0.38f), Size(w * 0.05f, h * 0.24f))
+            drawRect(Color(0xFF231D32).t(), Offset(w * 0.105f, h * 0.475f), Size(w * 0.14f, h * 0.05f))
+            drawRoundRect(Color(0xFF6C6187), Offset(w * 0.38f, h * 0.47f), Size(w * 0.09f, h * 0.06f), CornerRadius(h * 0.03f))
+            drawRoundRect(Color(0xFF6C6187), Offset(w * 0.52f, h * 0.47f), Size(w * 0.09f, h * 0.06f), CornerRadius(h * 0.03f))
+            val r = h * 0.07f
+            drawCircle(Color(0xFF5B4FC9), r, Offset(w * 0.80f, h * 0.33f))
+            drawCircle(Color(0xFF5BE3A0), r, Offset(w * 0.72f, h * 0.50f))
+            drawCircle(Color(0xFFFF477E), r, Offset(w * 0.88f, h * 0.50f))
+            drawCircle(Color(0xFFE8C36A), r, Offset(w * 0.80f, h * 0.67f))
+        } else if (sys == "gba") {
             val body = Color(0xFF5B4FC9).t()
             drawRoundRect(body, Offset(0f, h * 0.12f), Size(w, h * 0.76f), CornerRadius(h * 0.38f))
             drawRoundRect(Color(0xFF231D32).t(), Offset(w * 0.27f, h * 0.2f), Size(w * 0.46f, h * 0.6f), CornerRadius(h * 0.06f))

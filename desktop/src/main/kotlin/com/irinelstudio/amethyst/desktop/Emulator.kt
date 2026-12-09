@@ -38,11 +38,11 @@ class Emulator(private val settings: DesktopSettings) {
     fun open(entry: RomEntry): String? {
         close()
         val bytes = RomFiles.readBytes(entry.file) ?: return "Não consegui ler o arquivo ${entry.file.name}."
-        val kind = NativeCore.loadRom(bytes, 0)
-        if (kind == 0) return "Este arquivo não parece uma ROM de GB, GBC ou GBA."
+        val kind = NativeCore.loadRom(bytes, if (entry.system == "snes") 4 else 0)
+        if (kind == 0) return "Este arquivo não parece uma ROM de GB, GBC, GBA ou Super Nintendo."
         rom = entry
         val info = NativeCore.getCartInfo()
-        system = when (info.getOrNull(2)) { 2 -> "gba"; 1 -> "gbc"; else -> "gb" }
+        system = when (info.getOrNull(2)) { 4 -> "snes"; 2 -> "gba"; 1 -> "gbc"; else -> "gb" }
         saveFile("sav").takeIf { it.isFile }?.let { NativeCore.setSram(it.readBytes()) }
         saveFile("rtc").takeIf { it.isFile }?.let { NativeCore.setRtcData(it.readBytes()) }
         NativeCore.rewindClear()
@@ -92,6 +92,14 @@ class Emulator(private val settings: DesktopSettings) {
         if (pad >= 0) {
             padDirs = pad and 0x0F
             padBtns = pad shr 4
+            // No SNES, os botões Y/X do controle Xbox (de cima e da esquerda) viram X/Y,
+            // na mesma posição do controle do Super Nintendo; o turbo fica só no teclado.
+            if (system == "snes") {
+                var p = padBtns and (TURBO_A or TURBO_B).inv()
+                if (padBtns and TURBO_A != 0) p = p or BTN_X
+                if (padBtns and TURBO_B != 0) p = p or BTN_Y
+                padBtns = p
+            }
         } else {
             padDirs = 0
             padBtns = 0
@@ -101,7 +109,11 @@ class Emulator(private val settings: DesktopSettings) {
         val turboOn = (frameCount / 2) % 2 == 0L
         if (btns and TURBO_A != 0 && turboOn) btns = btns or BTN_A
         if (btns and TURBO_B != 0 && turboOn) btns = btns or BTN_B
-        NativeCore.setInput(keyDirs or padDirs, btns and 0x3F)
+        // Bits 6/7 da ponte nativa são X/Y (só o SNES usa).
+        var core = btns and 0x3F
+        if (btns and BTN_X != 0) core = core or 64
+        if (btns and BTN_Y != 0) core = core or 128
+        NativeCore.setInput(keyDirs or padDirs, core)
         setFastForward(btns and FAST != 0)
         val wantRewind = settings.rewind && btns and REWIND != 0 && !paused
         setRewinding(wantRewind)
@@ -213,5 +225,7 @@ class Emulator(private val settings: DesktopSettings) {
         const val REWIND = 128
         const val TURBO_A = 256
         const val TURBO_B = 512
+        const val BTN_X = 1024
+        const val BTN_Y = 2048
     }
 }

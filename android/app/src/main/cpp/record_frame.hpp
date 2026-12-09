@@ -21,8 +21,8 @@
 
 class RecordFrame {
 public:
-    static constexpr int kMaxW = 240;
-    static constexpr int kMaxH = 160;
+    static constexpr int kMaxW = 256;   // SNES: 256x224
+    static constexpr int kMaxH = 224;
 
     // Bits de entrada (1 = apertado): 0..3 direita, esquerda, cima, baixo;
     // 4..9 A, B, Select, Start, R, L.

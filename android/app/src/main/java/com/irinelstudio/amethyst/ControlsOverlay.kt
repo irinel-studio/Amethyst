@@ -78,7 +78,7 @@ fun ControlsAndEditorOverlay(
     pipBitmap: ImageBitmap?,
     onSwitchPlayer: () -> Unit,
     onDirChange: (Int) -> Unit, // bits 0..3: R,L,U,D (1=pressed here)
-    onBtnChange: (Int, Boolean) -> Unit, // bit 0=A, 1=B, 2=Sel, 3=Start
+    onBtnChange: (Int, Boolean) -> Unit, // bit 0=A, 1=B, 2=Sel, 3=Start, 4=R, 5=L, 6=X, 7=Y
     onSetFastForward: (Boolean) -> Unit,
     onToggleRecording: () -> Unit = {},
     onRewind: () -> Unit,
@@ -86,6 +86,7 @@ fun ControlsAndEditorOverlay(
     onQuickLoad: () -> Unit,
     onOpenMenu: () -> Unit,
     isGba: Boolean = false,
+    isSnes: Boolean = false,
     onSaveLayout: (Map<String, LayoutItem>) -> Unit,
     onCancelEdit: () -> Unit,
     editDraft: MutableMap<String, LayoutItem>,
@@ -194,10 +195,14 @@ fun ControlsAndEditorOverlay(
                 )
 
                 // B and A Buttons (respecting swapAB)
-                val btnSizeDp = with(density) { baseB.toDp() }
-                val bRight = with(density) { (baseB * 0.94f).toDp() } + 16.dp
-                val bBottom = with(density) { (baseB * 0.19f).toDp() } + (if (isLandscape) 0.dp else 68.dp)
-                val aBottom = with(density) { (baseB * 1.14f).toDp() } + (if (isLandscape) 0.dp else 68.dp)
+                // SNES: quatro botões em losango (X em cima, A à direita, B embaixo, Y à esquerda), um pouco menores.
+                val faceB = if (isSnes) baseB * 0.82f else baseB
+                val btnSizeDp = with(density) { faceB.toDp() }
+                val portraitLift = if (isLandscape) 0.dp else 68.dp
+                val bRight = with(density) { (faceB * 0.94f).toDp() } + 16.dp
+                val bBottom = with(density) { (faceB * 0.19f).toDp() } + portraitLift
+                val aBottom = if (isSnes) with(density) { (faceB * 0.93f).toDp() } + portraitLift
+                              else with(density) { (faceB * 1.14f).toDp() } + portraitLift
                 val leftLabel = if (settings.swapAB) "A" else "B"
                 val leftBit = if (settings.swapAB) 0 else 1
                 val rightLabel = if (settings.swapAB) "B" else "A"
@@ -236,6 +241,43 @@ fun ControlsAndEditorOverlay(
                         onBtnChange(rightBit, it)
                     }
                 )
+
+                if (isSnes) {
+                    val xBottom = with(density) { (faceB * 1.67f).toDp() } + portraitLift
+                    val yRight = with(density) { (faceB * 1.88f).toDp() } + 16.dp
+                    ActionButton3D(
+                        label = "X",
+                        modifier = edMod(
+                            "x",
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = bRight, bottom = xBottom)
+                                .size(btnSizeDp)
+                        ),
+                        simpleStyle = simpleStyle,
+                        editMode = editMode,
+                        onPressChange = {
+                            if (it) buzz()
+                            onBtnChange(6, it)
+                        }
+                    )
+                    ActionButton3D(
+                        label = "Y",
+                        modifier = edMod(
+                            "y",
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = yRight, bottom = aBottom)
+                                .size(btnSizeDp)
+                        ),
+                        simpleStyle = simpleStyle,
+                        editMode = editMode,
+                        onPressChange = {
+                            if (it) buzz()
+                            onBtnChange(7, it)
+                        }
+                    )
+                }
 
                 if (settings.autoFireBtn || editMode) {
                     TopIconButton3D(
@@ -316,14 +358,14 @@ fun ControlsAndEditorOverlay(
                     }
                 }
 
-                // GBA Shoulder Buttons (L / R)
+                // Botões de ombro L / R (GBA e SNES)
                 if (isGba || editMode) {
                     var lPressed by remember { mutableStateOf(false) }
                     var rPressed by remember { mutableStateOf(false) }
                     val trigW = (86f * settings.sc).coerceIn(68f, 118f).dp
                     val trigH = (40f * settings.sc).coerceIn(32f, 54f).dp
                     val lBotPad = dpBottomPad + dpSizeDp + 16.dp
-                    val rBotPad = aBottom + btnSizeDp + 16.dp
+                    val rBotPad = (if (isSnes) aBottom + btnSizeDp * 0.74f else aBottom) + btnSizeDp + 16.dp
                     Box(
                         modifier = edMod(
                             "l",

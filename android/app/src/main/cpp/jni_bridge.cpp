@@ -9,6 +9,7 @@
 #include <vector>
 #include "gb_core.hpp"
 #include "gba_core.hpp"
+#include "snes_core.hpp"
 #include "audio_engine.hpp"
 #include "gl_renderer.hpp"
 #include "record_frame.hpp"
@@ -20,6 +21,7 @@ namespace {
 GbCore gCore;
 GbCore gCore2;
 gba::GBA gGba;
+snes::Snes gSnes;
 AudioEngine gAudio;
 GlRenderer gGl;
 TripleVideoBuffer gTripleVideo;
@@ -29,6 +31,8 @@ std::thread gEmuThread;
 bool gLinkActive = false;
 int gActivePlayer = 0;
 std::atomic<bool> gIsGba{false};
+std::atomic<bool> gIsSnes{false};
+std::atomic<uint16_t> gSnesKeys{0};
 
 std::atomic<bool> gEmuThreadQuit{false};
 std::atomic<bool> gEmuRunning{false};
@@ -51,7 +55,8 @@ constexpr int kRewindEvery = 45; // um estado a cada 45 quadros (~0,75 s)
 // Guarda um estado para o "voltar no tempo". Chamar com gMutex travado.
 void captureRewindLocked() {
     std::vector<uint8_t>& slot = gRewind.beginPush();
-    if (gIsGba) gGba.save_state_into(slot);
+    if (gIsSnes) gSnes.save_state_into(slot);
+    else if (gIsGba) gGba.save_state_into(slot);
     else gCore.saveStateInto(slot);
     if (!slot.empty()) gRewind.commitPush();
 }
@@ -88,7 +93,9 @@ void emuThreadLoop() {
         // telas de 120 Hz). Agora: com a tela a 60/120 Hz, um quadro do jogo por vsync (imagem lisa);
         // senão, relógio fixo de 59,73 Hz. O som se ajusta sozinho (rateCorrection, ±1%) nos dois casos.
         bool behind = false; // o emulador está atrasado em relação à tela/tempo real (celular fraco)
-        const int vsDiv = slow ? 0 : gVsync.divisor();
+        // SNES PAL (50 Hz) não trava em tela de 60 Hz: usa o relógio comum.
+        const bool snesPal = gIsSnes.load(std::memory_order_relaxed) && gSnes.is_pal();
+        const int vsDiv = (slow || snesPal) ? 0 : gVsync.divisor();
         if (vsDiv > 0) {
             const auto framePeriod = std::chrono::nanoseconds(static_cast<int64_t>(gVsync.periodNs() * vsDiv));
             uint64_t tc = gVsync.count();
@@ -118,8 +125,9 @@ void emuThreadLoop() {
         } else {
             vsPrimed = false;
             const double factor = slow ? 0.5 : 1.0;
+            const double hz = gIsSnes.load(std::memory_order_relaxed) ? gSnes.frame_rate() : 59.7275;
             const auto frameDur = std::chrono::duration_cast<clock::duration>(
-                std::chrono::duration<double, std::milli>((1000.0 / 59.7275) / factor));
+                std::chrono::duration<double, std::milli>((1000.0 / hz) / factor));
             auto now = clock::now();
             if (now < nextFrameAt) {
                 auto rem = nextFrameAt - now;
@@ -161,7 +169,16 @@ void emuThreadLoop() {
                     (gAudio.isActive() ? (gAudio.available() < gAudio.prebufferFrames() + 300) : isLastSub));
                 const bool subMute = !wantAudio;
 
-                if (gIsGba) {
+                if (gIsSnes) {
+                    gSnes.set_keys(gSnesKeys.load(std::memory_order_relaxed));
+                    gSnes.run_frame(&gAudio, subMute, vol, skipRender);
+                    if (!skipRender) {
+                        std::memcpy(gTripleVideo.writeBuffer(), gSnes.framebuffer(), snes::kScreenW * snes::kScreenH * sizeof(uint32_t));
+                        pubW = snes::kScreenW;
+                        pubH = snes::kScreenH;
+                        publish = true;
+                    }
+                } else if (gIsGba) {
                     gGba.set_idle_loop(gGbaIdleLoop.load(std::memory_order_relaxed));
                     gGba.set_keys(gGbaKeys.load(std::memory_order_relaxed));
                     gGba.run_frame(&gAudio, subMute, vol, 1, skipRender);
@@ -233,8 +250,15 @@ Java_com_irinelstudio_amethyst_NativeCore_loadRom(JNIEnv* env, jclass, jbyteArra
     if (ptr) {
         const auto* bytes = reinterpret_cast<const uint8_t*>(ptr);
         const size_t sz = static_cast<size_t>(len);
-        bool isGba = (forceModel == 3) || (sz >= 0xC0 && bytes[0xB2] == 0x96 && (bytes[3] == 0xEA || sz > 0x400000));
-        if (isGba) {
+        const bool isSnes = (forceModel == 4);
+        bool isGba = !isSnes && ((forceModel == 3) || (sz >= 0xC0 && bytes[0xB2] == 0x96 && (bytes[3] == 0xEA || sz > 0x400000)));
+        gIsSnes = false;
+        if (isSnes) {
+            gLinkActive = false;
+            gIsGba = false;
+            gIsSnes = gSnes.load_rom(bytes, sz);
+            gTripleVideo.resetSize(snes::kScreenW, snes::kScreenH);
+        } else if (isGba) {
             gLinkActive = false;
             std::vector<gba::u8> romVec(bytes, bytes + sz);
             gIsGba = gGba.load_rom(std::move(romVec));
@@ -255,7 +279,10 @@ Java_com_irinelstudio_amethyst_NativeCore_loadRom(JNIEnv* env, jclass, jbyteArra
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_reset(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    if (gIsGba) {
+    if (gIsSnes) {
+        gSnes.reset();
+        gTripleVideo.resetSize(snes::kScreenW, snes::kScreenH);
+    } else if (gIsGba) {
         gGba.reset();
         gTripleVideo.resetSize(gba::kScreenW, gba::kScreenH);
     } else {
@@ -269,6 +296,26 @@ JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_setInput(JNIEnv*, jclass, jint dirsMask, jint btnsMask) {
     gRecFrame.inputMask.store(((~static_cast<uint32_t>(dirsMask)) & 0x0Fu) | (((~static_cast<uint32_t>(btnsMask)) & 0x3Fu) << 4),
                               std::memory_order_relaxed);
+    if (gIsSnes) {
+        // dirs: bit0 direita, 1 esquerda, 2 cima, 3 baixo; btns: 0 A, 1 B, 2 Select, 3 Start, 4 R, 5 L, 6 X, 7 Y
+        const uint32_t d = (~static_cast<uint32_t>(dirsMask)) & 0x0Fu;
+        const uint32_t b = (~static_cast<uint32_t>(btnsMask)) & 0xFFu;
+        uint16_t m = 0;
+        if (d & 1) m |= snes::Key::Right;
+        if (d & 2) m |= snes::Key::Left;
+        if (d & 4) m |= snes::Key::Up;
+        if (d & 8) m |= snes::Key::Down;
+        if (b & 1) m |= snes::Key::A;
+        if (b & 2) m |= snes::Key::B;
+        if (b & 4) m |= snes::Key::Select;
+        if (b & 8) m |= snes::Key::Start;
+        if (b & 16) m |= snes::Key::R;
+        if (b & 32) m |= snes::Key::L;
+        if (b & 64) m |= snes::Key::X;
+        if (b & 128) m |= snes::Key::Y;
+        gSnesKeys.store(m, std::memory_order_relaxed);
+        return;
+    }
     if (gIsGba) {
         uint16_t d = static_cast<uint16_t>((~dirsMask) & 0x0Fu);
         uint16_t b = static_cast<uint16_t>((~btnsMask) & 0x3Fu);
@@ -417,6 +464,7 @@ Java_com_irinelstudio_amethyst_NativeCore_setCheats(JNIEnv* env, jclass, jobject
     }
     gCore.setCheats(list);
     gGba.set_cheats(list);
+    gSnes.set_cheats(list);
 }
 
 JNIEXPORT jbyteArray JNICALL
@@ -446,6 +494,12 @@ Java_com_irinelstudio_amethyst_NativeCore_setRtcData(JNIEnv* env, jclass, jbyteA
 JNIEXPORT jintArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_getCartInfo(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
+    if (gIsSnes) {
+        jint sb[5] = { gSnes.map_mode(), 0, 4, static_cast<jint>(gSnes.rom_size()), static_cast<jint>(gSnes.save_size()) };
+        jintArray a = env->NewIntArray(5);
+        if (a) env->SetIntArrayRegion(a, 0, 5, sb);
+        return a;
+    }
     jint gbaSavKind = gGba.bus.has_eeprom() ? 4 : (gGba.bus.save_kind == 2 ? 3 : (gGba.bus.save_kind == 1 ? 2 : 1));
     jint buf[5] = {
         gIsGba ? gbaSavKind : gCore.getMbc(),
@@ -509,6 +563,7 @@ Java_com_irinelstudio_amethyst_NativeCore_setAudioPaused(JNIEnv*, jclass, jboole
 JNIEXPORT void JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_setAudioFilter(JNIEnv*, jclass, jint mode) {
     gGba.set_audio_filter(mode);
+    gSnes.set_audio_filter(mode);
     gCore.setAudioFilter(mode);
     gCore2.setAudioFilter(mode);
 }
@@ -525,6 +580,17 @@ Java_com_irinelstudio_amethyst_NativeCore_setGbaOptions(JNIEnv*, jclass, jint sa
 JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_getSramIfDirty(JNIEnv* env, jclass, jboolean force) {
     std::lock_guard<std::mutex> lk(gMutex);
+    if (gIsSnes) {
+        if (!force && !gSnes.save_dirty()) return nullptr;
+        const size_t sz = gSnes.save_size();
+        if (!sz) return nullptr;
+        jbyteArray arr = env->NewByteArray(static_cast<jsize>(sz));
+        if (arr) {
+            env->SetByteArrayRegion(arr, 0, static_cast<jsize>(sz), reinterpret_cast<const jbyte*>(gSnes.save_data()));
+            gSnes.clear_save_dirty();
+        }
+        return arr;
+    }
     if (gIsGba) {
         if (!force && !gGba.bus.save_dirty) return nullptr;
         size_t sz = gGba.bus.save_size();
@@ -554,7 +620,9 @@ Java_com_irinelstudio_amethyst_NativeCore_setSram(JNIEnv* env, jclass, jbyteArra
     jsize len = env->GetArrayLength(sramArr);
     jbyte* ptr = env->GetByteArrayElements(sramArr, nullptr);
     if (ptr) {
-        if (gIsGba) {
+        if (gIsSnes) {
+            gSnes.load_save_data(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+        } else if (gIsGba) {
             gGba.bus.load_save_data(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
         } else {
             gCore.setSramData(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
@@ -566,7 +634,7 @@ Java_com_irinelstudio_amethyst_NativeCore_setSram(JNIEnv* env, jclass, jbyteArra
 JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_saveState(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    auto st = gIsGba ? gGba.save_state() : gCore.saveState();
+    auto st = gIsSnes ? gSnes.save_state() : (gIsGba ? gGba.save_state() : gCore.saveState());
     if (st.empty()) return nullptr;
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(st.size()));
     if (arr) {
@@ -582,7 +650,8 @@ Java_com_irinelstudio_amethyst_NativeCore_loadState(JNIEnv* env, jclass, jbyteAr
     jbyte* ptr = env->GetByteArrayElements(stateArr, nullptr);
     bool ok = false;
     if (ptr) {
-        ok = gIsGba
+        ok = gIsSnes ? gSnes.load_state(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len))
+            : gIsGba
             ? gGba.load_state(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len))
             : gCore.loadState(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
         env->ReleaseByteArrayElements(stateArr, ptr, JNI_ABORT);
@@ -603,7 +672,8 @@ Java_com_irinelstudio_amethyst_NativeCore_rewindStep(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
     const std::vector<uint8_t>* st = gRewind.pop();
     if (!st) return JNI_FALSE;
-    const bool ok = gIsGba ? gGba.load_state(st->data(), st->size()) : gCore.loadState(st->data(), st->size());
+    const bool ok = gIsSnes ? gSnes.load_state(st->data(), st->size())
+                  : gIsGba ? gGba.load_state(st->data(), st->size()) : gCore.loadState(st->data(), st->size());
     gRewindFrames = 0;
     gAudio.clear();
     return ok ? JNI_TRUE : JNI_FALSE;
@@ -628,8 +698,8 @@ Java_com_irinelstudio_amethyst_NativeCore_loadGbaBios(JNIEnv* env, jclass, jbyte
 JNIEXPORT jbyteArray JNICALL
 Java_com_irinelstudio_amethyst_NativeCore_captureRgba(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    const jsize sz = gIsGba ? (gba::kScreenW * gba::kScreenH * 4) : (160 * 144 * 4);
-    const uint32_t* src = gIsGba ? gGba.framebuffer() : gCore.framebuffer();
+    const jsize sz = gIsSnes ? (snes::kScreenW * snes::kScreenH * 4) : gIsGba ? (gba::kScreenW * gba::kScreenH * 4) : (160 * 144 * 4);
+    const uint32_t* src = gIsSnes ? gSnes.framebuffer() : gIsGba ? gGba.framebuffer() : gCore.framebuffer();
     jbyteArray arr = env->NewByteArray(sz);
     if (arr) {
         env->SetByteArrayRegion(arr, 0, sz, reinterpret_cast<const jbyte*>(src));
@@ -672,6 +742,7 @@ Java_com_irinelstudio_amethyst_NativeCore_glRender(
         gCore.setLcdColor(lcd);
         gCore2.setLcdColor(lcd);
         gGba.set_lcd_color(lcd);
+        gSnes.set_lcd_color(lcd);
         fxMask &= ~4;
     }
     // O gravador de vídeo usa o mesmo visual da tela.
@@ -686,7 +757,8 @@ Java_com_irinelstudio_amethyst_NativeCore_recordStart(JNIEnv*, jclass) {
     {
         // Começa do quadro que está na tela agora, para o vídeo não abrir preto.
         std::lock_guard<std::mutex> lk(gMutex);
-        if (gIsGba) gRecFrame.store(gGba.framebuffer(), gba::kScreenW, gba::kScreenH);
+        if (gIsSnes) gRecFrame.store(gSnes.framebuffer(), snes::kScreenW, snes::kScreenH);
+        else if (gIsGba) gRecFrame.store(gGba.framebuffer(), gba::kScreenW, gba::kScreenH);
         else gRecFrame.store(((gLinkActive && gActivePlayer == 1) ? gCore2 : gCore).framebuffer(), 160, 144);
     }
     gRecFrame.on.store(true, std::memory_order_release);
@@ -728,7 +800,7 @@ Java_com_irinelstudio_amethyst_NativeCore_recordFillYuv(
     const jlong vCap = env->GetDirectBufferCapacity(vBuf);
     if (yCap <= 0 || uCap <= 0 || vCap <= 0) return JNI_FALSE;
     return gRecFrame.fillYuv(y, yStride, static_cast<size_t>(yCap), u, v, uvStride, uvPixStride,
-                             static_cast<size_t>(uCap), static_cast<size_t>(vCap), outW, outH, overlay, gIsGba.load())
+                             static_cast<size_t>(uCap), static_cast<size_t>(vCap), outW, outH, overlay, gIsGba.load() || gIsSnes.load())
         ? JNI_TRUE : JNI_FALSE;
 }
 
