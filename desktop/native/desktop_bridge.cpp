@@ -17,6 +17,7 @@
 #include "audio_engine.hpp"
 #include "gb_core.hpp"
 #include "gba_core.hpp"
+#include "snes_core.hpp"
 #include "pixel_scaler.hpp"
 #include "rewind_buffer.hpp"
 #include "triple_video_buffer.hpp"
@@ -31,12 +32,15 @@
 namespace {
 GbCore gCore;
 gba::GBA gGba;
+snes::Snes gSnes;
 AudioEngine gAudio;
 TripleVideoBuffer gTripleVideo;
 pxs::Scaler gScaler;
 std::mutex gMutex;
 std::thread gEmuThread;
 std::atomic<bool> gIsGba{false};
+std::atomic<bool> gIsSnes{false};
+std::atomic<uint16_t> gSnesKeys{0};
 std::atomic<bool> gEmuThreadQuit{false};
 std::atomic<bool> gEmuRunning{false};
 std::atomic<bool> gEmuMute{false};
@@ -57,7 +61,8 @@ int gLastFilter = -1;
 
 void captureRewindLocked() {
     std::vector<uint8_t>& slot = gRewind.beginPush();
-    if (gIsGba) gGba.save_state_into(slot);
+    if (gIsSnes) gSnes.save_state_into(slot);
+    else if (gIsGba) gGba.save_state_into(slot);
     else gCore.saveStateInto(slot);
     if (!slot.empty()) gRewind.commitPush();
 }
@@ -81,8 +86,11 @@ void emuThreadLoop() {
         const bool mute = gEmuMute.load(std::memory_order_relaxed);
         const float vol = gEmuVol.load(std::memory_order_relaxed);
 
-        // Mesmo esquema do Android: com som ligado, a fila de áudio dita o ritmo do emulador.
-        const bool useAudioClock = !mute && !slow && gAudio.isActive();
+        // GB/GBA: com som ligado, a fila de áudio dita o ritmo do emulador.
+        // SNES: o ritmo vem do relógio de quadros (60,1 Hz NTSC / 50 Hz PAL) e o som se ajusta a ele
+        // (rateCorrection), como no Android.
+        const bool isSnes = gIsSnes.load(std::memory_order_relaxed);
+        const bool useAudioClock = !isSnes && !mute && !slow && gAudio.isActive();
         if (useAudioClock) {
             const int highWater = gAudio.prebufferFrames() + 900;
             if (gAudio.available() >= highWater) {
@@ -93,7 +101,7 @@ void emuThreadLoop() {
         } else {
             const double factor = slow ? 0.5 : 1.0;
             const auto frameDur = std::chrono::duration_cast<clock::duration>(
-                std::chrono::duration<double, std::milli>((1000.0 / 59.7275) / factor));
+                std::chrono::duration<double, std::milli>((1000.0 / (isSnes ? gSnes.frame_rate() : 59.7275)) / factor));
             auto now = clock::now();
             if (now < nextFrameAt) {
                 auto rem = nextFrameAt - now;
@@ -114,7 +122,16 @@ void emuThreadLoop() {
                 const bool skipRender = (ffMul > 1) && !isLastSub;
                 const bool wantAudio = !mute && (ffMul == 1 ||
                     (gAudio.isActive() ? (gAudio.available() < gAudio.prebufferFrames() + 300) : isLastSub));
-                if (gIsGba) {
+                if (isSnes) {
+                    gSnes.set_keys(gSnesKeys.load(std::memory_order_relaxed));
+                    gSnes.run_frame(&gAudio, !wantAudio, vol, skipRender);
+                    if (!skipRender) {
+                        std::memcpy(gTripleVideo.writeBuffer(), gSnes.framebuffer(), snes::kScreenW * snes::kScreenH * sizeof(uint32_t));
+                        pubW = snes::kScreenW;
+                        pubH = snes::kScreenH;
+                        publish = true;
+                    }
+                } else if (gIsGba) {
                     gGba.set_idle_loop(gGbaIdleLoop.load(std::memory_order_relaxed));
                     gGba.set_keys(gGbaKeys.load(std::memory_order_relaxed));
                     gGba.run_frame(&gAudio, !wantAudio, vol, 1, skipRender);
@@ -187,15 +204,22 @@ std::vector<uint8_t> fromJava(JNIEnv* env, jbyteArray arr) {
 
 extern "C" {
 
-// Devolve 0 = falhou, 1 = GB/GBC, 2 = GBA.
+// Devolve 0 = falhou, 1 = GB/GBC, 2 = GBA, 3 = SNES (forceModel 4).
 JNIEXPORT jint FN(loadRom)(JNIEnv* env, jclass, jbyteArray romArr, jint forceModel) {
     std::vector<uint8_t> rom = fromJava(env, romArr);
     if (rom.empty()) return 0;
     std::lock_guard<std::mutex> lk(gMutex);
     const size_t sz = rom.size();
-    const bool isGba = (forceModel == 3) || (sz >= 0xC0 && rom[0xB2] == 0x96 && (rom[3] == 0xEA || sz > 0x400000));
+    const bool isSnes = (forceModel == 4);
+    const bool isGba = !isSnes && ((forceModel == 3) || (sz >= 0xC0 && rom[0xB2] == 0x96 && (rom[3] == 0xEA || sz > 0x400000)));
     jint result = 0;
-    if (isGba) {
+    gIsSnes = false;
+    if (isSnes) {
+        gIsGba = false;
+        gIsSnes = gSnes.load_rom(rom.data(), sz);
+        if (gIsSnes) result = 3;
+        gTripleVideo.resetSize(snes::kScreenW, snes::kScreenH);
+    } else if (isGba) {
         gIsGba = gGba.load_rom(std::move(rom));
         if (gIsGba) {
             gGba.reset();
@@ -228,7 +252,10 @@ JNIEXPORT jboolean FN(loadGbaBios)(JNIEnv* env, jclass, jbyteArray biosArr) {
 
 JNIEXPORT void FN(reset)(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    if (gIsGba) {
+    if (gIsSnes) {
+        gSnes.reset();
+        gTripleVideo.resetSize(snes::kScreenW, snes::kScreenH);
+    } else if (gIsGba) {
         gGba.reset();
         gTripleVideo.resetSize(gba::kScreenW, gba::kScreenH);
     } else {
@@ -239,8 +266,24 @@ JNIEXPORT void FN(reset)(JNIEnv*, jclass) {
 }
 
 // Máscaras com bit 1 = apertado. Direções: 0 Direita, 1 Esquerda, 2 Cima, 3 Baixo.
-// Botões: 0 A, 1 B, 2 Select, 3 Start, 4 R, 5 L.
+// Botões: 0 A, 1 B, 2 Select, 3 Start, 4 R, 5 L, 6 X, 7 Y (X/Y só no SNES).
 JNIEXPORT void FN(setInput)(JNIEnv*, jclass, jint dirs, jint btns) {
+    {
+        uint16_t m = 0;
+        if (dirs & 1) m |= snes::Key::Right;
+        if (dirs & 2) m |= snes::Key::Left;
+        if (dirs & 4) m |= snes::Key::Up;
+        if (dirs & 8) m |= snes::Key::Down;
+        if (btns & 1) m |= snes::Key::A;
+        if (btns & 2) m |= snes::Key::B;
+        if (btns & 4) m |= snes::Key::Select;
+        if (btns & 8) m |= snes::Key::Start;
+        if (btns & 16) m |= snes::Key::R;
+        if (btns & 32) m |= snes::Key::L;
+        if (btns & 64) m |= snes::Key::X;
+        if (btns & 128) m |= snes::Key::Y;
+        gSnesKeys.store(m, std::memory_order_relaxed);
+    }
     const uint16_t d = static_cast<uint16_t>(dirs & 0x0F);
     const uint16_t b = static_cast<uint16_t>(btns & 0x3F);
     gGbaKeys.store(static_cast<uint16_t>((b & 0x0Fu) | (d << 4) | ((b & 0x30u) << 4)), std::memory_order_relaxed);
@@ -265,10 +308,12 @@ JNIEXPORT void FN(setDmgPalette)(JNIEnv*, jclass, jint idx) {
 JNIEXPORT void FN(setLcdColor)(JNIEnv*, jclass, jboolean on) {
     gCore.setLcdColor(on);
     gGba.set_lcd_color(on);
+    gSnes.set_lcd_color(on);
 }
 
 JNIEXPORT void FN(setAudioFilter)(JNIEnv*, jclass, jint mode) {
     gGba.set_audio_filter(mode);
+    gSnes.set_audio_filter(mode);
     gCore.setAudioFilter(mode);
 }
 
@@ -293,6 +338,7 @@ JNIEXPORT void FN(setCheats)(JNIEnv* env, jclass, jobjectArray codes) {
     }
     gCore.setCheats(list);
     gGba.set_cheats(list);
+    gSnes.set_cheats(list);
 }
 
 // ---------- Som ----------
@@ -375,6 +421,12 @@ JNIEXPORT jint FN(consumeFrameDelta)(JNIEnv*, jclass) {
 
 JNIEXPORT jbyteArray FN(getSramIfDirty)(JNIEnv* env, jclass, jboolean force) {
     std::lock_guard<std::mutex> lk(gMutex);
+    if (gIsSnes) {
+        if (!force && !gSnes.save_dirty()) return nullptr;
+        jbyteArray arr = toJava(env, gSnes.save_data(), gSnes.save_size());
+        if (arr) gSnes.clear_save_dirty();
+        return arr;
+    }
     if (gIsGba) {
         if (!force && !gGba.bus.save_dirty) return nullptr;
         jbyteArray arr = toJava(env, gGba.bus.save_data(), gGba.bus.save_size());
@@ -390,13 +442,14 @@ JNIEXPORT jbyteArray FN(getSramIfDirty)(JNIEnv* env, jclass, jboolean force) {
 JNIEXPORT void FN(setSram)(JNIEnv* env, jclass, jbyteArray sramArr) {
     std::vector<uint8_t> v = fromJava(env, sramArr);
     std::lock_guard<std::mutex> lk(gMutex);
-    if (gIsGba) gGba.bus.load_save_data(v.data(), v.size());
+    if (gIsSnes) gSnes.load_save_data(v.data(), v.size());
+    else if (gIsGba) gGba.bus.load_save_data(v.data(), v.size());
     else gCore.setSramData(v.data(), v.size());
 }
 
 JNIEXPORT jbyteArray FN(getRtcData)(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    if (gIsGba || !gCore.hasRtc()) return nullptr;
+    if (gIsGba || gIsSnes || !gCore.hasRtc()) return nullptr;
     auto rtc = gCore.getRtcData();
     return toJava(env, rtc.data(), rtc.size());
 }
@@ -408,9 +461,15 @@ JNIEXPORT void FN(setRtcData)(JNIEnv* env, jclass, jbyteArray rtcArr) {
     gCore.setRtcData(v.data(), v.size());
 }
 
-// [tipo de save/MBC, tem RTC, modelo (0 GB, 1 GBC, 2 GBA), tamanho da ROM, tamanho do save]
+// [tipo de save/MBC, tem RTC, modelo (0 GB, 1 GBC, 2 GBA, 4 SNES), tamanho da ROM, tamanho do save]
 JNIEXPORT jintArray FN(getCartInfo)(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
+    if (gIsSnes) {
+        jint sb[5] = {gSnes.map_mode(), 0, 4, static_cast<jint>(gSnes.rom_size()), static_cast<jint>(gSnes.save_size())};
+        jintArray a = env->NewIntArray(5);
+        if (a) env->SetIntArrayRegion(a, 0, 5, sb);
+        return a;
+    }
     const jint gbaSavKind = gGba.bus.has_eeprom() ? 4 : (gGba.bus.save_kind == 2 ? 3 : (gGba.bus.save_kind == 1 ? 2 : 1));
     jint buf[5] = {
         gIsGba ? gbaSavKind : gCore.getMbc(),
@@ -425,14 +484,15 @@ JNIEXPORT jintArray FN(getCartInfo)(JNIEnv* env, jclass) {
 
 JNIEXPORT jbyteArray FN(saveState)(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
-    auto st = gIsGba ? gGba.save_state() : gCore.saveState();
+    auto st = gIsSnes ? gSnes.save_state() : (gIsGba ? gGba.save_state() : gCore.saveState());
     return toJava(env, st.data(), st.size());
 }
 
 JNIEXPORT jboolean FN(loadState)(JNIEnv* env, jclass, jbyteArray stateArr) {
     std::vector<uint8_t> v = fromJava(env, stateArr);
     std::lock_guard<std::mutex> lk(gMutex);
-    const bool ok = !v.empty() && (gIsGba ? gGba.load_state(v.data(), v.size()) : gCore.loadState(v.data(), v.size()));
+    const bool ok = !v.empty() && (gIsSnes ? gSnes.load_state(v.data(), v.size())
+                                   : gIsGba ? gGba.load_state(v.data(), v.size()) : gCore.loadState(v.data(), v.size()));
     gAudio.clear();
     return ok ? JNI_TRUE : JNI_FALSE;
 }
@@ -441,7 +501,8 @@ JNIEXPORT jboolean FN(rewindStep)(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lk(gMutex);
     const std::vector<uint8_t>* st = gRewind.pop();
     if (!st) return JNI_FALSE;
-    const bool ok = gIsGba ? gGba.load_state(st->data(), st->size()) : gCore.loadState(st->data(), st->size());
+    const bool ok = gIsSnes ? gSnes.load_state(st->data(), st->size())
+                  : gIsGba ? gGba.load_state(st->data(), st->size()) : gCore.loadState(st->data(), st->size());
     gRewindFrames = 0;
     gAudio.clear();
     return ok ? JNI_TRUE : JNI_FALSE;

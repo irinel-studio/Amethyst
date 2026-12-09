@@ -154,7 +154,7 @@ class AppState(val settings: DesktopSettings) {
             }
         }
         val g = storage.describeNew(f)?.copy(date = System.currentTimeMillis()) ?: run {
-            showToast("Erro: este arquivo não parece uma ROM de GB, GBC ou GBA")
+            showToast("Erro: este arquivo não parece uma ROM de GB, GBC, GBA ou Super Nintendo")
             return null
         }
         saveGames(games + g)
@@ -265,7 +265,7 @@ fun chooseRomFile(): File? {
     val dialog = FileDialog(null as Frame?, "Abrir jogo", FileDialog.LOAD)
     dialog.setFilenameFilter { _, name -> name.substringAfterLast('.').lowercase() in RomFiles.extensions }
     // No Windows o filtro acima não vale no diálogo nativo; o "*.gb;..." resolve.
-    dialog.file = "*.gb;*.gbc;*.gba;*.zip"
+    dialog.file = "*.gb;*.gbc;*.gba;*.sfc;*.smc;*.zip"
     dialog.isVisible = true
     val name = dialog.file ?: return null
     return File(dialog.directory, name)

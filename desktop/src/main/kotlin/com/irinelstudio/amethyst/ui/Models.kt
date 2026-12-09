@@ -93,6 +93,46 @@ object RomHeader {
         "TETRIS DX" to "Tetris DX"
     )
 
+    // ---- Super Nintendo
+    private val SNES_EXT = setOf("sfc", "smc", "swc", "fig")
+    fun isSnesExt(ext: String) = ext.lowercase() in SNES_EXT
+
+    fun isSnesRom(d: ByteArray, fileName: String = ""): Boolean {
+        if (isSnesExt(fileName.substringAfterLast('.', ""))) return true
+        if (d.size < 0x8000 || isGbaRom(d, fileName)) return false
+        val skip = if ((d.size and 0x3FF) == 0x200) 0x200 else 0
+        for (base in intArrayOf(0x7FC0, 0xFFC0)) {
+            val o = skip + base
+            if (o + 0x20 > d.size) continue
+            val chk = (d[o + 0x1E].toInt() and 0xFF) or ((d[o + 0x1F].toInt() and 0xFF) shl 8)
+            val cmp = (d[o + 0x1C].toInt() and 0xFF) or ((d[o + 0x1D].toInt() and 0xFF) shl 8)
+            if (chk != 0 && (chk xor cmp) == 0xFFFF) return true
+        }
+        return false
+    }
+
+    // Título interno do cartucho (21 letras no cabeçalho LoROM ou HiROM)
+    fun snesHeaderTitle(d: ByteArray): String {
+        val skip = if ((d.size and 0x3FF) == 0x200) 0x200 else 0
+        var best = ""
+        var bestScore = -1
+        for (base in intArrayOf(0x7FC0, 0xFFC0)) {
+            val o = skip + base
+            if (o + 0x20 > d.size) continue
+            val chk = (d[o + 0x1E].toInt() and 0xFF) or ((d[o + 0x1F].toInt() and 0xFF) shl 8)
+            val cmp = (d[o + 0x1C].toInt() and 0xFF) or ((d[o + 0x1D].toInt() and 0xFF) shl 8)
+            val sb = StringBuilder()
+            var printable = 0
+            for (i in 0 until 21) {
+                val c = d[o + i].toInt() and 0xFF
+                if (c in 0x20..0x7E) { sb.append(c.toChar()); printable++ } else sb.append(' ')
+            }
+            val score = printable + (if ((chk xor cmp) == 0xFFFF) 30 else 0)
+            if (score > bestScore) { bestScore = score; best = sb.toString().trim() }
+        }
+        return best.replace(Regex("\\s+"), " ")
+    }
+
     fun isGbaRom(d: ByteArray, fileName: String = ""): Boolean {
         if (fileName.lowercase().endsWith(".gba")) return true
         return d.size >= 0xC0 && d[0xB2] == 0x96.toByte() && (d[3] == 0xEA.toByte() || d.size > 0x400000)
@@ -127,7 +167,8 @@ object RomHeader {
 
     /** Nome oficial (o das capas) pelo cabeçalho da ROM, de GB/GBC ou GBA; null se não conhecido. */
     fun officialName(d: ByteArray, fileName: String): String? =
-        if (isGbaRom(d, fileName)) gbaOfficialByCode(d)
+        if (isSnesRom(d, fileName)) null
+        else if (isGbaRom(d, fileName)) gbaOfficialByCode(d)
         else HD_MAP[rawHeaderLong(d).uppercase()] ?: HD_MAP[rawHeader(d).uppercase()]
 
     /** Tradução para português, pelo nome do arquivo: "(BR)", "PT-BR", "Português", "Traduzido"... */
@@ -267,6 +308,15 @@ object RomHeader {
             .trim()
         val lowerFile = cleanFile.lowercase()
         val isRomHack = Regex("\\b(radical|unbound|glazed|kaizo|clover|gaia|renegade|blazed|theta|flora|platinum|dark rising|liquid crystal|prism|brown|coral|polished|orange|redux|hack|randomizer|emerald rogue|inclement|sinking sapphire)\\b").containsMatchIn(lowerFile)
+        if (isSnesRom(d, fileName)) {
+            if (cleanFile.length >= 3 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) return cleanFile
+            val raw = snesHeaderTitle(d)
+            if (Regex("[A-Za-z]{2}").containsMatchIn(raw)) {
+                return raw.split(' ').filter { it.isNotEmpty() }
+                    .joinToString(" ") { w -> w.lowercase().replaceFirstChar { it.uppercase() } }
+            }
+            return cleanFile.ifEmpty { "Super Nintendo" }
+        }
         val isGba = isGbaRom(d, fileName)
         if (isGba && d.size >= 0xB0) {
             if (!isRomHack) {
@@ -407,10 +457,11 @@ object MetadataScraper {
             }
             val pl = when (game.sys) {
                 "gba" -> "Nintendo_-_Game_Boy_Advance"
+                "snes" -> "Nintendo_-_Super_Nintendo_Entertainment_System"
                 "gbc" -> "Nintendo_-_Game_Boy_Color"
                 else -> "Nintendo_-_Game_Boy"
             }
-            val regs = if (game.sys == "gba") {
+            val regs = if (game.sys == "gba" || game.sys == "snes") {
                 listOf(
                     " (USA)",
                     " (USA, Europe)",
@@ -427,7 +478,7 @@ object MetadataScraper {
             }
             // Cada candidato é (pasta da plataforma, nome do arquivo).
             val cands = mutableListOf<Pair<String, String>>()
-            if (game.sys != "gba") {
+            if (game.sys == "gb" || game.sys == "gbc") {
                 val exact = GB_EXACT_COVER[clean] ?: GB_EXACT_COVER[norm]
                 if (exact != null) {
                     cands.add((if (exact.first == "gbc") "Nintendo_-_Game_Boy_Color" else "Nintendo_-_Game_Boy") to exact.second)
@@ -469,6 +520,7 @@ object MetadataScraper {
 
             val wikiSys = when (game.sys) {
                 "gba" -> "Game Boy Advance"
+                "snes" -> "Super Nintendo"
                 "gbc" -> "Game Boy Color"
                 else -> "Game Boy"
             }
