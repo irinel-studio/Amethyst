@@ -34,7 +34,7 @@ object NativeCore {
         }
     }
 
-    /** 0 = falhou, 1 = GB/GBC, 2 = GBA, 3 = SNES. forceModel: 0 automático, 1 GB, 2 GBC, 3 GBA, 4 SNES. */
+    /** 0 = falhou, 1 = GB/GBC, 2 = GBA, 3 = SNES, 4 = Master System, 5 = Game Gear. forceModel: 0 automático, 1 GB, 2 GBC, 3 GBA, 4 SNES, 5 SMS, 6 GG. */
     @JvmStatic external fun loadRom(rom: ByteArray, forceModel: Int): Int
     @JvmStatic external fun loadGbaBios(bios: ByteArray?): Boolean
     @JvmStatic external fun reset()

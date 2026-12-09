@@ -93,6 +93,15 @@ object RomHeader {
         "TETRIS DX" to "Tetris DX"
     )
 
+    // ---- Master System e Game Gear (só pela extensão: o cartucho não tem cabeçalho com título)
+    fun isSmsExt(ext: String) = ext.lowercase() == "sms"
+    fun isGgExt(ext: String) = ext.lowercase() == "gg"
+    fun isSegaExt(ext: String) = isSmsExt(ext) || isGgExt(ext)
+    fun segaSystem(fileName: String): String? {
+        val ext = fileName.substringAfterLast('.', "")
+        return if (isGgExt(ext)) "gg" else if (isSmsExt(ext)) "sms" else null
+    }
+
     // ---- Super Nintendo
     private val SNES_EXT = setOf("sfc", "smc", "swc", "fig")
     fun isSnesExt(ext: String) = ext.lowercase() in SNES_EXT
@@ -167,7 +176,7 @@ object RomHeader {
 
     /** Nome oficial (o das capas) pelo cabeçalho da ROM, de GB/GBC ou GBA; null se não conhecido. */
     fun officialName(d: ByteArray, fileName: String): String? =
-        if (isSnesRom(d, fileName)) null
+        if (segaSystem(fileName) != null || isSnesRom(d, fileName)) null
         else if (isGbaRom(d, fileName)) gbaOfficialByCode(d)
         else HD_MAP[rawHeaderLong(d).uppercase()] ?: HD_MAP[rawHeader(d).uppercase()]
 
@@ -308,6 +317,7 @@ object RomHeader {
             .trim()
         val lowerFile = cleanFile.lowercase()
         val isRomHack = Regex("\\b(radical|unbound|glazed|kaizo|clover|gaia|renegade|blazed|theta|flora|platinum|dark rising|liquid crystal|prism|brown|coral|polished|orange|redux|hack|randomizer|emerald rogue|inclement|sinking sapphire)\\b").containsMatchIn(lowerFile)
+        segaSystem(fileName)?.let { sid -> return cleanFile.ifEmpty { if (sid == "gg") "Game Gear" else "Master System" } }
         if (isSnesRom(d, fileName)) {
             if (cleanFile.length >= 3 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) return cleanFile
             val raw = snesHeaderTitle(d)
@@ -458,10 +468,12 @@ object MetadataScraper {
             val pl = when (game.sys) {
                 "gba" -> "Nintendo_-_Game_Boy_Advance"
                 "snes" -> "Nintendo_-_Super_Nintendo_Entertainment_System"
+                "sms" -> "Sega_-_Master_System_-_Mark_III"
+                "gg" -> "Sega_-_Game_Gear"
                 "gbc" -> "Nintendo_-_Game_Boy_Color"
                 else -> "Nintendo_-_Game_Boy"
             }
-            val regs = if (game.sys == "gba" || game.sys == "snes") {
+            val regs = if (game.sys == "gba" || game.sys == "snes" || game.sys == "sms" || game.sys == "gg") {
                 listOf(
                     " (USA)",
                     " (USA, Europe)",
@@ -521,6 +533,8 @@ object MetadataScraper {
             val wikiSys = when (game.sys) {
                 "gba" -> "Game Boy Advance"
                 "snes" -> "Super Nintendo"
+                "sms" -> "Sega Master System"
+                "gg" -> "Sega Game Gear"
                 "gbc" -> "Game Boy Color"
                 else -> "Game Boy"
             }

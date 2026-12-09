@@ -296,7 +296,7 @@ fun AmethystHomeScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilterChipAmy("Todos", games.size, sysFilter == "*", Amy.Accent) { onSelectConsole("*") }
-                                listOf("snes", "gba", "gbc", "gb").forEach { s ->
+                                listOf("snes", "sms", "gg", "gba", "gbc", "gb").forEach { s ->
                                     val c = games.count { it.sys == s }
                                     if (c > 0 || sysFilter == s) {
                                         FilterChipAmy(Amy.sysShort(s), c, sysFilter == s, Amy.sysColor(s)) { onSelectConsole(s) }
@@ -604,7 +604,8 @@ private fun DashboardView(
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("snes", "gba", "gbc", "gb").forEachIndexed { i, s ->
+                    // Master System e Game Gear só aparecem no painel quando a biblioteca tem jogos deles.
+                    listOf("snes", "sms", "gg", "gba", "gbc", "gb").filter { it != "sms" && it != "gg" || games.any { g -> g.sys == it } }.forEachIndexed { i, s ->
                         val list = games.filter { it.sys == s }
                         ConsoleTile(
                             sys = s,
@@ -809,7 +810,7 @@ private fun ConsoleTile(sys: String, count: Int, playedMs: Long, modifier: Modif
             sys,
             Modifier
                 .fillMaxHeight(0.8f)
-                .aspectRatio(if (sys == "gba" || sys == "snes") 1.55f else 0.68f)
+                .aspectRatio(if (sys == "gba" || sys == "snes" || sys == "sms" || sys == "gg") 1.55f else 0.68f)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(Amy.sysName(sys), color = Amy.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -841,6 +842,23 @@ private fun ConsoleIllustration(sys: String, modifier: Modifier) {
             drawCircle(Color(0xFF5BE3A0), r, Offset(w * 0.72f, h * 0.50f))
             drawCircle(Color(0xFFFF477E), r, Offset(w * 0.88f, h * 0.50f))
             drawCircle(Color(0xFFE8C36A), r, Offset(w * 0.80f, h * 0.67f))
+        } else if (sys == "sms") {
+            // Controle do Master System: corpo preto, direcional e dois botões vermelhos
+            drawRoundRect(Color(0xFF1B1B22), Offset(0f, h * 0.18f), Size(w, h * 0.64f), CornerRadius(h * 0.2f))
+            drawRect(Color(0xFF6C6187), Offset(w * 0.17f, h * 0.36f), Size(w * 0.05f, h * 0.28f))
+            drawRect(Color(0xFF6C6187), Offset(w * 0.125f, h * 0.47f), Size(w * 0.14f, h * 0.06f))
+            drawRoundRect(Color(0xFF6C6187), Offset(w * 0.40f, h * 0.30f), Size(w * 0.2f, h * 0.06f), CornerRadius(h * 0.03f))
+            drawCircle(Color(0xFFFF4D4D), h * 0.1f, Offset(w * 0.76f, h * 0.52f))
+            drawCircle(Color(0xFFFF4D4D), h * 0.1f, Offset(w * 0.90f, h * 0.52f))
+        } else if (sys == "gg") {
+            // Game Gear: portátil deitado, preto, tela larga no centro
+            drawRoundRect(Color(0xFF1B1B22), Offset(0f, h * 0.1f), Size(w, h * 0.8f), CornerRadius(h * 0.3f))
+            drawRoundRect(Color(0xFF3C3A4B), Offset(w * 0.24f, h * 0.2f), Size(w * 0.52f, h * 0.6f), CornerRadius(h * 0.06f))
+            drawRoundRect(Color(0xFF7FE0D6), Offset(w * 0.28f, h * 0.28f), Size(w * 0.44f, h * 0.44f), CornerRadius(h * 0.03f))
+            drawRect(Color(0xFF6C6187), Offset(w * 0.115f, h * 0.38f), Size(w * 0.04f, h * 0.24f))
+            drawRect(Color(0xFF6C6187), Offset(w * 0.07f, h * 0.48f), Size(w * 0.13f, h * 0.05f))
+            drawCircle(Color(0xFFFF4D4D), h * 0.07f, Offset(w * 0.86f, h * 0.43f))
+            drawCircle(Color(0xFFFF4D4D), h * 0.07f, Offset(w * 0.80f, h * 0.58f))
         } else if (sys == "gba") {
             val body = Color(0xFF5B4FC9).t()
             drawRoundRect(body, Offset(0f, h * 0.12f), Size(w, h * 0.76f), CornerRadius(h * 0.38f))
@@ -1378,7 +1396,7 @@ fun SettingsModal(
                 Spacer(Modifier.height(2.dp))
                 AmyLabel(if (inGame) "Opções do ${Amy.sysShort(settingsSys)}" else "Opções de qual console?")
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("gb", "gbc", "gba", "snes").forEach { id ->
+                    listOf("gb", "gbc", "gba", "snes", "sms", "gg").forEach { id ->
                         val sel = settingsSys == id
                         val col = Amy.sysColor(id)
                         val bg by animateColorAsState(if (sel) col.copy(alpha = 0.22f) else Amy.Surface, tween(200), label = "sysBg")
@@ -1583,6 +1601,7 @@ fun SettingsModal(
                             SetSectionHeader(when (activeGame.sys) {
                                 "gba" -> "CHEATS (GAMESHARK / CODEBREAKER / AR)"
                                 "snes" -> "CHEATS (PRO ACTION REPLAY / GAME GENIE)"
+                                "sms", "gg" -> "CHEATS (RAM: 00AAAAVV)"
                                 else -> "CHEATS (GAMESHARK / GAMEGENIE)"
                             })
                             SetSectionCard {
@@ -1605,6 +1624,7 @@ fun SettingsModal(
                                                     val hint = when (activeGame.sys) {
                                                         "gba" -> "Ex: 82025840 0044 ou XXXXXXXX YYYYYYYY"
                                                         "snes" -> "Ex: 7E0DBE05 ou DD62-6DB4"
+                                                        "sms", "gg" -> "Ex: 00C1A563 (endereço C1A5, valor 63)"
                                                         else -> "Ex: 010FF6C5 ou XXX-YYY-ZZZ"
                                                     }
                                                     Text(hint, color = Color(0xFF6E6A80).t(), fontSize = 11.sp)
@@ -1666,7 +1686,11 @@ fun SettingsModal(
 
                         val romKb = (cartInfo.getOrNull(3) ?: 0) / 1024
                         val sramKb = (cartInfo.getOrNull(4) ?: 0) / 1024
-                        val cartDesc = if (activeGame?.sys == "snes") {
+                        val cartDesc = if (activeGame?.sys == "sms" || activeGame?.sys == "gg") {
+                            val map = if ((cartInfo.getOrNull(0) ?: 0) == 1) "Codemasters" else "Sega"
+                            val sys = if (activeGame?.sys == "gg") "Game Gear" else "Master System"
+                            "$sys · mapper $map · RAM bateria ${sramKb}KB · ${romKb}KB ROM"
+                        } else if (activeGame?.sys == "snes") {
                             val map = when (cartInfo.getOrNull(0) ?: 0) { 1 -> "HiROM"; 2 -> "ExHiROM"; else -> "LoROM" }
                             "SNES · $map · SRAM ${sramKb}KB · ${romKb}KB ROM"
                         } else if (activeGame?.sys == "gba" || (cartInfo.getOrNull(2) ?: 0) == 2) {
@@ -1907,9 +1931,9 @@ fun SettingsModal(
                     "Sistema" -> {
                         SetSectionHeader("BIBLIOTECA E ROMS")
                         SetSectionCard {
-                            SetPrefButton("Adicionar pasta de ROMs", "Importa .gb, .gbc, .gba, .sfc e .smc (inclusive .zip)", onClick = onPickFolder)
+                            SetPrefButton("Adicionar pasta de ROMs", "Importa .gb, .gbc, .gba, .sfc, .smc, .sms e .gg (inclusive .zip)", onClick = onPickFolder)
                             SetDivider()
-                            SetPrefButton("Adicionar arquivo ROM", "Selecionar arquivos individuais (.gb, .gbc, .gba, .sfc, .smc, .zip)", onClick = onPickFiles)
+                            SetPrefButton("Adicionar arquivo ROM", "Selecionar arquivos individuais (.gb, .gbc, .gba, .sfc, .smc, .sms, .gg, .zip)", onClick = onPickFiles)
                             if ((settingsSys == "gb" || settingsSys == "gbc")) {
                                 SetDivider()
                                 SetChoiceRow("Modelo de hardware", listOf("Auto", "DMG", "CGB"), settings.sysm) { onUpdateSettings(settings.copy(sysm = it)) }

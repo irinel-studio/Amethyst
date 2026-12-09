@@ -131,16 +131,17 @@ class AmethystStorage {
         val bytes = RomFiles.readBytes(file) ?: return null
         if (bytes.size < 0x150) return null
         val innerName = if (file.extension.equals("zip", true)) runCatching {
-            java.util.zip.ZipFile(file).use { z -> z.entries().asSequence().firstOrNull { !it.isDirectory && RomHeader.isSnesExt(it.name.substringAfterLast('.', "")) }?.name }
+            java.util.zip.ZipFile(file).use { z -> z.entries().asSequence().firstOrNull { !it.isDirectory && (RomHeader.isSnesExt(it.name.substringAfterLast('.', "")) || RomHeader.isSegaExt(it.name.substringAfterLast('.', ""))) }?.name }
         }.getOrNull() else null
-        val isSnes = RomHeader.isSnesRom(bytes, innerName ?: file.name)
-        val isGba = !isSnes && RomHeader.isGbaRom(bytes, file.name)
-        val cgb = !isGba && !isSnes && ((bytes[0x143].toInt() and 0xFF) == 0x80 || (bytes[0x143].toInt() and 0xFF) == 0xC0)
+        val sega = RomHeader.segaSystem(innerName ?: file.name)
+        val isSnes = sega == null && RomHeader.isSnesRom(bytes, innerName ?: file.name)
+        val isGba = sega == null && !isSnes && RomHeader.isGbaRom(bytes, file.name)
+        val cgb = sega == null && !isGba && !isSnes && ((bytes[0x143].toInt() and 0xFF) == 0x80 || (bytes[0x143].toInt() and 0xFF) == 0xC0)
         val title = RomHeader.withPtBr(RomHeader.origTitle(bytes, innerName ?: file.name), file.name)
         return GameMeta(
             id = idForPath(file.absolutePath),
             title = title,
-            sys = if (isSnes) "snes" else if (isGba) "gba" else if (cgb) "gbc" else "gb",
+            sys = sega ?: if (isSnes) "snes" else if (isGba) "gba" else if (cgb) "gbc" else "gb",
             cgb = cgb,
             size = bytes.size,
             date = 0L,

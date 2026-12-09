@@ -99,16 +99,16 @@ data class RomEntry(val file: File, val title: String, val system: String) {
 }
 
 object RomFiles {
-    val extensions = setOf("gb", "gbc", "gba", "sfc", "smc", "swc", "fig", "zip")
+    val extensions = setOf("gb", "gbc", "gba", "sfc", "smc", "swc", "fig", "sms", "gg", "zip")
 
     fun isRom(f: File) = f.isFile && f.extension.lowercase() in extensions
 
-    /** Lê a ROM do disco. Em .zip, pega o primeiro .gb/.gbc/.gba/.sfc/.smc dentro. */
+    /** Lê a ROM do disco. Em .zip, pega o primeiro .gb/.gbc/.gba/.sfc/.smc/.sms/.gg dentro. */
     fun readBytes(f: File): ByteArray? = runCatching {
         if (f.extension.equals("zip", true)) {
             ZipFile(f).use { zip ->
                 val entry = zip.entries().asSequence().firstOrNull {
-                    !it.isDirectory && it.name.substringAfterLast('.').lowercase() in setOf("gb", "gbc", "gba", "sfc", "smc", "swc", "fig")
+                    !it.isDirectory && it.name.substringAfterLast('.').lowercase() in setOf("gb", "gbc", "gba", "sfc", "smc", "swc", "fig", "sms", "gg")
                 } ?: return null
                 zip.getInputStream(entry).use { it.readBytes() }
             }
@@ -122,17 +122,17 @@ object RomFiles {
         val ext = f.extension.lowercase()
         val innerExt = if (ext == "zip") runCatching {
             ZipFile(f).use { zip ->
-                zip.entries().asSequence().firstOrNull { !it.isDirectory && it.name.substringAfterLast('.').lowercase() in setOf("gb", "gbc", "gba", "sfc", "smc", "swc", "fig") }
+                zip.entries().asSequence().firstOrNull { !it.isDirectory && it.name.substringAfterLast('.').lowercase() in setOf("gb", "gbc", "gba", "sfc", "smc", "swc", "fig", "sms", "gg") }
                     ?.name?.substringAfterLast('.')?.lowercase()
             }
         }.getOrNull() else null
         val head = runCatching {
             if (ext == "zip") null else f.inputStream().use { s -> ByteArray(0x150).also { s.read(it) } }
         }.getOrNull()
-        var system = when (innerExt ?: ext) { "gba" -> "gba"; "gbc" -> "gbc"; "sfc", "smc", "swc", "fig" -> "snes"; else -> "gb" }
+        var system = when (innerExt ?: ext) { "gba" -> "gba"; "gbc" -> "gbc"; "sfc", "smc", "swc", "fig" -> "snes"; "sms" -> "sms"; "gg" -> "gg"; else -> "gb" }
         var title = ""
-        if (system == "snes") {
-            // Título vem do nome do arquivo (o cabeçalho fica no meio da ROM).
+        if (system == "snes" || system == "sms" || system == "gg") {
+            // Título vem do nome do arquivo (SNES: o cabeçalho fica no meio da ROM; Sega: não tem título).
         } else if (head != null) {
             if (system == "gba" || (head.size >= 0xC0 && (head[0xB2].toInt() and 0xFF) == 0x96)) {
                 system = "gba"

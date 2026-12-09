@@ -10,6 +10,7 @@ add_library(amethyst SHARED
     snes_core.cpp
     snes_ppu.cpp
     snes_apu.cpp
+    sms_core.cpp
     audio_engine.cpp
     gl_renderer.cpp
     jni_bridge.cpp

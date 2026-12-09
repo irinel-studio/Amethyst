@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(amethyst_desktop LANGUAGES CXX)
 
 # Biblioteca nativa da versão de PC (amethyst.dll no Windows).
-# Os núcleos GB/GBC/GBA/SNES são os mesmos do Android: o código fica em android/app/src/main/cpp.
+# Os núcleos GB/GBC/GBA/SNES/SMS/GG são os mesmos do Android: o código fica em android/app/src/main/cpp.
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
@@ -30,6 +30,7 @@ add_library(amethyst SHARED
     ${CORE_DIR}/snes_core.cpp
     ${CORE_DIR}/snes_ppu.cpp
     ${CORE_DIR}/snes_apu.cpp
+    ${CORE_DIR}/sms_core.cpp
     ${CORE_DIR}/audio_engine.cpp
     desktop_bridge.cpp
 )

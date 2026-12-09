@@ -38,11 +38,11 @@ class Emulator(private val settings: DesktopSettings) {
     fun open(entry: RomEntry): String? {
         close()
         val bytes = RomFiles.readBytes(entry.file) ?: return "Não consegui ler o arquivo ${entry.file.name}."
-        val kind = NativeCore.loadRom(bytes, if (entry.system == "snes") 4 else 0)
-        if (kind == 0) return "Este arquivo não parece uma ROM de GB, GBC, GBA ou Super Nintendo."
+        val kind = NativeCore.loadRom(bytes, when (entry.system) { "snes" -> 4; "sms" -> 5; "gg" -> 6; else -> 0 })
+        if (kind == 0) return "Este arquivo não parece uma ROM de GB, GBC, GBA, Super Nintendo, Master System ou Game Gear."
         rom = entry
         val info = NativeCore.getCartInfo()
-        system = when (info.getOrNull(2)) { 4 -> "snes"; 2 -> "gba"; 1 -> "gbc"; else -> "gb" }
+        system = when (info.getOrNull(2)) { 6 -> "gg"; 5 -> "sms"; 4 -> "snes"; 2 -> "gba"; 1 -> "gbc"; else -> "gb" }
         saveFile("sav").takeIf { it.isFile }?.let { NativeCore.setSram(it.readBytes()) }
         saveFile("rtc").takeIf { it.isFile }?.let { NativeCore.setRtcData(it.readBytes()) }
         NativeCore.rewindClear()

@@ -28,7 +28,7 @@ import java.util.zip.ZipOutputStream
 data class GameMeta(
     val id: String,
     val title: String,
-    val sys: String, // "gb", "gbc", "gba" ou "snes"
+    val sys: String, // "gb", "gbc", "gba", "snes", "sms" ou "gg"
     val cgb: Boolean,
     val size: Int,
     val date: Long,
@@ -182,6 +182,15 @@ object RomHeader {
         "TETRIS" to "Tetris",
         "TETRIS DX" to "Tetris DX"
     )
+
+    // ---- Master System e Game Gear (só pela extensão: o cartucho não tem cabeçalho com título)
+    fun isSmsExt(ext: String) = ext.lowercase() == "sms"
+    fun isGgExt(ext: String) = ext.lowercase() == "gg"
+    fun isSegaExt(ext: String) = isSmsExt(ext) || isGgExt(ext)
+    fun segaSystem(fileName: String): String? {
+        val ext = fileName.substringAfterLast('.', "")
+        return if (isGgExt(ext)) "gg" else if (isSmsExt(ext)) "sms" else null
+    }
 
     // ---- Super Nintendo
     private val SNES_EXT = setOf("sfc", "smc", "swc", "fig")
@@ -372,6 +381,7 @@ object RomHeader {
             .trim()
         val lowerFile = cleanFile.lowercase()
         val isRomHack = Regex("\\b(radical|unbound|glazed|kaizo|clover|gaia|renegade|blazed|theta|flora|platinum|dark rising|liquid crystal|prism|brown|coral|polished|orange|redux|hack|randomizer|emerald rogue|inclement|sinking sapphire)\\b").containsMatchIn(lowerFile)
+        segaSystem(fileName)?.let { sid -> return cleanFile.ifEmpty { if (sid == "gg") "Game Gear" else "Master System" } }
         if (isSnesRom(d, fileName)) {
             if (cleanFile.length >= 3 && !cleanFile.matches(Regex("^[A-Za-z0-9]{1,8}$"))) return cleanFile
             val raw = snesHeaderTitle(d)
@@ -1182,7 +1192,7 @@ class AmethystStorage(private val ctx: Context) {
         val root = JSONObject()
         root.put("amethystBackup", 1)
         root.put("settings", JSONObject(prefs.getString("settings", "{}") ?: "{}"))
-        for (sys in listOf("gb", "gbc", "gba", "snes")) {
+        for (sys in listOf("gb", "gbc", "gba", "snes", "sms", "gg")) {
             prefs.getString("settings_$sys", null)?.let { raw ->
                 root.put("settings_$sys", JSONObject(raw))
             }
@@ -1198,7 +1208,7 @@ class AmethystStorage(private val ctx: Context) {
             val root = JSONObject(raw)
             if (!root.has("amethystBackup")) return false
             root.optJSONObject("settings")?.let { prefs.edit().putString("settings", it.toString()).apply() }
-            for (sys in listOf("gb", "gbc", "gba", "snes")) {
+            for (sys in listOf("gb", "gbc", "gba", "snes", "sms", "gg")) {
                 root.optJSONObject("settings_$sys")?.let { prefs.edit().putString("settings_$sys", it.toString()).apply() }
             }
             root.optJSONObject("settings_app")?.let { prefs.edit().putString("settings_app", it.toString()).apply() }
@@ -1356,11 +1366,13 @@ object MetadataScraper {
             }
             val pl = when (game.sys) {
                 "snes" -> "Nintendo_-_Super_Nintendo_Entertainment_System"
+                "sms" -> "Sega_-_Master_System_-_Mark_III"
+                "gg" -> "Sega_-_Game_Gear"
                 "gba" -> "Nintendo_-_Game_Boy_Advance"
                 "gbc" -> "Nintendo_-_Game_Boy_Color"
                 else -> "Nintendo_-_Game_Boy"
             }
-            val regs = if (game.sys == "gba" || game.sys == "snes") {
+            val regs = if (game.sys == "gba" || game.sys == "snes" || game.sys == "sms" || game.sys == "gg") {
                 listOf(
                     " (USA)",
                     " (USA, Europe)",
@@ -1419,6 +1431,8 @@ object MetadataScraper {
 
             val wikiSys = when (game.sys) {
                 "snes" -> "Super Nintendo"
+                "sms" -> "Sega Master System"
+                "gg" -> "Sega Game Gear"
                 "gba" -> "Game Boy Advance"
                 "gbc" -> "Game Boy Color"
                 else -> "Game Boy"
@@ -1524,6 +1538,6 @@ fun formatPlaytime(ms: Long): String {
 
 // Tamanho da tela de cada console (pixels da imagem do núcleo)
 object Systems {
-    fun screenW(sys: String?): Int = when (sys) { "gba" -> 240; "snes" -> 256; else -> 160 }
-    fun screenH(sys: String?): Int = when (sys) { "gba" -> 160; "snes" -> 224; else -> 144 }
+    fun screenW(sys: String?): Int = when (sys) { "gba" -> 240; "snes", "sms" -> 256; else -> 160 }
+    fun screenH(sys: String?): Int = when (sys) { "gba" -> 160; "snes" -> 224; "sms" -> 192; else -> 144 }
 }

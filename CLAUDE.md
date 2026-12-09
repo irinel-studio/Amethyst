@@ -12,7 +12,7 @@ Arquivos grandes: não leia inteiros. Ache a função com `grep -n` e leia só o
   - `Models.kt`: `AppSettings` (todas as configs), `AmethystStorage` (persistência), `RomHeader`, `MetadataScraper`
   - `GameSurface.kt`: GLSurfaceView e rewind
   - `NativeCore.kt`: `external fun` da ponte JNI
-- `cpp/`: `jni_bridge.cpp` (funções `Java_com_irinelstudio_amethyst_NativeCore_<nome>`), `gb_core` (GB/GBC), `gba_core` (GBA), `audio_engine`, `gl_renderer`
+- `cpp/`: `jni_bridge.cpp` (funções `Java_com_irinelstudio_amethyst_NativeCore_<nome>`), `gb_core` (GB/GBC), `gba_core` (GBA), `snes_*` (SNES), `sms_core` + `sms_z80.hpp` (Master System e Game Gear: sistemas `sms` e `gg`, `forceModel` 5 e 6), `audio_engine`, `gl_renderer`
 
 ## Versão de PC (Windows) — `desktop/`
 - Kotlin + Compose para Desktop; os núcleos C++ são os mesmos de `android/app/src/main/cpp` (compilados como `amethyst.dll`).
